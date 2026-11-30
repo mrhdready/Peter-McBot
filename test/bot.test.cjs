@@ -359,3 +359,20 @@ test('the server player list excludes the bot, marks players in range and is cle
   assert.deepEqual(bot.state.snapshot().roster, [], 'Disconnecting clears the list')
   bot.stop()
 })
+
+test('status exposes only the own player health and air supply and clears them on disconnect', () => {
+  const { bot, clients } = setup()
+  bot.enqueue('connect'); bot.step()
+  const client = clients[0]
+  client.emit('set_health', { health: 20 })
+  client.emit('set_entity_data', { runtime_entity_id: 10n, metadata: [{ key: 'air', value: 300 }] })
+  client.emit('update_attributes', { runtime_entity_id: 10n, attributes: [{ name: 'minecraft:health', current: 18 }] })
+  client.emit('set_entity_data', { runtime_entity_id: 11n, metadata: [{ key: 'air', value: 0 }] })
+  client.emit('update_attributes', { runtime_entity_id: 11n, attributes: [{ name: 'minecraft:health', current: 0 }] })
+  assert.equal(bot.state.snapshot().health, 18)
+  assert.equal(bot.state.snapshot().airSupply, 300)
+  bot.enqueue('disconnect'); bot.step()
+  assert.equal(bot.state.snapshot().health, null)
+  assert.equal(bot.state.snapshot().airSupply, null)
+  bot.stop()
+})

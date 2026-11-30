@@ -51,6 +51,7 @@ function crossed (p: Target, a: Target, b: Target) {
 
 export class Navigator {
   private planner: RoutePlanner | null = null
+  private planningOrigin: Position | null = null
   private session = 0
   private revision = 0
   private tick = 0n
@@ -65,8 +66,8 @@ export class Navigator {
   private inputActive = false
   private teleportPending = false
   private jumping = false
+  private waterExit = false
   private jumpReleased = false
-  private startedAt = 0
   private progressAt = 0
   private bestDistance = Infinity
   private yaw = 0
@@ -84,11 +85,12 @@ export class Navigator {
   get settlingMotion () { return this.settling || this.neutral }
 
   reset () {
-    this.world.navigation.path = []; this.planner = null
+    this.world.navigation.path = []; this.planner = null; this.planningOrigin = null
     this.doorPending = null; this.openedDoors = []
     this.velocity = { x: 0, z: 0 }; this.neutral = false; this.inputActive = false; this.teleportPending = false; this.tick = 0n; this.tickBase = 0n; this.lastCorrection = -1n
     this.velocityY = -.0784; this.grounded = true; this.fallFrom = 0; this.settling = false
     this.jumping = false; this.jumpReleased = false
+    this.waterExit = false
     this.world.navigation = { status: 'idle', target: null, feetY: null, path: [], remaining: 0, replans: 0, corrections: 0, message: null }
   }
 
@@ -113,7 +115,7 @@ export class Navigator {
     const p = this.world.position
     if (this.world.status !== 'spawned' || !p) return this.fail('Bot ist nicht verbunden und gespawnt.')
     if (![target.x, target.z].every(n => Number.isInteger(n) && Math.abs(n) <= 30000000)) return this.fail('X und Z müssen ganzzahlige Blockkoordinaten sein.')
-    const supported = this.world.canStandAt(p.x, p.z, p.y - EYE_HEIGHT)
+    const supported = this.world.terrain.canNavigateAt(p.x, p.z, p.y - EYE_HEIGHT)
     if (!supported && !this.settleFromRest()) {
       this.fail('Startposition hat keine bekannte, sichere Standfläche mit ausreichend Freiraum.')
       this.settling = false; this.neutral = false
@@ -121,11 +123,12 @@ export class Navigator {
     }
     this.world.navigation.feetY = p.y - EYE_HEIGHT
     if (supported) {
-      this.grounded = true; this.velocityY = -.0784; this.fallFrom = p.y - EYE_HEIGHT; this.settling = false
+      this.grounded = this.world.canStandAt(p.x, p.z, p.y - EYE_HEIGHT); this.fallFrom = p.y - EYE_HEIGHT; this.settling = false
+      if (this.grounded) { this.waterExit = false; this.velocityY = -.0784 }
     }
     if (!this.world.chunks.has(Math.floor(target.x / 16) + ':' + Math.floor(target.z / 16))) return this.fail('Ziel liegt außerhalb der geladenen Chunks.')
     this.session = this.world.worldSession
-    this.startedAt = now; this.progressAt = now
+    this.progressAt = now
     this.stalledReplans = 0; this.waitingSince = null
     this.world.blockedDoors.clear()
     if (!this.settling) this.plan()
@@ -133,14 +136,14 @@ export class Navigator {
 
   stop (message = 'Navigation gestoppt.') {
     const active = ['planning', 'moving'].includes(this.world.navigation.status)
-    this.world.navigation.path = []; this.planner = null; this.doorPending = null
+    this.world.navigation.path = []; this.planner = null; this.planningOrigin = null; this.doorPending = null
     if (active) {
       this.world.navigation.status = 'stopped'; this.world.navigation.message = message
       const p = this.world.position
       const supported = p !== null && this.world.canStandAt(p.x, p.z, p.y - EYE_HEIGHT)
       this.world.navigation.remaining = 0; this.neutral = this.inputActive || !supported; this.settling = !supported
     }
-    if (this.grounded) this.velocity = { x: 0, z: 0 }
+    if (this.grounded || this.waterExit || (this.world.position && this.world.terrain.inWater({ ...this.world.position, y: this.world.position.y - EYE_HEIGHT }))) this.velocity = { x: 0, z: 0 }
   }
 
   private fail (message: string) {
@@ -151,7 +154,12 @@ export class Navigator {
 
   private plan () {
     this.world.navigation.path = []; this.world.navigation.remaining = 0
-    try { this.planner = new RoutePlanner(this.world, this.world.position!, this.world.navigation.target!) }
+    this.planningOrigin = null
+    try {
+      const p = this.world.position!; const feet = p.y - EYE_HEIGHT
+      this.planner = new RoutePlanner(this.world, p, this.world.navigation.target!)
+      this.planningOrigin = { x: p.x, y: this.world.terrain.swimFeetAt(p.x, p.z, feet) ?? feet, z: p.z }
+    }
     catch (error) { return this.fail(error instanceof Error ? error.message : String(error)) }
     this.revision = this.world.worldRevision
     this.world.navigation.status = 'planning'
@@ -164,7 +172,8 @@ export class Navigator {
     if (++this.stalledReplans > MAX_STALLED_REPLANS) return this.fail('Navigation nach wiederholten Änderungen ohne Fortschritt abgebrochen: ' + message)
     log(`Neuplanung ${this.stalledReplans}/${MAX_STALLED_REPLANS} ohne Fortschritt (gesamt ${this.world.navigation.replans}), verbleibende Wegpunkte ${this.world.navigation.path.length}: ${message}`)
     this.world.navigation.message = message
-    if (this.grounded) {
+    const p = this.world.position!
+    if (this.grounded || this.world.terrain.canFloatAt(p.x, p.z, p.y - EYE_HEIGHT)) {
       this.velocity = { x: 0, z: 0 }; this.neutral = this.inputActive
       this.plan()
     } else {
@@ -180,24 +189,44 @@ export class Navigator {
     }
     this.world.position = { ...position }; this.world.lastServerPosition = { ...position }; this.world.positionSource = 'server'
     this.world.setCenter(position)
-    if (['planning', 'moving'].includes(this.world.navigation.status) || this.settling) {
+    const correctedWater = this.world.status === 'spawned' && this.world.terrain.inWater({ ...position, y: position.y - EYE_HEIGHT })
+    if (['planning', 'moving'].includes(this.world.navigation.status) || this.settling || correctedWater) {
       this.world.navigation.corrections++
       const feet = position.y - EYE_HEIGHT
       this.grounded = this.world.canStandAt(position.x, position.z, feet) && onGround !== false
       this.velocityY = delta?.y ?? (this.grounded ? -.0784 : this.velocityY)
       this.world.navigation.feetY = feet
-      if (this.grounded) this.fallFrom = feet
+      if (this.grounded) { this.fallFrom = feet; this.waterExit = false }
       const landing = this.world.terrain.surfaceAt(position.x, position.z, feet + .0001, this.fallFrom - MAX_DROP)
-      if ((this.velocityY > .0001 && !this.jumping) || this.velocityY > JUMP_SPEED + .0001 || feet > this.fallFrom + 1.26 || (!this.grounded && (feet < this.fallFrom - MAX_DROP - .0001 || landing === null))) {
+      const water = this.world.terrain.inWater({ ...position, y: feet })
+      const waterLanding = this.world.terrain.swimFeetAt(position.x, position.z, feet)
+      const waterFlight = !water && this.waterExit && waterLanding !== null
+      if (!water && ((this.velocityY > .0001 && !this.jumping && !this.waterExit) || this.velocityY > JUMP_SPEED + .0001 || feet > this.fallFrom + 1.26 || (!this.grounded && (feet < this.fallFrom - MAX_DROP - .0001 || (landing === null && !waterFlight))))) {
+        log(`Unsichere Serverkorrektur: Füße ${fixed(feet)}, Fallstart ${fixed(this.fallFrom)}, vertikal ${fixed(this.velocityY)}, Boden ${this.grounded}, Sprung ${this.jumping}, Wasserausstieg ${this.waterExit}, Landung ${landing}.`)
         this.fail('Serverkorrektur verlässt den sicheren Bereich; Navigation gestoppt.')
         this.settling = false; this.neutral = false
       } else if (['planning', 'moving'].includes(this.world.navigation.status)) {
+        if (this.world.navigation.status === 'planning') {
+          // A correction while settling has no route to invalidate; resume the search once surfaced or landed.
+          if (this.settling || !this.planner) return true
+          const origin = this.planningOrigin
+          const level = water ? waterLanding : feet
+          const safe = this.grounded || (water && this.world.terrain.canFloatAt(position.x, position.z, feet))
+          if (safe && origin && level !== null && Math.floor(origin.x) === Math.floor(position.x) && Math.floor(origin.z) === Math.floor(position.z) &&
+              distance(origin, position) <= CORRECTION_PATH_TOLERANCE && Math.abs(origin.y - level) <= CORRECTION_HEIGHT_TOLERANCE) return true
+          if (water && !safe) {
+            this.planner = null; this.planningOrigin = null; this.settling = true
+            return true
+          }
+          this.replan('Startposition während der Wegsuche geändert; Weg wird neu geplant.')
+          return true
+        }
         // Small corrections that keep the bot on its current path segment are accepted without replanning.
         const waypoint = this.world.navigation.path[0]; const previous = this.previousWaypoint
         const offPath = waypoint && previous ? segmentDistance(position, previous, waypoint) : Infinity
         const height = waypoint && previous ? Math.min(Math.abs(feet - previous.y), Math.abs(feet - waypoint.y)) : Infinity
-        const keep = this.world.navigation.status === 'moving' && this.grounded &&
-          offPath <= CORRECTION_PATH_TOLERANCE && height <= CORRECTION_HEIGHT_TOLERANCE
+        const keep = this.world.navigation.status === 'moving' && (this.grounded || waterFlight || (water && this.world.terrain.canFloatAt(position.x, position.z, feet))) &&
+          offPath <= CORRECTION_PATH_TOLERANCE && height <= (waterFlight ? 1.26 : water ? 1.1 : CORRECTION_HEIGHT_TOLERANCE)
         log(`Serverkorrektur: Abstand zum Weg ${fixed(offPath)}, Höhenabweichung ${fixed(height)}, ${keep ? 'übernommen' : 'Neuplanung'}`)
         if (keep) this.velocity = { x: 0, z: 0 }
         else this.replan('Serverkorrektur übernommen; Weg wird neu geplant.')
@@ -335,20 +364,57 @@ export class Navigator {
 
   private move (send: Send, dx: number, dz: number, input: number, jump = false) {
     const p = this.world.position!
-    const damping = this.grounded ? .546 : .91
+    const water = this.world.terrain.inWater({ ...p, y: p.y - EYE_HEIGHT })
+    const damping = this.world.terrain.waterPhysicsAt({ ...p, y: p.y - EYE_HEIGHT }) ? .8 : this.grounded ? .546 : .91
     const motion = this.world.terrain.move({ x: p.x, y: p.y - EYE_HEIGHT, z: p.z }, dx, dz, jump ? JUMP_SPEED : this.velocityY, jump ? false : this.grounded, this.fallFrom)
-    if (!motion || (input > 0 && Math.hypot(dx, dz) > .001 && Math.hypot(motion.dx, motion.dz) < .0001 && motion.onGround)) return false
+    if (!motion || (!water && input > 0 && Math.hypot(dx, dz) > .001 && Math.hypot(motion.dx, motion.dz) < .0001 && motion.onGround)) return false
     this.velocity = { x: motion.dx, z: motion.dz }; this.velocityY = motion.velocityY; this.grounded = motion.onGround
+    const stillWet = this.world.terrain.inWater(motion.position)
+    if (water || stillWet) {
+      const surface = this.world.terrain.swimFeetAt(p.x, p.z, p.y - EYE_HEIGHT)
+      this.waterExit = true; this.fallFrom = Math.max(p.y - EYE_HEIGHT, surface === null ? p.y - EYE_HEIGHT : surface + .5)
+      if (!['planning', 'moving'].includes(this.world.navigation.status)) this.session = this.world.worldSession
+    }
     if (jump) this.jumping = true
-    if (this.grounded) { this.fallFrom = motion.position.y; this.jumping = false }
+    if (this.grounded) {
+      if (!stillWet) this.fallFrom = motion.position.y
+      this.jumping = false; this.waterExit = stillWet
+    }
     const next = { ...motion.position, y: motion.position.y + EYE_HEIGHT }
-    this.sendInput(send, next, { x: motion.dx * damping, y: motion.velocityY, z: motion.dz * damping }, input, motion.onGround, jump)
+    this.sendInput(send, next, { x: motion.dx * damping, y: motion.velocityY, z: motion.dz * damping }, input, motion.onGround, jump, { ascend: motion.ascend })
     this.world.navigation.feetY = motion.position.y
     this.world.position = next; this.world.positionSource = 'predicted'; this.world.setCenter(next)
     return true
   }
 
   step (send: Send, now: number) {
+    if (this.world.status !== 'spawned') return
+    const position = this.world.position
+    const water = position && this.world.terrain.inWater({ ...position, y: position.y - EYE_HEIGHT })
+    if (position && this.waterExit && this.session === this.world.worldSession && !this.world.terrain.isKnownAt(position.x, position.z, position.y - EYE_HEIGHT)) {
+      const message = 'Weltdaten im Wasser fehlen; Navigation gestoppt, Auftaucheingabe bleibt aktiv.'
+      if (this.world.navigation.message !== message) this.fail(message)
+      this.velocity = { x: 0, z: 0 }; this.neutral = false; this.settling = false
+      // Let the server resolve buoyancy and collisions until the missing cells are known again.
+      this.sendInput(send, position, { x: 0, y: 0, z: 0 }, 0, false, false, { ascend: true })
+      return
+    }
+    // Safety input continues during idle, planning, Stop and route errors; it never drives horizontally.
+    if (water && (this.settling || this.world.navigation.status !== 'moving')) {
+      this.velocity = { x: 0, z: 0 }; this.neutral = false
+      const wasSettling = this.settling
+      this.settling = false
+      if (!this.move(send, 0, 0, 0)) {
+        if (this.world.navigation.message !== 'Auftauchen durch Hindernis oder unbekannte Weltdaten blockiert.') this.fail('Auftauchen durch Hindernis oder unbekannte Weltdaten blockiert.')
+        this.settling = false; this.neutral = false
+        this.sendInput(send, this.world.position!, { x: 0, y: 0, z: 0 }, 0, false, false, { ascend: true })
+        return
+      }
+      const p = this.world.position!
+      if (!this.world.terrain.canNavigateAt(p.x, p.z, p.y - EYE_HEIGHT)) { this.settling = true; return }
+      if (wasSettling && this.world.navigation.status === 'planning') this.plan()
+      if (this.world.navigation.status !== 'planning') return
+    }
     if (!this.settling && !['planning', 'moving'].includes(this.world.navigation.status)) this.settleFromRest()
     if (this.teleportPending && !this.settling && ['planning', 'moving'].includes(this.world.navigation.status) && this.world.position) {
       this.sendInput(send, this.world.position, { x: 0, y: -.0784, z: 0 }, 0, true)
@@ -372,13 +438,13 @@ export class Navigator {
     const nav = this.world.navigation; const p = this.world.position
     if (!['planning', 'moving'].includes(nav.status) || !p) return
     if (this.world.worldSession !== this.session) return this.fail('Weltsitzung geändert; Navigation gestoppt.')
-    if (now - this.startedAt > 120000) return this.fail('Zeitlimit der Navigation erreicht (120 Sekunden).')
+    if (nav.status === 'planning' && now - this.progressAt > 15000) return this.fail('Zeitlimit der Wegsuche erreicht (15 Sekunden).')
     if (nav.status === 'planning') {
       try {
         const path = this.planner!.step()
         if (!path) return
-        if (this.world.worldRevision !== this.revision && path.some(p => !this.world.canStandAt(p.x, p.z, p.y))) return this.replan('Weg während der Suche blockiert.')
-        nav.path = path; nav.remaining = path.length; nav.status = 'moving'; this.planner = null
+        if (this.world.worldRevision !== this.revision && path.some(p => !this.world.terrain.canNavigateAt(p.x, p.z, p.y))) return this.replan('Weg während der Suche blockiert.')
+        nav.path = path; nav.remaining = path.length; nav.status = 'moving'; this.planner = null; this.planningOrigin = null
         this.bestDistance = Infinity; this.progressAt = now
         this.previousWaypoint = { x: p.x, y: p.y - EYE_HEIGHT, z: p.z }
       } catch (error) {
@@ -394,7 +460,7 @@ export class Navigator {
     }
     const path = this.world.navigation.path
     if (!path[0]) return
-    if (!this.world.canStandAt(p.x, p.z, p.y - EYE_HEIGHT) && this.world.terrain.surfaceAt(p.x, p.z, p.y - EYE_HEIGHT + .0001, this.fallFrom - MAX_DROP) === null) return this.fail('Aktuelle Position ist nicht mehr sicher begehbar; Navigation gestoppt.')
+    if (!water && !this.world.canStandAt(p.x, p.z, p.y - EYE_HEIGHT) && this.world.terrain.surfaceAt(p.x, p.z, p.y - EYE_HEIGHT + .0001, this.fallFrom - MAX_DROP) === null && this.world.terrain.swimFeetAt(p.x, p.z, p.y - EYE_HEIGHT) === null) return this.fail('Aktuelle Position ist nicht mehr sicher begehbar; Navigation gestoppt.')
     // Waypoints the bot passes through or rounds are consumed in the same tick, so it keeps sending input without a pause.
     for (;;) {
       const waypoint = path[0]
@@ -415,10 +481,13 @@ export class Navigator {
         this.openedDoors.push({ door: this.doorPending.door, entered: false })
         this.doorPending = null; this.progressAt = now; this.bestDistance = Infinity
       }
-      if (!this.world.canStandAt(waypoint.x, waypoint.z, waypoint.y)) return this.replan('Weg blockiert oder Weltdaten nicht mehr verfügbar.')
+      if (!this.world.terrain.canNavigateAt(waypoint.x, waypoint.z, waypoint.y)) return this.replan('Weg blockiert oder Weltdaten nicht mehr verfügbar.')
       const kind = this.waypointKind(this.previousWaypoint!, waypoint, path[1])
       const d = distance(p, waypoint)
-      const onWaypointLevel = this.grounded && Math.abs(p.y - EYE_HEIGHT - waypoint.y) < .08
+      const surfaceY = water ? this.world.terrain.swimFeetAt(p.x, p.z, p.y - EYE_HEIGHT) : null
+      const waterLevel = this.world.terrain.swimFeetAt(waypoint.x, waypoint.z, waypoint.y)
+      const onWaypointLevel = this.grounded && Math.abs(p.y - EYE_HEIGHT - waypoint.y) < .08 ||
+        (surfaceY !== null && waterLevel !== null && Math.abs(surfaceY - waterLevel) <= .3 && this.world.terrain.canFloatAt(p.x, p.z, p.y - EYE_HEIGHT))
       // A careful segment brakes towards even a pass waypoint and approaches it without ever crossing it, so .08 also counts.
       const reached = onWaypointLevel && (d < .08 || (kind === 'corner' ? d < CORNER_RADIUS : kind === 'pass' && crossed(p, this.previousWaypoint!, waypoint)))
       if (!reached) break
@@ -447,8 +516,9 @@ export class Navigator {
     const careful = !this.grounded || Math.abs(previous.y - waypoint.y) > 1e-4 || this.nearDrop(previous) || this.nearDrop(waypoint)
     const { speed, aim } = careful ? { speed: Math.min(CAREFUL_SPEED, d * BRAKE_RATE), aim: waypoint } : this.speedProfile(p, d)
     const da = distance(p, aim)
-    const damping = this.grounded ? GROUND_DAMPING : .91
-    const factor = this.grounded ? GROUND_FACTOR : .0196
+    const fluid = this.world.terrain.waterPhysicsAt({ ...p, y: p.y - EYE_HEIGHT })
+    const damping = fluid ? .8 : this.grounded ? GROUND_DAMPING : .91
+    const factor = fluid ? .0196 : this.grounded ? GROUND_FACTOR : .0196
     const limit = factor * (careful ? CAREFUL_INPUT_LIMIT : 1)
     let ax = (da > .0001 ? (aim.x - p.x) / da * speed : 0) - this.velocity.x * damping
     let az = (da > .0001 ? (aim.z - p.z) / da * speed : 0) - this.velocity.z * damping
@@ -456,14 +526,14 @@ export class Navigator {
     if (acceleration > limit) { ax *= limit / acceleration; az *= limit / acceleration }
     const velocity = { x: this.velocity.x * damping + ax, z: this.velocity.z * damping + az }
     this.yaw = Math.atan2(-ax, az) * 180 / Math.PI
-    const needsJump = this.grounded && d <= 1.01 && waypoint.y > p.y - EYE_HEIGHT + STEP_HEIGHT + .0001 &&
+    const needsJump = !water && this.grounded && d <= 1.01 && waypoint.y > p.y - EYE_HEIGHT + STEP_HEIGHT + .0001 &&
       this.world.terrain.transition({ x: p.x, y: p.y - EYE_HEIGHT, z: p.z }, waypoint.x, waypoint.z) === null
     if (needsJump && !this.world.terrain.jumpTransition({ x: p.x, y: p.y - EYE_HEIGHT, z: p.z }, waypoint.x, waypoint.z)) return this.replan('Sprungbahn oder Landefläche ist nicht mehr frei.')
     if (!this.move(send, velocity.x, velocity.z, Math.hypot(ax, az) / factor, needsJump)) this.replan('Nächster Schritt oder Landebereich ist nicht sicher begehbar.')
   }
 
   private sendInput (send: Send, position: Position, velocity: Position, input: number, grounded: boolean, jump = false,
-    look: { pitch?: number; flags?: string[]; fields?: Record<string, unknown> } = {}) {
+    look: { pitch?: number; flags?: string[]; fields?: Record<string, unknown>; ascend?: boolean } = {}) {
     const pitch = look.pitch ?? 0
     // Only turns of at least YAW_LOG_STEP degrees are logged, so walking straight stays quiet.
     if (DEBUG_YAW && (this.loggedYaw === null || Math.abs(((this.yaw - this.loggedYaw) % 360 + 540) % 360 - 180) >= YAW_LOG_STEP)) {
@@ -476,14 +546,18 @@ export class Navigator {
     this.inputActive = input > 0
     const yaw = this.yaw * Math.PI / 180
     // A jump is a one-tick press; release on the next input prevents repeated jumps.
-    const flags: string[] = jump ? ['jump_down', 'jumping'] : []
+    const held = jump || look.ascend === true
+    const flags: string[] = held ? ['jump_down', 'jumping'] : []
     if (input > 0) flags.push('up')
     if (jump) flags.push('start_jumping')
     if (this.teleportPending) { flags.push('handled_teleport'); this.teleportPending = false }
     if (grounded) flags.push('vertical_collision')
-    if (!jump && this.jumpReleased) flags.push('jump_released_raw')
-    if (jump) flags.push('jump_pressed_raw', 'jump_current_raw')
-    this.jumpReleased = jump
+    if (!held && this.jumpReleased) flags.push('jump_released_raw')
+    if (held) {
+      flags.push('jump_current_raw')
+      if (!this.jumpReleased) flags.push('jump_pressed_raw')
+    }
+    this.jumpReleased = held
     if (look.flags) flags.push(...look.flags)
     const clockTick = this.tickBase + BigInt(this.world.tick)
     this.tick = clockTick > this.tick ? clockTick : this.tick + 1n

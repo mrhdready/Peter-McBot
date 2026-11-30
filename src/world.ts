@@ -52,6 +52,7 @@ export class ChunkWorld {
   private lightProperties: Array<{ emission: number; filter: number }> = []
   private lightCache: { key: string; value: number | null } | null = null
   private walkFlags = new Uint8Array()
+  private sourceWater = new Uint8Array()
   private collisionIds = new Int32Array()
   private collisionShapes: Record<number, Box[]> = {}
   private doorToggle = new Int32Array()
@@ -95,6 +96,7 @@ export class ChunkWorld {
     this.stateNames = []
     this.lightProperties = []; this.lightCache = null
     this.walkFlags = new Uint8Array()
+    this.sourceWater = new Uint8Array()
     this.collisionIds = new Int32Array()
     this.collisionShapes = {}
     this.doorToggle = new Int32Array()
@@ -124,6 +126,7 @@ export class ChunkWorld {
       if (message.type === 'ready') {
         this.blocks = message.blocks
         this.walkFlags = message.walkFlags
+        this.sourceWater = message.sourceWater
         this.collisionIds = message.collisionIds
         this.collisionShapes = message.collisionShapes
         this.doorToggle = message.doorToggle
@@ -534,6 +537,9 @@ export class ChunkWorld {
     const section = this.chunks.get(Math.floor(x / 16) + ':' + Math.floor(z / 16))?.sections.get(Math.floor(y / 16))
     if (!section) return null
     const index = ((x & 15) << 8) + ((y & 15) << 4) + (z & 15)
+    const main = section.data?.[index] ?? this.air
+    const extra = section.data?.[4096 + index] ?? this.air
+    if (this.sourceWater[main] && extra === this.air) return { boxes: [], support: false, water: true }
     const boxes: Box[] = []; let support = false
     for (let layer = 0; layer < 2; layer++) {
       let id = section.data?.[layer * 4096 + index] ?? this.air

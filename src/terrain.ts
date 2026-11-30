@@ -1,8 +1,8 @@
 export type Box = readonly [number, number, number, number, number, number]
 export type Feet = { x: number; y: number; z: number }
-export type CollisionCell = { boxes: readonly Box[]; support: boolean }
+export type CollisionCell = { boxes: readonly Box[]; support: boolean; water?: boolean }
 type Obstacle = { box: Box; support: boolean }
-export type Motion = { position: Feet; onGround: boolean; velocityY: number; dx: number; dz: number }
+export type Motion = { position: Feet; onGround: boolean; velocityY: number; dx: number; dz: number; ascend?: boolean }
 export const STEP_HEIGHT = .5625
 export const MAX_DROP = 1
 export const JUMP_SPEED = .42
@@ -30,11 +30,72 @@ export class Terrain {
     return result
   }
 
+  inWater (p: Feet) {
+    const a = playerBox(p)
+    for (let x = Math.floor(a[0] + EPS); x <= Math.floor(a[3] - EPS); x++) {
+      for (let z = Math.floor(a[2] + EPS); z <= Math.floor(a[5] - EPS); z++) {
+        for (let y = Math.floor(p.y + EPS); y <= Math.floor(p.y + 1.5); y++) {
+          if (this.read(x, y, z)?.water) return true
+        }
+      }
+    }
+    return false
+  }
+
+  // Bedrock's fluid effect box is inset by .1 horizontally and .4 vertically; wet feet alone do not apply water physics.
+  waterPhysicsAt (p: Feet) {
+    for (let x = Math.floor(p.x - .2 + EPS); x <= Math.floor(p.x + .2 - EPS); x++) {
+      for (let z = Math.floor(p.z - .2 + EPS); z <= Math.floor(p.z + .2 - EPS); z++) {
+        for (let y = Math.floor(p.y + .4 + EPS); y <= Math.floor(p.y + 1.4 - EPS); y++) {
+          if (this.read(x, y, z)?.water) return true
+        }
+      }
+    }
+    return false
+  }
+
+  // Canonical upright feet height: eyes stay above source water, without entering the sprint-swimming pose.
+  swimFeetAt (x: number, z: number, y: number): number | null {
+    const bx = Math.floor(x); const bz = Math.floor(z)
+    let top = Math.floor(y)
+    if (!this.read(bx, top, bz)?.water) {
+      if (this.read(bx, top - 1, bz)?.water) top--
+      else if (this.read(bx, top - 2, bz)?.water) top -= 2
+      else if (this.read(bx, top + 1, bz)?.water) top++
+      else return null
+    }
+    // Bound recovery to the world's maximum vertical span; unknown data always stops the scan.
+    for (let i = 0; i < 384; i++, top++) {
+      const above = this.read(bx, top + 1, bz)
+      if (!above) return null
+      if (above.water) continue
+      let feet = top + 1 - .5
+      const obstacles = this.collect([x - .3, feet, z - .3, x + .3, top + 2.8, z + .3])
+      if (!obstacles) return null
+      // Shallow water can have a supporting floor above the nominal floating feet height.
+      for (const o of obstacles) if (o.support && o.box[4] > feet && o.box[4] <= top + 1 && overlap(playerBox({ x, y: feet, z }), o.box, 0) && overlap(playerBox({ x, y: feet, z }), o.box, 2)) feet = o.box[4]
+      return obstacles.some(o => collides(playerBox({ x, y: feet, z }), o.box)) ? null : feet
+    }
+    return null
+  }
+
+  canFloatAt (x: number, z: number, y: number) {
+    const feet = this.swimFeetAt(x, z, y)
+    // Surface poses may bob, but even the lowest accepted eye position stays above the nominal water top.
+    if (feet === null || y < feet - 1 || y > feet + .5 || !this.inWater({ x, y, z })) return false
+    const box = playerBox({ x, y, z }); const obstacles = this.collect(box)
+    return obstacles !== null && !obstacles.some(o => collides(box, o.box))
+  }
+
+  canNavigateAt (x: number, z: number, y: number) {
+    return this.canStandAt(x, z, y) || this.canFloatAt(x, z, y)
+  }
+
   canStandAt (x: number, z: number, y: number) {
     if (![x, y, z].every(Number.isFinite)) return false
     const box = playerBox({ x, y, z })
     const obstacles = this.collect([box[0], y - EPS, box[2], box[3], box[4], box[5]])
-    return obstacles !== null && !obstacles.some(o => collides(box, o.box)) &&
+    return !this.inWater({ x, y, z }) && obstacles !== null && !obstacles.some(o => collides(box, o.box)) &&
       obstacles.some(o => o.support && Math.abs(o.box[4] - y) <= EPS && overlap(box, o.box, 0) && overlap(box, o.box, 2))
   }
 
@@ -90,6 +151,12 @@ export class Terrain {
 
   move (from: Feet, dx: number, dz: number, velocityY: number, onGround: boolean, fallFrom: number): Motion | null {
     if (![from.x, from.y, from.z, dx, dz, velocityY, fallFrom].every(Number.isFinite) || Math.hypot(dx, dz) > MAX_HORIZONTAL_STEP || velocityY > JUMP_SPEED + EPS || velocityY < -1) return null
+    const touchingWater = this.inWater(from)
+    const water = this.waterPhysicsAt(from)
+    const floatY = touchingWater ? this.swimFeetAt(from.x, from.z, from.y) : null
+    // Keep Jump held throughout water contact; releasing at a predicted height can submerge the server's player.
+    const ascend = touchingWater
+    if (water) velocityY += .04
     const a = playerBox(from)
     const obstacles = this.collect([a[0] + Math.min(0, dx), from.y + velocityY - EPS, a[2] + Math.min(0, dz),
       a[3] + Math.max(0, dx), a[4] + Math.max(velocityY, onGround ? STEP_HEIGHT : 0), a[5] + Math.max(0, dz)])
@@ -110,10 +177,20 @@ export class Terrain {
         p = raised; grounded = true
       }
     }
-    if (p.y < fallFrom - MAX_DROP - EPS || obstacles.some(o => collides(playerBox(p), o.box))) return null
-    if (!this.canStandAt(p.x, p.z, p.y) && this.surfaceAt(p.x, p.z, p.y + EPS, fallFrom - MAX_DROP) === null) return null
+    const landingWater = this.swimFeetAt(p.x, p.z, p.y)
+    if ((!water && landingWater === null && p.y < fallFrom - MAX_DROP - EPS) || obstacles.some(o => collides(playerBox(p), o.box))) return null
+    if (!water && landingWater === null && !this.canStandAt(p.x, p.z, p.y) && this.surfaceAt(p.x, p.z, p.y + EPS, fallFrom - MAX_DROP) === null) return null
     const clippedY = Math.abs(y - velocityY) > EPS
-    return { position: p, onGround: grounded, velocityY: grounded || clippedY ? -.0784 : (velocityY - .08) * .98, dx: p.x - from.x, dz: p.z - from.z }
+    if (water && floatY === null && ascend && clippedY && velocityY > 0) return null
+    // shortcut: upright source-water physics is approximate, calibrate further before adding currents or swimming poses.
+    let nextY = water ? (clippedY ? 0 : velocityY * .8 - .005) : grounded || clippedY ? -.0784 : (velocityY - .08) * .98
+    // Vanilla water exit boost: rise along a bank only when the raised body volume is known and free.
+    if (water && (Math.abs(x - dx) > EPS || Math.abs(z - dz) > EPS)) {
+      const raised = playerBox({ x: from.x + dx, y: from.y + .6, z: from.z + dz })
+      const exit = this.collect(raised)
+      if (exit && !exit.some(o => collides(raised, o.box))) nextY = .3
+    }
+    return { position: p, onGround: grounded, velocityY: nextY, dx: p.x - from.x, dz: p.z - from.z, ascend }
   }
 
   jumpTransition (from: Feet, x: number, z: number): Feet | null {
@@ -132,14 +209,15 @@ export class Terrain {
   }
 
   transition (from: Feet, x: number, z: number): Feet | null {
-    if (Math.hypot(x - from.x, z - from.z) > 1.5 || !this.canStandAt(from.x, from.z, from.y)) return null
-    let p = { ...from }; let onGround = true; let vy = -.0784; let fallFrom = from.y
-    for (let i = 0; i < 40; i++) {
+    if (Math.hypot(x - from.x, z - from.z) > 1.5 || !this.canNavigateAt(from.x, from.z, from.y)) return null
+    let p = { ...from }; let onGround = this.canStandAt(from.x, from.z, from.y); let vy = -.0784; let fallFrom = from.y
+    for (let i = 0; i < 100; i++) {
       const d = Math.hypot(x - p.x, z - p.z)
       if (d < EPS && onGround && this.canStandAt(p.x, p.z, p.y)) return p
+      if (d < EPS && this.canFloatAt(p.x, p.z, p.y)) return { ...p, y: this.swimFeetAt(p.x, p.z, p.y)! }
       const scale = d > EPS ? Math.min(.1, d) / d : 0
       const next = this.move(p, (x - p.x) * scale, (z - p.z) * scale, vy, onGround, fallFrom)
-      if (!next || next.position.y < from.y - MAX_DROP - EPS) return null
+      if (!next || (next.position.y < from.y - MAX_DROP - EPS && this.swimFeetAt(next.position.x, next.position.z, next.position.y) === null)) return null
       if (d > EPS && Math.hypot(x - next.position.x, z - next.position.z) >= d - EPS && next.onGround) return null
       p = next.position; onGround = next.onGround; vy = next.velocityY
       if (onGround) fallFrom = p.y

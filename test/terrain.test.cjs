@@ -168,3 +168,51 @@ test('drop hazards cover holes, deep drops and unknown data but not walls or hal
   assert.equal(terrain.isKnownAt(1.5,.5,0),false)
   assert.equal(terrain.isKnownAt(3.5,.5,0),true)
 })
+
+test('a progressing surface crossing can take longer than 120 seconds', () => {
+  const { world, navigator, sent, EYE_HEIGHT } = navigationFixture()
+  const terrain = new Terrain((x, y, z) => {
+    if (y < -4 || (z !== 0 && y < 3) || ((x <= 0 || x >= 100) && y < 0)) return { boxes: cube, support: true }
+    return { boxes: [], support: false, water: x > 0 && x < 100 && y < 0 }
+  })
+  world.terrain = terrain; world.planningTerrain = terrain
+  world.canStandAt = (x, z, y) => terrain.canStandAt(x, z, y)
+  world.chunks.set('6:0', {})
+  navigator.start({ x: 100, z: 0 }, 0)
+  let ticks = 0
+  for (; ticks < 15000 && ['planning', 'moving'].includes(world.navigation.status); ticks++) {
+    world.tick++
+    navigator.step((name, params) => sent.push({ name, params }), world.tick * 50)
+  }
+  assert.ok(ticks > 2400, 'The crossing exceeded 120 seconds at 20 Hz')
+  assert.equal(world.navigation.status, 'arrived', world.navigation.message)
+  assert.ok(Math.abs(world.position.y - EYE_HEIGHT) < .001)
+})
+
+test('Bedrock water physics uses the inset effect box rather than wet feet or a wet shoulder', () => {
+  const terrain = new Terrain((x,y,z) => ({ boxes: [], support: false, water: x === 0 && z === 0 && y === 0 }))
+  assert.equal(terrain.inWater({ x: .5, y: .7, z: .5 }), true)
+  assert.equal(terrain.waterPhysicsAt({ x: .5, y: .6, z: .5 }), false, 'The lower effect face reached the source top')
+  assert.equal(terrain.waterPhysicsAt({ x: .5, y: .599, z: .5 }), true)
+  assert.equal(terrain.inWater({ x: 1.25, y: 0, z: .5 }), true)
+  assert.equal(terrain.waterPhysicsAt({ x: 1.25, y: 0, z: .5 }), false, 'Only the outer body touches water')
+  assert.equal(terrain.waterPhysicsAt({ x: 1.19, y: 0, z: .5 }), true)
+})
+
+test('upright water ascent approaches .175 blocks per tick and wet feet switch to air gravity', () => {
+  const terrain = new Terrain((x,y,z) => ({ boxes: [], support: false, water: y <= 0 }))
+  let p = { x: .5, y: -8, z: .5 }; let velocity = -.005; let displacement = 0
+  for (let i = 0; i < 30; i++) {
+    displacement = displacement * .8 + .035
+    const next = terrain.move(p, 0, 0, velocity, false, -8)
+    assert.ok(next)
+    assert.ok(Math.abs(next.position.y - p.y - displacement) < 1e-10)
+    p = next.position; velocity = next.velocityY
+  }
+  assert.ok(Math.abs(displacement - .175) < .0003)
+  const air = terrain.move({ x: .5, y: .7, z: .5 }, 0, 0, .1, false, 1)
+  assert.ok(air)
+  assert.ok(Math.abs(air.position.y - .8) < 1e-10)
+  assert.ok(Math.abs(air.velocityY - .0196) < 1e-10)
+  assert.equal(air.ascend, true, 'The Jump input remains held while the legs touch water')
+})

@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events'
 import type { Config } from './config.js'
 import { WorldState, type Player, type Position } from './state.js'
 import { Navigator, DEBUG_YAW } from './navigation.js'
-import { RoutePlanner, type PreviewRoute, type Target } from './pathfinder.js'
+import { RoutePlanner, EYE_HEIGHT, type PreviewRoute, type Target } from './pathfinder.js'
 import { WorldError } from './world.js'
 import type { ContainerWindow, Inventory, TransferStep } from './inventory.js'
 import { Collector } from './collector.js'
@@ -262,11 +262,12 @@ export class BotController {
         cancel: () => finish(new WorldError('Preview cancelled; repeat selection', 409)),
         step: () => {
           const p = this.state.position
-          if (this.state.status !== 'spawned' || session !== this.state.worldSession || !p || Math.hypot(p.x-origin.x, p.y-origin.y, p.z-origin.z) > .001) return job.cancel()
+          const floating = p && this.state.terrain.canFloatAt(p.x, p.z, p.y - EYE_HEIGHT) && this.state.terrain.canFloatAt(origin.x, origin.z, origin.y - EYE_HEIGHT)
+          if (this.state.status !== 'spawned' || session !== this.state.worldSession || !p || Math.hypot(p.x-origin.x, p.z-origin.z) > .001 || Math.abs(p.y-origin.y) > (floating ? .5 : .001)) return job.cancel()
           if (this.now() >= deadline) return finish(new WorldError('Preview timed out (15 s)', 409))
           try {
             const path = planner.step()
-            if (path?.some(p => !this.state.canStandAt(p.x, p.z, p.y))) throw new Error('World changed; repeat selection')
+            if (path?.some(p => !this.state.terrain.canNavigateAt(p.x, p.z, p.y))) throw new Error('World changed; repeat selection')
             if (path) finish(undefined, {target:{...target}, origin, path, session, revision:this.state.worldRevision})
           } catch (error) { finish(new WorldError(error instanceof Error ? error.message : String(error), 409)) }
         }
@@ -316,6 +317,9 @@ export class BotController {
       client.on('set_entity_data', packet => {
         if (!active() || !Array.isArray(packet.metadata)) return
         this.conditions.metadata(String(packet.runtime_entity_id), String(client.entityId), packet.metadata)
+        if (String(packet.runtime_entity_id) === String(client.entityId)) {
+          for (const entry of packet.metadata) if (entry.key === 'air' && typeof entry.value === 'number' && Number.isFinite(entry.value)) this.state.airSupply = entry.value
+        }
         const entity = this.state.entities.get(String(packet.runtime_entity_id))
         if (entity) applyMetadata(entity, packet.metadata)
         const player = this.state.players.get(String(packet.runtime_entity_id))
@@ -515,7 +519,12 @@ export class BotController {
         if (active()) this.halt('Dimension changed; reconnect manually', 'error')
       })
       client.on('set_health', (packet: { health: number }) => {
+        if (active() && Number.isFinite(packet.health)) this.state.health = packet.health
         if (active() && packet.health <= 0) this.halt('Bot died; intervene manually', 'dead')
+      })
+      client.on('update_attributes', (packet: { runtime_entity_id: bigint | string; attributes?: { name: string; current: number }[] }) => {
+        if (!active() || String(packet.runtime_entity_id) !== String(client.entityId)) return
+        for (const attribute of packet.attributes ?? []) if (attribute.name === 'minecraft:health' && Number.isFinite(attribute.current)) this.state.health = attribute.current
       })
       client.on('entity_event', (packet: { runtime_entity_id: bigint | string; event_id: number | string }) => {
         if (active() && String(packet.runtime_entity_id) === String(client.entityId) && (packet.event_id === 3 || packet.event_id === 'death_animation')) this.halt('Bot died; intervene manually', 'dead')

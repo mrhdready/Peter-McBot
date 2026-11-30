@@ -39,6 +39,12 @@ port.on('message', async message => {
       let nextShape = Math.max(0, ...Object.keys(shapes).map(Number)) + 1
       for (const side of Object.keys(panels)) { panelIds[side] = nextShape; shapes[nextShape++] = panels[side] }
       const stateValue = (states: any, name: string) => states?.[name]?.value ?? states?.[name]
+      // Only source water is supported: flowing/falling water and waterlogged blocks remain hazards.
+      const sourceWater = new Uint8Array(registry.blockStates.length)
+      for (let id = 0; id < registry.blockStates.length; id++) {
+        const state = registry.blockStates[id]
+        if (state?.name === 'water' && stateValue(state.states, 'liquid_depth') === 0) sourceWater[id] = 1
+      }
       const cropGrowth = new Int8Array(registry.blockStates.length).fill(-1)
       const cropDirection = new Int8Array(registry.blockStates.length).fill(-1)
       for (let id = 0; id < registry.blockStates.length; id++) {
@@ -82,8 +88,8 @@ port.on('message', async message => {
           doorToggle[closed] = open; doorToggle[open] = closed; doorOpen[open] = 1
         }
       }
-      port.postMessage({ type: 'ready', blocks, air: registry.blocksByName.air.defaultState, runtimePairs, walkFlags, collisionIds, collisionShapes: shapes, doorToggle, doorOpen, doorHalf, cropGrowth, cropDirection },
-        [runtimePairs.buffer, walkFlags.buffer, collisionIds.buffer, doorToggle.buffer, doorOpen.buffer, doorHalf.buffer, cropGrowth.buffer, cropDirection.buffer])
+      port.postMessage({ type: 'ready', blocks, air: registry.blocksByName.air.defaultState, runtimePairs, walkFlags, collisionIds, collisionShapes: shapes, doorToggle, doorOpen, doorHalf, cropGrowth, cropDirection, sourceWater },
+        [runtimePairs.buffer, walkFlags.buffer, collisionIds.buffer, doorToggle.buffer, doorOpen.buffer, doorHalf.buffer, cropGrowth.buffer, cropDirection.buffer, sourceWater.buffer])
       return
     }
     const payload = Buffer.from(message.payload)

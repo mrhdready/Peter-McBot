@@ -25,6 +25,8 @@ export class WorldState extends ChunkWorld {
   navigation: NavigationState = { status: 'idle', target: null, feetY: null, path: [], remaining: 0, replans: 0, corrections: 0, message: null }
   dimension: number | string | null = null
   lastError: string | null = null
+  health: number | null = null
+  airSupply: number | null = null
   tick = 0
   // Other players the server currently reports near the bot, keyed by runtime entity ID; memory only.
   players = new Map<string, Player>()
@@ -37,6 +39,7 @@ export class WorldState extends ChunkWorld {
   // Other entities (mobs, vehicles, knots …) the server reports near the bot, keyed by runtime entity ID; memory only.
   entities = new Map<string, Entity>()
   resetWorld () {
+    this.health = null; this.airSupply = null
     this.yaw = 0
     this.pitch = 0
     this.position = null
@@ -68,6 +71,8 @@ export class WorldState extends ChunkWorld {
         return { name, position: near ? { ...near.position } : null }
       }),
       lastError: this.lastError,
+      health: this.health,
+      airSupply: this.airSupply,
       tick: this.tick,
       worldRevision: this.worldRevision,
       loadedChunks: coverage.loadedChunks,
