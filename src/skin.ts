@@ -60,6 +60,8 @@ export class SkinStore {
   private lock: Promise<unknown> = Promise.resolve()
   /** Hash of the skin sent at the last connect (null: default skin). */
   private active: string | null = null
+  /** The skin sent at the last connect, kept for the 3D viewer even after a new upload or a delete. */
+  private activeSkin: LoadedSkin | null = null
   error: string | null = null
 
   constructor (private file: string) {
@@ -94,6 +96,12 @@ export class SkinStore {
   /** The saved PNG, served to the UI preview. */
   png () { return this.skin ? Buffer.from(this.skin.png, 'base64') : null }
 
+  /** The skin the bot connected with, for the 3D viewer: hash, model and PNG; null for the default skin. */
+  activeViewerSkin () {
+    const skin = this.activeSkin
+    return skin ? { id: skin.sha256, slim: skin.model === 'slim', png: Buffer.from(skin.png, 'base64') } : null
+  }
+
   status () {
     return { saved: this.skin?.sha256 ?? null, model: this.skin?.model ?? null, active: this.active, error: this.error }
   }
@@ -115,6 +123,7 @@ export class SkinStore {
     if (this.error) console.error('Skin:', this.error, '- connecting with the default skin')
     const skin = this.skin
     this.active = skin?.sha256 ?? null
+    this.activeSkin = skin
     if (!skin) return {}
     const slim = skin.model === 'slim'
     // Replaces bedrock-protocol's default persona skin with a classic skin on the built-in humanoid geometry.

@@ -10,8 +10,9 @@ const { ViewerMapping, VIEWER_VERSION, viewerPose } = require('../dist/viewer-ma
 const { WorldState } = require('../dist/state.js')
 const { createWebServer } = require('../dist/web.js')
 const { io } = require('socket.io-client')
-const { viewerEntity } = require('../dist/entities.js')
-const { viewerEntities, MAX_VIEWER_ENTITIES, viewerItems, MAX_VIEWER_ITEMS } = require('../dist/viewer-stream.js')
+const { viewerEntity, applyPlayerMetadata } = require('../dist/entities.js')
+const { viewerEntities, MAX_VIEWER_ENTITIES, viewerItems, MAX_VIEWER_ITEMS, bedPose } = require('../dist/viewer-stream.js')
+const { viewerEntityModelData, ENTITY_MODELS, ENTITY_TEXTURES, WOOL_COLORS } = require('../dist/viewer-entity-models.js')
 
 const bedrock = require('prismarine-registry')('bedrock_1.26.60')
 const java = require('minecraft-data')(VIEWER_VERSION)
@@ -212,8 +213,8 @@ test('viewer socket streams changes, evictions and resets without moving the bot
 test('viewer socket streams the bot identity and other players with viewer-space look', { timeout: 15000 }, async t => {
   const world = new WorldState(4)
   world.status = 'spawned'; world.position = { x: 0, y: 65.62, z: 0 }
-  world.players.set('20', { name: 'Alex', position: { x: 5, y: 65.62, z: -3 }, uniqueId: '-5', uuid: 'u', yaw: 90, pitch: 30 })
-  world.players.set('21', { name: 'Bob', position: { x: 1, y: 64, z: 1 }, uniqueId: '-6', uuid: 'v' })
+  world.players.set('20', { name: 'Alex', position: { x: 5, y: 65.62, z: -3 }, uniqueId: '-5', uuid: 'u', yaw: 90, pitch: 30, sneaking: true })
+  world.players.set('21', { name: 'Bob', position: { x: 1, y: 64, z: 1 }, uniqueId: '-6', uuid: 'v', sleeping: true, bed: { x: 9, y: 64, z: 9 } })
   world.entities.set('30', mob('horse', 2, 2, { width: 1.4, height: 1.6 }))
   world.items.set('40', { uniqueId: '-40', name: 'minecraft:wheat_seeds', count: 3, position: { x: 1, y: 64.125, z: 2 } })
   const bot ={ state: world, username: 'Peter', conditions: { selfSleeping: true }, farm: { status: () => ({}) }, collector: { status: () => ({}) } }
@@ -225,14 +226,14 @@ test('viewer socket streams the bot identity and other players with viewer-space
   const [data] = await once(socket, 'position')
   assert.equal(data.session, world.worldSession)
   assert.deepEqual(data.position, world.position)
-  assert.deepEqual(data.self, { name: 'Peter', sleeping: true })
+  assert.deepEqual(data.self, { name: 'Peter', sleeping: true, skin: null, bed: null }, 'no skin, no known bed')
   assert.deepEqual(data.entities, JSON.parse(JSON.stringify(viewerEntities(world))), 'mobs ride in the same packet')
   assert.equal(data.entities[0].type, 'horse')
   assert.deepEqual(data.items, [{ id: '40', name: 'wheat_seeds', count: 3, position: { x: 1, y: 64.125, z: 2 } }], 'items ride in the same packet')
   // The expectation goes through JSON like the socket payload (-0 becomes 0).
   assert.deepEqual(data.players, JSON.parse(JSON.stringify([
-    { id: '20', name: 'Alex', ...viewerPose({ x: 5, y: 65.62, z: -3 }, 90, 30) },
-    { id: '21', name: 'Bob', ...viewerPose({ x: 1, y: 64, z: 1 }, 0, 0) }
+    { id: '20', name: 'Alex', ...viewerPose({ x: 5, y: 65.62, z: -3 }, 90, 30), sneaking: true, sleeping: false, bed: null },
+    { id: '21', name: 'Bob', ...viewerPose({ x: 1, y: 64, z: 1 }, 0, 0), sneaking: false, sleeping: true, bed: null }
   ])))
   world.players.delete('20')
   const [later] = await once(socket, 'position')
@@ -274,7 +275,7 @@ test('viewer entities are limited to the live radius and the nearest ones, in vi
   const [cow] = viewerEntities(world)
   assert.deepEqual(viewerEntities(world).map(entity => entity.id), ['1'], 'outside the radius and non-mobs are dropped')
   const pose = viewerPose({ x: 3, y: 64, z: 4 }, 90, 10)
-  assert.deepEqual(cow, { id: '1', type: 'cow', category: 'passive', width: 0.45, height: 0.7, baby: true, name: 'Berta',
+  assert.deepEqual(cow, { id: '1', type: 'cow', category: 'passive', width: 0.45, height: 0.7, baby: true, name: 'Berta', scale: .5,
     position: pose.position, yaw: pose.yaw, headYaw: viewerPose(null, 45, 0).yaw, pitch: pose.pitch })
   for (let i = 0; i < MAX_VIEWER_ENTITIES + 10; i++) world.entities.set('n' + i, mob('pig', 10 + i * .1, 0))
   const drawn = viewerEntities(world)
@@ -329,4 +330,96 @@ test('viewer discards a column converted during a session reset and rejects fore
   assert.equal(data.session, world.worldSession)
   assert.equal(chunks.length, 1)
   assert.equal(Chunk.fromJson(data.chunk).getBlockStateId({ x: 0, y: 0, z: 0 }), java.blocksByName.glass.defaultState)
+})
+
+test('viewer player poses come from sneaking and sleep metadata and keep values a packet does not carry', () => {
+  const player = { name: 'Alex', position: { x: 0, y: 0, z: 0 }, uniqueId: '-1', uuid: 'u' }
+  // Shapes as recorded by scripts/smoke-poses.cjs.
+  applyPlayerMetadata(player, [{ key: 'flags', value: { _value: 1n, sneaking: true, breathing: true } }, { key: 'player_bed_position', value: { x: -107, y: 64, z: -184 } }])
+  assert.equal(player.sneaking, true)
+  assert.deepEqual(player.bed, { x: -107, y: 64, z: -184 })
+  applyPlayerMetadata(player, [{ key: 'player_flags', value: 2 }, { key: 'flags_extended', value: { _value: '35184405647872' } }])
+  assert.equal(player.sleeping, true)
+  assert.equal(player.sneaking, true, 'a packet without flags keeps sneaking')
+  applyPlayerMetadata(player, [{ key: 'flags', value: { _value: 0n, breathing: true } }, { key: 'player_flags', value: 0 }, { key: 'flags_extended', value: { _value: '35184405643776' } }])
+  assert.equal(player.sneaking, false)
+  assert.equal(player.sleeping, false)
+})
+
+test('viewer bed pose lies on the head piece of the live bed and ignores unknown or other blocks', () => {
+  const Bed = require('prismarine-block')('bedrock_1.26.60')
+  const bed = bedrock.blocksByName.bed
+  const state = (direction, head) => {
+    for (let id = bed.minStateId; id <= bed.maxStateId; id++) {
+      const properties = Bed.fromStateId(id, 0).getProperties()
+      if (Number(properties.direction) === direction && Boolean(properties.head_piece_bit) === head) return id
+    }
+    throw new Error('no bed state with direction ' + direction)
+  }
+  const world = (id, name = 'minecraft:bed') => ({ stateIdAt: () => id, blockNameAt: () => name, blockVersion: '1.26.60' })
+  const at = { x: 1, y: 64, z: 2 }
+  const north = bedPose(world(state(2, true)), at)
+  assert.ok(Math.abs(north.yaw - viewerPose(null, 180, 0).yaw) < 1e-9, 'north')
+  assert.deepEqual([north.x, north.y, north.z], [1.5, 64 + 9 / 16, 2.5], 'the head piece itself')
+  const west = bedPose(world(state(1, false)), at)
+  assert.ok(Math.abs(west.yaw - viewerPose(null, 90, 0).yaw) < 1e-9, 'west')
+  assert.deepEqual([west.x, west.z], [.5, 2.5], 'a foot piece points one block west to its head piece')
+  assert.deepEqual([bedPose(world(state(0, false)), at).x, bedPose(world(state(0, false)), at).z], [1.5, 3.5], 'south')
+  assert.equal(bedPose(world(null), at), null, 'unknown block')
+  assert.equal(bedPose(world(state(1, false), 'minecraft:stone'), at), null)
+  assert.equal(bedPose(world(state(1, false)), null), null)
+})
+
+test('viewer sends sheep wool colour, shearing and model scale', () => {
+  const world = new WorldState(4)
+  world.position = { x: 0, y: 65.62, z: 0 }
+  world.entities.set('1', mob('sheep', 1, 0, { color: 14, flags: new Set(['sheared']) }))
+  world.entities.set('2', mob('sheep', 2, 0, { flags: new Set(['baby']), scale: .5 }))
+  world.entities.set('3', mob('cow', 3, 0, { color: 3 }))
+  const [red, lamb, cow] = viewerEntities(world)
+  assert.deepEqual([red.color, red.sheared, red.scale], [14, true, 1])
+  assert.deepEqual([lamb.color, lamb.sheared, lamb.scale], [0, false, .5], 'white without colour metadata')
+  assert.equal('color' in cow, false, 'only sheep carry wool fields')
+})
+
+test('viewer entity models are cut from the Bedrock geometry with hidden bones emptied and slim arms derived', () => {
+  const cube = (origin, size, uv) => ({ origin, size, uv })
+  const player = { geometry: { default: { bones: [
+    { name: 'root', pivot: [0, 0, 0] },
+    { name: 'waist', parent: 'root', pivot: [0, 12, 0], neverRender: true, cubes: [cube([0, 0, 0], [1, 1, 1], [0, 0])] },
+    { name: 'body', parent: 'waist', pivot: [0, 24, 0], cubes: [cube([-4, 12, -2], [8, 12, 4], [16, 16])] },
+    { name: 'cape', parent: 'body', pivot: [0, 24, 3], cubes: [cube([-5, 8, 3], [10, 16, 1], [0, 0])] },
+    { name: 'rightArm', parent: 'body', pivot: [-5, 22, 0], cubes: [cube([-8, 12, -2], [4, 12, 4], [40, 16])] },
+    { name: 'leftArm', parent: 'body', pivot: [5, 22, 0], mirror: true, cubes: [cube([4, 12, -2], [4, 12, 4], [32, 48])] }
+  ] } } }
+  const entities = Object.fromEntries(Object.values(ENTITY_MODELS).map(model => [model.source,
+    { geometry: Object.fromEntries(['default', 'sheared'].map(name => [name, { bones: [{ name: 'body', pivot: [0, 19, 2], bind_pose_rotation: [90, 0, 0], cubes: [cube([-4, 13, -5], [8, 16, 6], [28, 8])] }] }])) }]))
+  entities.player = player
+  const { models, woolColors } = viewerEntityModelData(entities)
+  assert.deepEqual(woolColors, WOOL_COLORS)
+  const bones = Object.fromEntries(models.player.layers[0].bones.map(bone => [bone.name, bone]))
+  assert.equal(models.player.scale, .9375)
+  assert.deepEqual(bones.waist.cubes, [], 'neverRender bones stay in the hierarchy without cubes')
+  assert.deepEqual(bones.cape.cubes, [], 'hidden bones lose their cubes')
+  assert.equal(bones.body.parent, 'waist')
+  assert.equal(bones.leftArm.mirror, true)
+  const slim = Object.fromEntries(models.player_slim.layers[0].bones.map(bone => [bone.name, bone]))
+  assert.deepEqual(slim.rightArm.cubes[0], { origin: [-7, 11.5, -2], size: [3, 12, 4], uv: [40, 16] }, 'the right arm keeps its outer side')
+  assert.deepEqual(slim.leftArm.cubes[0], { origin: [4, 11.5, -2], size: [3, 12, 4], uv: [32, 48] })
+  assert.deepEqual(slim.rightArm.pivot, [-5, 21.5, 0])
+  assert.deepEqual(models.sheep.layers.map(layer => [layer.texture, layer.tint, layer.uvOffset]), [['sheep', undefined, undefined], ['sheep_wool', 'wool', [0, -32]]])
+  assert.deepEqual(models.sheep.layers[0].bones[0].bind, [90, 0, 0])
+  assert.deepEqual(models.spider.layers[0].bones.find(bone => bone.name === 'body').rest, undefined)
+  assert.equal(models.zombie.pose, 'armsForward')
+  assert.throws(() => viewerEntityModelData({}), /no geometry/)
+  for (const model of Object.values(ENTITY_MODELS)) for (const layer of model.layers) assert.ok(ENTITY_TEXTURES[layer.texture], layer.texture + ' has a texture entry')
+})
+
+test('the bundled prismarine-viewer geometry covers every viewer entity model', () => {
+  const { models } = viewerEntityModelData(require(path.join(path.dirname(require.resolve('prismarine-viewer/package.json')), 'viewer/lib/entity/entities.json')))
+  for (const [type, model] of Object.entries(models)) {
+    assert.ok(model.layers.every(layer => layer.bones.some(bone => bone.cubes.length)), type + ' draws cubes')
+  }
+  assert.ok(models.spider.layers[0].bones.find(bone => bone.name === 'leg0').rest, 'spider legs get their rest pose')
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(__dirname, '../dist/ui/viewer/entity-models.json'), 'utf8')).models.cow.layers[0].texture, 'cow', 'the build writes the models')
 })

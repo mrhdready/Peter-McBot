@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events'
 import type { Config } from './config.js'
-import { WorldState, type Position } from './state.js'
+import { WorldState, type Player, type Position } from './state.js'
 import { Navigator, DEBUG_YAW } from './navigation.js'
 import { RoutePlanner, type PreviewRoute, type Target } from './pathfinder.js'
 import { WorldError } from './world.js'
@@ -9,7 +9,7 @@ import { Collector } from './collector.js'
 import { Farmer } from './farming.js'
 import { WorldConditions } from './world-conditions.js'
 import { AutoSleeper } from './sleep.js'
-import { applyMetadata, byteAngle, type Entity } from './entities.js'
+import { applyMetadata, applyPlayerMetadata, byteAngle, type Entity } from './entities.js'
 
 export interface BotClient extends EventEmitter {
   queue(name: string, params: unknown): void
@@ -318,6 +318,8 @@ export class BotController {
         this.conditions.metadata(String(packet.runtime_entity_id), String(client.entityId), packet.metadata)
         const entity = this.state.entities.get(String(packet.runtime_entity_id))
         if (entity) applyMetadata(entity, packet.metadata)
+        const player = this.state.players.get(String(packet.runtime_entity_id))
+        if (player) applyPlayerMetadata(player, packet.metadata)
       })
       client.on('text', packet => { if (active()) this.conditions.notice(packet, this.config.username, this.now()) })
       client.on('container_open', packet => {
@@ -368,10 +370,12 @@ export class BotController {
           if (packet.mode === 'teleport' || packet.mode === 'reset' || packet.mode === 1 || packet.mode === 2) this.navigator.acknowledgeTeleport()
         } else this.movePlayer(packet.runtime_id, packet.position, packet.yaw, packet.pitch)
       })
-      client.on('add_player', (packet: { runtime_id: bigint | string; unique_id?: bigint | string; uuid?: string; username: string; position: Position; yaw?: number; pitch?: number }) => {
+      client.on('add_player', (packet: { runtime_id: bigint | string; unique_id?: bigint | string; uuid?: string; username: string; position: Position; yaw?: number; pitch?: number; metadata?: { key: string; value: unknown }[] }) => {
         const id = String(packet.runtime_id)
         if (active() && id !== String(client.entityId) && isPosition(packet.position)) {
-          this.state.players.set(id, { name: String(packet.username ?? ''), position: { ...packet.position }, uniqueId: String(packet.unique_id ?? id), uuid: String(packet.uuid ?? '') })
+          const player: Player = { name: String(packet.username ?? ''), position: { ...packet.position }, uniqueId: String(packet.unique_id ?? id), uuid: String(packet.uuid ?? '') }
+          applyPlayerMetadata(player, packet.metadata ?? [])
+          this.state.players.set(id, player)
           this.movePlayer(id, packet.position, packet.yaw, packet.pitch)
         }
       })

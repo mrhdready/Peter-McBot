@@ -10,6 +10,11 @@ for (const file of ['textures/1.21.4.png', 'blocksStates/1.21.4.json']) {
   fs.copyFileSync(path.join(viewer, 'public', file), path.join(out, file))
 }
 
+// Entity models (P4): only the allowlisted Bedrock geometries; textures come from the Mojang cache at runtime.
+const { viewerEntityModelData } = require(path.resolve('dist/viewer-entity-models.js'))
+const entityModels = JSON.stringify(viewerEntityModelData(require(path.join(viewer, 'viewer/lib/entity/entities.json'))))
+fs.writeFileSync(path.join(out, 'entity-models.json'), entityModels)
+
 // Bundle only the target palette and the tint data requested by upstream models.js.
 const raw = require('minecraft-data/data.js')
 const selected = { pc: {}, bedrock: {} }
@@ -41,7 +46,7 @@ Promise.all([
   esbuild.build({ ...common, entryPoints: [path.join(viewer, 'viewer/lib/worker.js')], outfile: path.join(out, 'worker.js') })
 ]).then(() => {
   const { gzipSync } = require('node:zlib')
-  for (const file of ['index.js', 'worker.js', 'blocksStates/1.21.4.json']) {
+  for (const file of ['index.js', 'worker.js', 'blocksStates/1.21.4.json', 'entity-models.json']) {
     fs.writeFileSync(path.join(out, file + '.gz'), gzipSync(fs.readFileSync(path.join(out, file))))
   }
 }).catch(() => { process.exitCode = 1 })

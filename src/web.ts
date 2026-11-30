@@ -10,6 +10,7 @@ import { readFileSync } from 'node:fs'
 import { createReadStream } from 'node:fs'
 import { createViewerStream } from './viewer-stream.js'
 import { bundledAssetFiles, type ViewerAssets } from './viewer-assets.js'
+import { ENTITY_TEXTURES } from './viewer-entity-models.js'
 import path from 'node:path'
 
 // Optional place store (POIs, navigation history); its revision rides along in SSE.
@@ -36,12 +37,29 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
       response.end(JSON.stringify(body))
     }
     // Atlas and block states come from the Mojang cache when present, otherwise from the bundled 1.21.4 fallback.
+    // Entity textures exist only in the Mojang cache; their names come from ENTITY_TEXTURES, never from the request.
+    const entityTexture = request.method === 'GET' ? /^\/viewer\/entity\/([a-z_]+)\.png$/.exec(request.url || '')?.[1] : undefined
+    const entityDir = entityTexture && Object.hasOwn(ENTITY_TEXTURES, entityTexture) ? assetFiles().entityDir : undefined
     const viewerAsset = request.method !== 'GET' ? null
       : request.url === '/viewer/index.js' || request.url === '/viewer/worker.js' ? { file: path.join(__dirname, 'ui', request.url.slice(1)), type: 'text/javascript', gzip: true }
         : request.url === '/viewer/atlas.png' ? { file: assetFiles().atlas, type: 'image/png', gzip: false }
           : request.url === '/viewer/blocksStates.json' ? { file: assetFiles().blockStates, type: 'application/json', gzip: true }
-            : null
-    if (viewerAsset) {
+            : request.url === '/viewer/entity-models.json' ? { file: path.join(__dirname, 'ui', 'viewer', 'entity-models.json'), type: 'application/json', gzip: true }
+              : request.url === '/viewer/entities.json' && assetFiles().entities ? { file: assetFiles().entities!, type: 'application/json', gzip: false }
+                : entityDir ? { file: path.join(entityDir, entityTexture + '.png'), type: 'image/png', gzip: false }
+                  : null
+    if (request.method === 'GET' && request.url === '/viewer/entities.json' && !viewerAsset) {
+      // Without the Mojang cache there are no entity textures: the viewer keeps its placeholder boxes.
+      reply(200, {})
+    } else if (request.method === 'GET' && request.url?.split('?')[0] === '/viewer/skin.png') {
+      // The skin the bot connected with; the query (?h=<sha256>) only busts the browser cache.
+      const skin = skins?.activeViewerSkin()
+      if (!skin) return reply(404, { error: 'The bot uses the default skin' })
+      const etag = '"' + skin.id + '"'
+      if (request.headers['if-none-match'] === etag) { response.writeHead(304, { ETag: etag }); response.end(); return }
+      response.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': skin.png.length, ETag: etag })
+      response.end(skin.png)
+    } else if (viewerAsset) {
       const gzip = viewerAsset.gzip && /\bgzip\b/.test(request.headers['accept-encoding'] || '')
       const file = viewerAsset.file + (gzip ? '.gz' : '')
       response.setHeader('Content-Type', viewerAsset.type)
@@ -282,7 +300,11 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
   })
   server.requestTimeout = 10000
   server.headersTimeout = 10000
-  const closeViewer = createViewerStream(server, bot.state, assetFiles, () => ({ name: bot.username ?? '', sleeping: bot.conditions?.selfSleeping === true }))
+  const closeViewer = createViewerStream(server, bot.state, assetFiles, () => {
+    const skin = skins?.activeViewerSkin()
+    return { name: bot.username ?? '', sleeping: bot.conditions?.selfSleeping === true, bed: bot.sleep?.status().bed ?? null,
+      skin: skin ? { id: skin.id, slim: skin.slim } : null }
+  })
   return {
     server, broadcast,
     close: () => {

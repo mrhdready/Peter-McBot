@@ -6,7 +6,7 @@ const { createRequire } = require('node:module')
 const { EventEmitter } = require('node:events')
 const THREE = require('three')
 
-async function cameraHarness (t, blockStates = {}) {
+async function cameraHarness (t, blockStates = {}, entityData = { models: {}, textures: {} }) {
   let time = 0
   let nextFrame
   let camera
@@ -71,7 +71,7 @@ async function cameraHarness (t, blockStates = {}) {
     },
     window, AbortController, performance: { now: () => time },
     document: { createElement: () => ({ getContext: () => ({ measureText: text => ({ width: text.length * 14 }), fillRect () {}, fillText () {} }) }) },
-    fetch: async () => ({ ok: true, json: async () => blockStates }),
+    fetch: async url => ({ ok: true, json: async () => url.endsWith('entity-models.json') ? { models: entityData.models, woolColors: entityData.woolColors } : url.endsWith('entities.json') ? entityData.textures : blockStates }),
     Image: class { async decode () {} },
     ResizeObserver: class { observe () {} disconnect () {} },
     requestAnimationFrame: callback => { nextFrame = callback; return 1 },
@@ -132,7 +132,7 @@ test('placeholder figures follow players, hide the bot in bot view and lie down 
   h.camera.position.set(0, 66, 5)
   h.entities([], { name: 'Peter', sleeping: true }); h.frame(80)
   assert.equal(bot.visible, true)
-  assert.equal(bot.children[0].rotation.x, -Math.PI / 2)
+  assert.equal(bot.children[0].rotation.x, Math.PI / 2, 'sleepers lie on their back')
   assert.deepEqual(h.figures(), [bot], 'players missing from the list are removed')
   h.entities([alex({ x: 0, y: 65, z: 0 })], undefined, 0)
   assert.deepEqual(h.figures(), [bot], 'stale sessions are ignored')
@@ -328,4 +328,110 @@ test('bot camera smoothing is frame-rate independent and turns across the yaw bo
   }
   assert.ok(Math.abs(positions[0] - positions[1]) < 1e-10)
   assert.ok(Math.abs(positions[1] - positions[2]) < 1e-10)
+})
+
+const MODEL_DATA = (() => {
+  const box = (origin, size, uv, extra = {}) => ({ origin, size, uv, ...extra })
+  const humanoid = [
+    { name: 'root', pivot: [0, 0, 0], cubes: [] },
+    { name: 'waist', parent: 'root', pivot: [0, 12, 0], cubes: [] },
+    { name: 'body', parent: 'waist', pivot: [0, 24, 0], cubes: [box([-4, 12, -2], [8, 12, 4], [16, 16])] },
+    { name: 'head', parent: 'body', pivot: [0, 24, 0], cubes: [box([-4, 24, -4], [8, 8, 8], [0, 0])] },
+    { name: 'rightArm', parent: 'body', pivot: [-5, 22, 0], cubes: [box([-8, 12, -2], [4, 12, 4], [40, 16])] },
+    { name: 'leftArm', parent: 'body', pivot: [5, 22, 0], cubes: [box([4, 12, -2], [4, 12, 4], [32, 48])] },
+    { name: 'rightLeg', parent: 'root', pivot: [-1.9, 12, 0], cubes: [box([-3.9, 0, -2], [4, 12, 4], [0, 16])] },
+    { name: 'leftLeg', parent: 'root', pivot: [1.9, 12, 0], cubes: [box([-0.1, 0, -2], [4, 12, 4], [16, 48])] }
+  ]
+  const quadruped = [
+    { name: 'body', pivot: [0, 19, 2], bind: [90, 0, 0], cubes: [box([-6, 11, -5], [12, 18, 10], [18, 4])] },
+    { name: 'head', parent: 'body', pivot: [0, 20, -8], cubes: [box([-4, 16, -14], [8, 8, 6], [0, 0])] },
+    { name: 'leg0', parent: 'body', pivot: [-4, 12, 7], cubes: [box([-6, 0, 5], [4, 12, 4], [0, 16])] },
+    { name: 'leg1', parent: 'body', pivot: [4, 12, 7], mirror: true, cubes: [box([2, 0, 5], [4, 12, 4], [0, 16])] }
+  ]
+  return {
+    models: {
+      player: { scale: .9375, layers: [{ texture: 'player', bones: humanoid }] },
+      player_slim: { scale: .9375, layers: [{ texture: 'player', bones: humanoid }] },
+      cow: { scale: 1, layers: [{ texture: 'cow', bones: quadruped }] },
+      sheep: { scale: 1, layers: [{ texture: 'sheep', bones: quadruped }, { texture: 'sheep_wool', tint: 'wool', uvOffset: [0, -32], bones: quadruped }] }
+    },
+    woolColors: [0xf9fffe, 0xf9801d],
+    textures: { player: { width: 64, height: 64 }, cow: { width: 64, height: 32 }, sheep: { width: 64, height: 32 }, sheep_wool: { width: 64, height: 32 } }
+  }
+})()
+
+const bone = (object, name) => {
+  let found = null
+  object.traverse(child => { if (!found && child.isGroup && child.name === name) found = child })
+  return found
+}
+const meshOf = (object, name) => bone(object, name).children.find(child => child.isMesh)
+
+test('entity models replace the boxes, bake bind poses and box UVs, walk, sneak and use the bot skin', async t => {
+  const h = await cameraHarness(t, {}, MODEL_DATA)
+  const cow = (position, extra = {}) => ({ id: '30', type: 'cow', category: 'passive', width: .9, height: 1.4, baby: false, name: '', scale: 1, position, yaw: 0, headYaw: .5, pitch: 0, ...extra })
+  const sheep = { id: '31', type: 'sheep', category: 'passive', width: .9, height: 1.3, baby: true, name: '', scale: .5, color: 1, sheared: false, position: { x: 5, y: 64, z: 0 }, yaw: 0, headYaw: 0, pitch: 0 }
+  const alex = { id: '20', name: 'Alex', position: { x: 2, y: 65.62, z: 2 }, yaw: 0, pitch: 0, sneaking: true, sleeping: false, bed: null }
+  const self = { name: 'Peter', sleeping: false, skin: { id: 'abc', slim: true }, bed: null }
+  h.pose({ x: 0, y: 65.62, z: 10 })
+  h.entities([alex], self, 1, [cow({ x: 0, y: 64, z: 0 }), sheep])
+  h.frame(16)
+  const [bot, player, mob, lamb] = h.figures()
+  const [model] = mob.children
+  const [box, , cowModel] = model.children
+  assert.equal(box.visible, false, 'the hitbox is hidden behind the model')
+  assert.ok(Math.abs(cowModel.scale.x - 1 / 16) < 1e-9, 'pixels to blocks')
+
+  // Bind pose [90, 0, 0] lays the body down along Z; X is mirrored into the viewer space.
+  const body = meshOf(cowModel, 'body').geometry
+  body.computeBoundingBox()
+  const close = (a, b) => a.every((value, i) => Math.abs(value - b[i]) < 1e-6)
+  assert.ok(close(body.boundingBox.min.toArray(), [-6, -7, -10]) && close(body.boundingBox.max.toArray(), [6, 3, 8]), 'body bounds ' + JSON.stringify(body.boundingBox))
+  // The head's front face comes first: its top corner on the character's right side maps to the region (d, d).
+  const head = meshOf(cowModel, 'head').geometry
+  assert.ok(close([...head.attributes.position.array.slice(0, 3)], [4, 4, -6]))
+  assert.ok(close([...head.attributes.uv.array.slice(0, 2)], [6 / 64, 6 / 32]))
+  // A mirrored cube takes its east face from the west region (u + d + w) and flips it.
+  const leg = meshOf(cowModel, 'leg1').geometry.attributes.uv.array
+  assert.ok(close([leg[16], leg[17]], [(0 + 4 + 4 + 4) / 64, (16 + 4) / 32]), 'mirrored east face ' + [leg[16], leg[17]])
+  assert.equal(bone(cowModel, 'head').rotation.y, .5, 'the head turns by the head yaw')
+
+  // Walking swings opposite legs.
+  for (let i = 1; i <= 6; i++) { h.entities([alex], self, 1, [cow({ x: i * .2, y: 64, z: 0 }), sheep]); h.frame(16 + i * 50) }
+  const swing = [bone(cowModel, 'leg0').rotation.x, bone(cowModel, 'leg1').rotation.x]
+  assert.notEqual(swing[0], 0)
+  assert.ok(Math.abs(swing[0] + swing[1]) < 1e-9, 'legs swing in opposite directions')
+
+  // Sheep: baby scale and dyed wool as the second layer.
+  const lambModel = lamb.children[0].children[2]
+  assert.ok(Math.abs(lambModel.scale.x - .5 / 16) < 1e-9)
+  const wool = lambModel.children.filter(child => child.name === 'body').map(group => group.children[0].material)
+  assert.equal(wool[1].color.getHex(), 0xf9801d)
+  h.entities([alex], self, 1, [cow({ x: 1.2, y: 64, z: 0 }), { ...sheep, sheared: true }])
+  const shorn = h.figures()[3].children[0].children[2]
+  assert.deepEqual(shorn.children.filter(child => child.name === 'body').map(group => group.children[0].visible), [true, false], 'shearing hides the wool')
+
+  // The other player is Steve and sneaks; the bot wears its connected slim skin.
+  const steve = player.children[0].children[2]
+  assert.equal(meshOf(steve, 'body').material.map.image.src, '/viewer/entity/player.png')
+  assert.equal(bone(steve, 'body').rotation.x, -.5, 'sneaking tilts the body')
+  assert.ok(Math.abs(bone(steve, 'waist').position.y - (12 - 3.2)) < 1e-9, 'and lowers the upper body')
+  assert.equal(meshOf(bot.children[0].children[2], 'body').material.map.image.src, '/viewer/skin.png?h=abc')
+  assert.equal(h.reports.some(([, failed]) => failed), false)
+})
+
+test('sleepers lie on the mattress with the head top at the head end', async t => {
+  const h = await cameraHarness(t)
+  h.pose({ x: 0, y: 65.62, z: 10 })
+  // A south-pointing bed (viewer yaw π): head piece centre at (4.5, 64.5625, 2.5), the head toward +Z.
+  // The server position of a sleeper is ignored.
+  const bed = { yaw: Math.PI, x: 4.5, y: 64 + 9 / 16, z: 2.5 }
+  h.entities([{ id: '20', name: 'Alex', position: { x: 9, y: 70, z: 9 }, yaw: 0, pitch: 0, sneaking: false, sleeping: true, bed }])
+  h.frame(16)
+  const [, player] = h.figures()
+  const close = (a, b) => Math.abs(a - b) < 1e-9
+  assert.ok(close(player.position.x, 4.5) && close(player.position.z, 2.5 - 1.375) && close(player.position.y, 64 + 9 / 16 + .12), 'feet ' + player.position.toArray())
+  const head = new THREE.Vector3(0, 1.8, 0).applyEuler(player.children[0].rotation)
+  assert.ok(close(head.x, 0) && close(head.z, 1.8) && close(head.y, 0), 'the head points toward the head piece ' + head.toArray())
+  assert.equal(h.reports.some(([, failed]) => failed), false)
 })

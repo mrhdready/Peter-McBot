@@ -19,10 +19,141 @@ function nameHue (name) {
   return ((hash >>> 0) % 360) / 360;
 }
 
+// Entity models (docs/viewer-entities.md, P4). Bedrock geometry is mirrored on X into the viewer's right-handed space,
+// where models face -Z like the placeholders. Each face lists its unit-cube corners [x, y, z, s, t] as seen from
+// outside (s to the right, t downwards on the texture) and its region in the standard box-UV layout.
+const DEGREES = Math.PI / 180;
+const MODEL_FACES = [
+  { dir: [0, 0, -1], region: (w, h, d) => [d, d, w, h], corners: [[1, 1, 0, 0, 0], [0, 1, 0, 1, 0], [1, 0, 0, 0, 1], [0, 0, 0, 1, 1]] },
+  { dir: [0, 0, 1], region: (w, h, d) => [2 * d + w, d, w, h], corners: [[0, 1, 1, 0, 0], [1, 1, 1, 1, 0], [0, 0, 1, 0, 1], [1, 0, 1, 1, 1]] },
+  { dir: [1, 0, 0], side: 'east', region: (w, h, d) => [0, d, d, h], corners: [[1, 1, 1, 0, 0], [1, 1, 0, 1, 0], [1, 0, 1, 0, 1], [1, 0, 0, 1, 1]] },
+  { dir: [-1, 0, 0], side: 'west', region: (w, h, d) => [d + w, d, d, h], corners: [[0, 1, 0, 0, 0], [0, 1, 1, 1, 0], [0, 0, 0, 0, 1], [0, 0, 1, 1, 1]] },
+  { dir: [0, 1, 0], region: (w, h, d) => [d, 0, w, d], corners: [[1, 1, 1, 0, 0], [0, 1, 1, 1, 0], [1, 1, 0, 0, 1], [0, 1, 0, 1, 1]] },
+  { dir: [0, -1, 0], region: (w, h, d) => [d + w, 0, w, d], corners: [[1, 0, 0, 0, 0], [0, 0, 0, 1, 0], [1, 0, 1, 0, 1], [0, 0, 1, 1, 1]] }
+];
+// Walk swing per bone, as a multiple of the leg swing (Java: legs 1.4, arms 1.0 and opposite to the leg on their side).
+const MODEL_SWING = { leg0: 1, leg1: -1, leg2: -1, leg3: 1, rightLeg: 1, leftLeg: -1, rightArm: -1 / 1.4, leftArm: 1 / 1.4, backLegL: 1, backLegR: -1, frontLegL: -1, frontLegR: 1 };
+const flipX = p => [-p[0], p[1], p[2]];
+const bedrockEuler = r => new THREE.Euler(-r[0] * DEGREES, -r[1] * DEGREES, r[2] * DEGREES, 'ZYX');
+
+/**
+ * One BufferGeometry per bone and layer, in pixels relative to the bone pivot, with the bone's bind pose and the
+ * cubes' own rotations baked in. UVs are normalised by the real texture size, so Java textures that are taller than
+ * the Bedrock layout (zombie 64x64) still line up; `offset` moves the UVs (sheep wool).
+ */
+function entityGeometry (bone, size, offset = [0, 0]) {
+  if (!bone.cubes.length) return null;
+  const positions = []; const normals = []; const uvs = []; const indices = [];
+  const pivot = new THREE.Vector3(...flipX(bone.pivot));
+  const bind = bone.bind ? bedrockEuler(bone.bind) : null;
+  for (const cube of bone.cubes) {
+    const [w, h, d] = cube.size; const grow = cube.inflate ?? 0;
+    const from = [-(cube.origin[0] + w) - grow, cube.origin[1] - grow, cube.origin[2] - grow];
+    const extent = [w + 2 * grow, h + 2 * grow, d + 2 * grow];
+    const rotation = cube.rotation ? bedrockEuler(cube.rotation) : null;
+    const center = new THREE.Vector3(...(cube.pivot ? flipX(cube.pivot) : [from[0] + extent[0] / 2, from[1] + extent[1] / 2, from[2] + extent[2] / 2]));
+    const mirror = cube.mirror ?? bone.mirror ?? false;
+    for (const face of MODEL_FACES) {
+      const side = mirror && face.side ? MODEL_FACES.find(other => other.side && other.side !== face.side) : face;
+      const [ru, rv, rw, rh] = side.region(w, h, d);
+      const base = positions.length / 3;
+      for (const [x, y, z, s, t] of face.corners) {
+        const point = new THREE.Vector3(from[0] + x * extent[0], from[1] + y * extent[1], from[2] + z * extent[2]);
+        if (rotation) point.sub(center).applyEuler(rotation).add(center);
+        if (bind) point.sub(pivot).applyEuler(bind).add(pivot);
+        point.sub(pivot);
+        const normal = new THREE.Vector3(...face.dir);
+        if (rotation) normal.applyEuler(rotation);
+        if (bind) normal.applyEuler(bind);
+        positions.push(point.x, point.y, point.z);
+        normals.push(normal.x, normal.y, normal.z);
+        uvs.push((cube.uv[0] + offset[0] + ru + (mirror ? 1 - s : s) * rw) / size[0], (cube.uv[1] + offset[1] + rv + t * rh) / size[1]);
+      }
+      indices.push(base, base + 2, base + 1, base + 2, base + 3, base + 1);
+    }
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geometry.setIndex(indices);
+  return geometry;
+}
+
+/**
+ * Bone groups of one model instance: each bone sits at its pivot (relative to the parent's), keeps its static
+ * rotation (Bedrock `rotation` or the table's rest pose) in userData and holds one mesh per drawn layer.
+ * `geometries[layer]` maps bone names to shared geometries; `materials[layer]` is the layer's material.
+ */
+function buildEntityModel (definition, geometries, materials) {
+  const root = new THREE.Group();
+  const bones = new Map();
+  const layers = [];
+  definition.layers.forEach((layer, index) => {
+    const groups = new Map();
+    const meshes = [];
+    for (const bone of layer.bones) {
+      const group = new THREE.Group();
+      group.name = bone.name;
+      const base = bone.rest ?? bone.rotation;
+      if (base) group.rotation.copy(bedrockEuler(base));
+      group.userData.base = group.rotation.clone();
+      groups.set(bone.name, { group, bone });
+      const geometry = geometries[index].get(bone.name);
+      if (geometry) { const mesh = new THREE.Mesh(geometry, materials[index]); group.add(mesh); meshes.push(mesh); }
+      if (!bones.has(bone.name)) bones.set(bone.name, []);
+      bones.get(bone.name).push(group);
+    }
+    for (const { group, bone } of groups.values()) {
+      const parent = bone.parent && groups.get(bone.parent);
+      const pivot = flipX(bone.pivot); const offset = parent ? flipX(parent.bone.pivot) : [0, 0, 0];
+      group.position.set(pivot[0] - offset[0], pivot[1] - offset[1], pivot[2] - offset[2]);
+      group.userData.position = group.position.clone();
+      (parent ? parent.group : root).add(group);
+    }
+    layers.push(meshes);
+  });
+  return { root, bones, layers, pose: definition.pose, legs: !bones.has('leg4'), swing: 0, amount: 0, last: null };
+}
+
+/**
+ * Per-frame model pose: head look relative to the body, a vanilla-like walk swing from the damped speed (cos(swing ·
+ * 0.6662) · 1.4 · amount), zombie arms held forward and the Java sneak pose (body tilted 0.5 rad, upper body 3.2 px
+ * lower, legs 4 px back). `speed` is blocks per second; lying figures pass 0.
+ */
+function poseEntityModel (model, headYaw, pitch, speed, elapsed, sneaking) {
+  model.amount += (Math.min(1, speed * .2) - model.amount) * Math.min(1, elapsed * 10);
+  model.swing += model.amount * elapsed * 20;
+  const angle = Math.cos(model.swing * .6662) * 1.4 * model.amount;
+  for (const [name, groups] of model.bones) {
+    for (const group of groups) {
+      const base = group.userData.base;
+      let x = 0;
+      if (model.legs && MODEL_SWING[name] !== undefined) x = angle * MODEL_SWING[name];
+      if (model.pose === 'armsForward' && (name === 'rightArm' || name === 'leftArm')) x = Math.PI / 2 + x * .3;
+      group.position.copy(group.userData.position);
+      if (name === 'head') group.rotation.set(base.x + pitch + (sneaking ? .5 : 0), base.y + headYaw, base.z, 'YXZ');
+      else if (sneaking && name === 'body') group.rotation.set(base.x - .5, base.y, base.z, base.order);
+      else group.rotation.set(base.x + x, base.y, base.z, base.order);
+      if (sneaking && name === 'waist') group.position.y -= 3.2;
+      if (sneaking && (name === 'rightLeg' || name === 'leftLeg')) group.position.z += 4;
+    }
+  }
+}
+
 window.createBotViewer = async function (container, report, signal, playerLabel = () => '') {
   const assets = await fetch('/viewer/blocksStates.json', { signal });
   if (!assets.ok) throw new Error('Java-Blockmodelle konnten nicht geladen werden.');
   const blockStates = await assets.json();
+  // Entity models need the bundled geometry and the texture list of the Mojang cache; without either, placeholders stay.
+  let entityModels = {}; let entityTextures = {}; let woolColors = [];
+  try {
+    const [models, textures] = await Promise.all([fetch('/viewer/entity-models.json', { signal }), fetch('/viewer/entities.json', { signal })]);
+    if (models.ok && textures.ok) {
+      const data = await models.json();
+      entityModels = data.models ?? {}; woolColors = data.woolColors ?? []; entityTextures = await textures.json();
+    }
+  } catch (error) { if (signal?.aborted) throw error; }
   const atlas = new Image();
   atlas.src = '/viewer/atlas.png';
   await atlas.decode();
@@ -75,6 +206,66 @@ window.createBotViewer = async function (container, report, signal, playerLabel 
   const raycaster = new THREE.Raycaster();
   let botFigure = null;
   let botInfo = null;
+  // Entity model resources, shared by all instances and released on dispose.
+  const modelTextures = new Map();
+  const modelMaterials = new Map();
+  const modelGeometries = new Map();
+  const modelTexture = url => {
+    let texture = modelTextures.get(url);
+    if (!texture) {
+      const image = new Image();
+      image.src = url;
+      texture = new THREE.Texture(image);
+      texture.flipY = false;
+      texture.magFilter = texture.minFilter = THREE.NearestFilter;
+      image.decode().then(() => { if (!disposed) texture.needsUpdate = true; }).catch(() => {});
+      modelTextures.set(url, texture);
+    }
+    return texture;
+  };
+  const modelMaterial = (url, tint) => {
+    const key = url + '|' + (tint ?? '');
+    let material = modelMaterials.get(key);
+    if (!material) {
+      material = new THREE.MeshLambertMaterial({ map: modelTexture(url), alphaTest: .1, ...(tint !== undefined ? { color: tint } : {}) });
+      modelMaterials.set(key, material);
+    }
+    return material;
+  };
+  // The model and texture of an entity type, or null while either is missing (no Mojang cache, type not modelled).
+  // A bot with a custom skin uses it with classic or slim arms instead of Steve.
+  const modelSpec = (type, skin) => {
+    const key = type === 'player' && skin?.slim ? 'player_slim' : type;
+    const definition = entityModels[key];
+    if (!definition) return null;
+    const textures = definition.layers.map(layer => {
+      if (layer.texture === 'player' && skin) return { url: '/viewer/skin.png?h=' + encodeURIComponent(skin.id), size: [64, 64] };
+      const texture = entityTextures[layer.texture];
+      return texture ? { url: '/viewer/entity/' + layer.texture + '.png', size: [texture.width, texture.height] } : null;
+    });
+    return textures.every(Boolean) ? { key, definition, textures } : null;
+  };
+  // `entity.color`/`entity.sheared` tint or hide the sheep's wool layer.
+  const createModel = (spec, entity = {}) => {
+    const geometryKey = spec.key + '|' + spec.textures.map(texture => texture.size.join('x')).join(',');
+    let geometries = modelGeometries.get(geometryKey);
+    if (!geometries) {
+      geometries = spec.definition.layers.map((layer, index) => new Map(layer.bones.map(bone => [bone.name, entityGeometry(bone, spec.textures[index].size, layer.uvOffset)]).filter(([, geometry]) => geometry)));
+      modelGeometries.set(geometryKey, geometries);
+    }
+    const materials = spec.definition.layers.map((layer, index) => modelMaterial(spec.textures[index].url, layer.tint === 'wool' ? woolColors[entity.color] ?? woolColors[0] : undefined));
+    const model = buildEntityModel(spec.definition, geometries, materials);
+    spec.definition.layers.forEach((layer, index) => { if (layer.tint === 'wool' && entity.sheared) for (const mesh of model.layers[index]) mesh.visible = false; });
+    model.root.scale.setScalar(spec.definition.scale / 16);
+    model.scale = spec.definition.scale;
+    return model;
+  };
+  // Horizontal speed in blocks per second from the damped root position, for the walk swing.
+  const modelSpeed = (model, position, elapsed) => {
+    const last = model.last;
+    model.last = position.clone();
+    return last && elapsed > 0 ? Math.hypot(position.x - last.x, position.z - last.z) / elapsed : 0;
+  };
   const nameTag = text => {
     const canvas = document.createElement('canvas');
     const context = canvas.getContext('2d');
@@ -88,7 +279,8 @@ window.createBotViewer = async function (container, report, signal, playerLabel 
     sprite.position.y = 2.15;
     return sprite;
   };
-  const createFigure = (color, label) => {
+  // With a model spec the placeholder parts stay hidden behind the real player model.
+  const createFigure = (color, label, spec = null) => {
     const root = new THREE.Group();
     const model = new THREE.Group();
     const material = new THREE.MeshLambertMaterial({ color });
@@ -101,10 +293,12 @@ window.createBotViewer = async function (container, report, signal, playerLabel 
     face.position.set(0, .05, -.26);
     head.add(face);
     model.add(body, head);
+    const entityModel = spec ? createModel(spec) : null;
+    if (entityModel) { body.visible = head.visible = false; model.add(entityModel.root); }
     const tag = nameTag(label);
     root.add(model, tag);
     viewer.scene.add(root);
-    return { label, root, model, head, material, tag, yaw: 0, pitch: 0, placed: false };
+    return { label, root, model, head, material, tag, entityModel, yaw: 0, pitch: 0, placed: false };
   };
   const removeFigure = figure => {
     viewer.scene.remove(figure.root);
@@ -124,12 +318,18 @@ window.createBotViewer = async function (container, report, signal, playerLabel 
     const face = new THREE.Mesh(geometry.face, faceMaterial);
     head.add(headBox, face);
     model.add(body, head);
+    // A real model hides the box, which stays the (invisible) hover target.
+    const spec = modelSpec(entity.type);
+    const entityModel = spec ? createModel(spec, entity) : null;
+    if (entityModel) { body.visible = headBox.visible = face.visible = false; model.add(entityModel.root); }
     root.add(model);
     const tag = entity.name ? nameTag(entity.name) : null;
     if (tag) root.add(tag);
     viewer.scene.add(root);
-    return { key: entity.category + '|' + entity.name, root, model, body, head, headBox, face, material, tag, yaw: 0, headYaw: 0, pitch: 0, placed: false };
+    return { key: mobKey(entity), root, model, body, head, headBox, face, material, tag, entityModel, yaw: 0, headYaw: 0, pitch: 0, placed: false };
   };
+  // Changes that need a rebuild: category colour, name tag and the sheep's wool.
+  const mobKey = entity => [entity.category, entity.name, entity.type === 'sheep' ? entity.color + (entity.sheared ? 's' : '') : ''].join('|');
   const shapeMob = (mob, entity) => {
     const w = entity.width; const h = entity.height; const s = Math.max(.2, Math.min(w, h) * .5);
     mob.body.scale.set(w, h, w); mob.body.position.y = h / 2;
@@ -138,6 +338,7 @@ window.createBotViewer = async function (container, report, signal, playerLabel 
     mob.face.scale.setScalar(s / .5); mob.face.position.set(0, s * .1, -s / 2 - .011);
     if (mob.tag) mob.tag.position.y = h + s / 2 + .35;
     mob.body.userData.type = mob.headBox.userData.type = entity.type;
+    if (mob.entityModel) mob.entityModel.root.scale.setScalar(mob.entityModel.scale * (entity.scale ?? 1) / 16);
   };
   const removeMob = mob => {
     viewer.scene.remove(mob.root);
@@ -146,7 +347,7 @@ window.createBotViewer = async function (container, report, signal, playerLabel 
   };
   const turnToward = (from, to, blend) => from + Math.atan2(Math.sin(to - from), Math.cos(to - from)) * blend;
   // Positions are feet; same damping and snapping as the players.
-  const followMob = (mob, target, blend) => {
+  const followMob = (mob, target, blend, elapsed) => {
     if (!mob.placed || mob.root.position.distanceToSquared(target.position) > 64) {
       mob.root.position.copy(target.position);
       mob.yaw = target.yaw; mob.headYaw = target.headYaw; mob.pitch = target.pitch; mob.placed = true;
@@ -158,6 +359,7 @@ window.createBotViewer = async function (container, report, signal, playerLabel 
     }
     mob.model.rotation.set(0, mob.yaw, 0, 'YXZ');
     mob.head.rotation.set(mob.pitch, mob.headYaw - mob.yaw, 0, 'YXZ');
+    if (mob.entityModel) poseEntityModel(mob.entityModel, mob.headYaw - mob.yaw, mob.pitch, modelSpeed(mob.entityModel, mob.root.position, elapsed), elapsed, false);
   };
   // A block item whose default variant (axis=y for logs) is made of full cubes only; anything else (crops like
   // `wheat`, doors, slabs, flat items) is not a block and gets the fallback cube. Grass blocks add a full-cube overlay.
@@ -231,18 +433,30 @@ window.createBotViewer = async function (container, report, signal, playerLabel 
     if (botFigure) removeFigure(botFigure);
     botFigure = null; botInfo = null;
   };
-  // Damped like the bot camera; jumps over eight blocks snap. Lying figures rest on their back, head forward.
-  const follow = (figure, target, lying, blend) => {
-    const feet = { x: target.position.x, y: target.position.y - EYE_HEIGHT + (lying ? .2 : 0), z: target.position.z };
+  // Damped like the bot camera; jumps over eight blocks snap. Lying figures rest on their back. On a known bed
+  // (`target.bed`: head piece mattress top and yaw toward it) the head top reaches the bed's head end and the back lies
+  // on the mattress; the server position of a sleeper is not an eye position. Without a bed they lie along their look.
+  const follow = (figure, target, lying, blend, elapsed) => {
+    const bed = lying ? target.bed : null;
+    const yaw = bed ? bed.yaw : target.yaw;
+    const feet = bed
+      ? { x: bed.x + Math.sin(yaw) * 1.375, y: bed.y + .12, z: bed.z + Math.cos(yaw) * 1.375 }
+      : { x: target.position.x, y: target.position.y - EYE_HEIGHT + (lying ? .2 : 0), z: target.position.z };
+    // The name tag hangs over the body while lying, not over the feet.
+    figure.tag.position.set(lying ? -Math.sin(yaw) * .9 : 0, lying ? 1 : 2.15, lying ? -Math.cos(yaw) * .9 : 0);
     if (!figure.placed || figure.root.position.distanceToSquared(feet) > 64) {
-      figure.root.position.copy(feet); figure.yaw = target.yaw; figure.pitch = target.pitch; figure.placed = true;
+      figure.root.position.copy(feet); figure.yaw = yaw; figure.pitch = target.pitch; figure.placed = true;
     } else {
       figure.root.position.lerp(feet, blend);
-      figure.yaw += Math.atan2(Math.sin(target.yaw - figure.yaw), Math.cos(target.yaw - figure.yaw)) * blend;
+      figure.yaw += Math.atan2(Math.sin(yaw - figure.yaw), Math.cos(yaw - figure.yaw)) * blend;
       figure.pitch += (target.pitch - figure.pitch) * blend;
     }
-    figure.model.rotation.set(lying ? -Math.PI / 2 : 0, figure.yaw, 0, 'YXZ');
+    figure.model.rotation.set(lying ? Math.PI / 2 : 0, figure.yaw + (lying ? Math.PI : 0), 0, 'YXZ');
     figure.head.rotation.x = lying ? 0 : figure.pitch;
+    if (figure.entityModel) {
+      const speed = modelSpeed(figure.entityModel, figure.root.position, elapsed);
+      poseEntityModel(figure.entityModel, 0, lying ? 0 : figure.pitch, lying ? 0 : speed, elapsed, !lying && target.sneaking === true);
+    }
   };
   const dispose = () => {
     if (disposed) return;
@@ -261,6 +475,10 @@ window.createBotViewer = async function (container, report, signal, playerLabel 
     }
     itemShapes.clear();
     itemMaterial.dispose();
+    for (const layers of modelGeometries.values()) for (const bones of layers) for (const shape of bones.values()) shape.dispose();
+    for (const material of modelMaterials.values()) material.dispose();
+    for (const texture of modelTextures.values()) texture.dispose();
+    modelGeometries.clear(); modelMaterials.clear(); modelTextures.clear();
     atlasTexture.dispose();
     viewer.resetAll();
     for (const worker of viewer.world.workers) worker.terminate();
@@ -300,9 +518,11 @@ window.createBotViewer = async function (container, report, signal, playerLabel 
   const updateEntities = data => {
     botInfo = data.self;
     const label = '🤖 ' + botInfo.name;
-    if (botFigure?.label !== label) {
+    const skin = botInfo.skin?.id ?? '';
+    if (botFigure?.label !== label || botFigure.skin !== skin) {
       if (botFigure) removeFigure(botFigure);
-      botFigure = createFigure(BOT_COLOR, label);
+      botFigure = createFigure(BOT_COLOR, label, modelSpec('player', botInfo.skin));
+      botFigure.skin = skin;
     }
     const seen = new Set();
     for (const player of data.players) {
@@ -312,7 +532,7 @@ window.createBotViewer = async function (container, report, signal, playerLabel 
       const tag = (playerLabel(player.name) + ' ' + player.name).trim();
       if (figure?.label !== tag) {
         if (figure) removeFigure(figure);
-        figure = createFigure(new THREE.Color().setHSL(nameHue(player.name), .55, .55), tag);
+        figure = createFigure(new THREE.Color().setHSL(nameHue(player.name), .55, .55), tag, modelSpec('player'));
         players.set(player.id, figure);
       }
       figure.target = player;
@@ -323,7 +543,7 @@ window.createBotViewer = async function (container, report, signal, playerLabel 
       if (!entity.position) continue;
       seenMobs.add(entity.id);
       let mob = mobs.get(entity.id);
-      if (mob?.key !== entity.category + '|' + entity.name) {
+      if (mob?.key !== mobKey(entity)) {
         if (mob) removeMob(mob);
         mob = createMob(entity);
         mobs.set(entity.id, mob);
@@ -396,13 +616,13 @@ window.createBotViewer = async function (container, report, signal, playerLabel 
     const step = Math.min(elapsed, .05) * 12;
     lastTime = time;
     const blend = 1 - Math.exp(-elapsed / .06);
-    for (const figure of players.values()) follow(figure, figure.target, false, blend);
-    for (const mob of mobs.values()) followMob(mob, mob.target, blend);
+    for (const figure of players.values()) follow(figure, figure.target, figure.target.sleeping === true, blend, elapsed);
+    for (const mob of mobs.values()) followMob(mob, mob.target, blend, elapsed);
     for (const item of items.values()) followItem(item, item.target, blend, time / 1000);
     if (botFigure) {
       // The bot's own figure would sit inside the bot-view camera, and inside a free camera that starts at the bot's eyes.
       botFigure.root.visible = mode === 'free' && !!pose?.position && viewer.camera.position.distanceToSquared(pose.position) > 2.25;
-      if (pose?.position) follow(botFigure, pose, botInfo?.sleeping === true, blend);
+      if (pose?.position) follow(botFigure, { ...pose, bed: botInfo?.bed }, botInfo?.sleeping === true, blend, elapsed);
     }
     if (mode === 'bot' && pose?.position) {
       // Snap teleports; damp normal movement between 10-Hz poses without restarting tweens.

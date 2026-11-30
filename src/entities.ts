@@ -1,4 +1,5 @@
-import type { Position } from './state.js'
+import type { Player, Position } from './state.js'
+import { sleepingFlag } from './world-conditions.js'
 
 /**
  * A non-player, non-item entity near the bot (mobs, vehicles, knots …), keyed by runtime ID in `WorldState.entities`.
@@ -7,7 +8,7 @@ import type { Position } from './state.js'
  */
 export type Entity = {
   uniqueId: string; type: string; position: Position; yaw: number; headYaw: number; pitch: number
-  living: boolean; name: string; flags: Set<string>; width?: number; height?: number; scale?: number
+  living: boolean; name: string; flags: Set<string>; width?: number; height?: number; scale?: number; color?: number
 }
 
 type Metadata = { key: string; value: unknown }
@@ -30,7 +31,23 @@ export function applyMetadata (entity: Entity, entries: Metadata[]) {
     else if (key === 'boundingbox_width' && typeof value === 'number' && value > 0) entity.width = value
     else if (key === 'boundingbox_height' && typeof value === 'number' && value > 0) entity.height = value
     else if (key === 'scale' && typeof value === 'number' && value > 0) entity.scale = value
+    else if (key === 'color' && typeof value === 'number' && Number.isInteger(value)) entity.color = value
   }
+}
+
+/**
+ * Pose metadata of another player (live, smoke 27.11.2026): `flags.sneaking`, the sleep bits read by `sleepingFlag`
+ * and `player_bed_position`, the bed block. Entries a packet does not carry leave the previous value.
+ */
+export function applyPlayerMetadata (player: Player, entries: Metadata[]) {
+  const flags = entries.find(entry => entry.key === 'flags')?.value as Record<string, unknown> | undefined
+  if (flags && typeof flags === 'object') player.sneaking = flags.sneaking === true
+  if (entries.some(entry => entry.key === 'player_flags' || entry.key === 'flags_extended')) {
+    const sleeping = sleepingFlag(entries)
+    if (sleeping !== null) player.sleeping = sleeping
+  }
+  const bed = entries.find(entry => entry.key === 'player_bed_position')?.value as Position | undefined
+  if (bed && [bed.x, bed.y, bed.z].every(Number.isFinite)) player.bed = { x: bed.x, y: bed.y, z: bed.z }
 }
 
 export type ViewerCategory = 'passive' | 'hostile' | 'other'

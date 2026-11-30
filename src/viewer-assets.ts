@@ -4,6 +4,7 @@ import path from 'node:path'
 import { setImmediate as yieldLoop } from 'node:timers/promises'
 import { gzipSync, inflateRawSync } from 'node:zlib'
 import { PNG } from 'pngjs'
+import { ENTITY_TEXTURES } from './viewer-entity-models.js'
 
 export const ASSET_VERSION = '1.21.11'
 /** Content-addressed Mojang download; SHA-1 and size come from the 1.21.11 version manifest. */
@@ -13,10 +14,11 @@ export const CLIENT_JAR = {
   size: 31152600
 }
 /** Bump when the generated output changes; existing caches are then rebuilt from the kept jar. */
-export const GENERATOR_VERSION = 2
+export const GENERATOR_VERSION = 3
 const ENTRY_MAX = 8 * 1024 * 1024
 
-export type AssetFiles = { atlas: string; blockStates: string; source: 'mojang' | 'fallback' }
+/** `entities`/`entityDir`: manifest and folder of the entity textures, only in a Mojang cache. */
+export type AssetFiles = { atlas: string; blockStates: string; source: 'mojang' | 'fallback'; entities?: string; entityDir?: string }
 
 /** The 1.21.4 atlas shipped with prismarine-viewer; block states are keyed by name, so it works with the 1.21.11 palette. */
 export function bundledAssetFiles (): AssetFiles {
@@ -345,6 +347,28 @@ export async function buildViewerAssets (jar: Zip) {
   return { atlas: PNG.sync.write(atlas), blockStates: states, tiles: keys.length, missingTextures: [...missingTextures].sort(), missingModels: [...missingModels].sort() }
 }
 
+/**
+ * Entity textures for the viewer models: the first existing candidate of each `ENTITY_TEXTURES` key, checked to decode.
+ * Keys whose candidates are all missing or broken are reported; the viewer draws those types as hitbox boxes.
+ */
+export function buildEntityTextures (jar: Zip) {
+  const textures = new Map<string, { png: Buffer; width: number; height: number }>()
+  const missing: string[] = []
+  for (const [key, candidates] of Object.entries(ENTITY_TEXTURES)) {
+    let found = false
+    for (const candidate of candidates) {
+      const png = jar.read('assets/minecraft/textures/' + candidate + '.png')
+      const image = png ? decode(png) : null
+      if (!png || !image) continue
+      textures.set(key, { png, width: image.width, height: image.height })
+      found = true
+      break
+    }
+    if (!found) missing.push(key)
+  }
+  return { textures, missing }
+}
+
 const writeAtomic = (file: string, data: Buffer | string) => {
   writeFileSync(file + '.tmp', data)
   renameSync(file + '.tmp', file)
@@ -363,7 +387,8 @@ export class ViewerAssets {
     try {
       const meta = JSON.parse(readFileSync(path.join(this.dir, 'meta.json'), 'utf8'))
       if (meta.version === ASSET_VERSION && meta.generator === GENERATOR_VERSION) {
-        return { atlas: path.join(this.dir, 'atlas.png'), blockStates: path.join(this.dir, 'blocksStates.json'), source: 'mojang' }
+        return { atlas: path.join(this.dir, 'atlas.png'), blockStates: path.join(this.dir, 'blocksStates.json'), source: 'mojang',
+          entities: path.join(this.dir, 'entities.json'), entityDir: path.join(this.dir, 'entity') }
       }
     } catch { /* No usable cache yet. */ }
     return bundledAssetFiles()
@@ -388,11 +413,17 @@ export class ViewerAssets {
       if (data.length !== jar.size || sha1(data) !== jar.sha1) throw new Error('client.jar does not match the pinned SHA-1')
       writeAtomic(jarPath, data)
     }
-    const result = await buildViewerAssets(openZip(data))
+    const zip = openZip(data)
+    const result = await buildViewerAssets(zip)
+    const entities = buildEntityTextures(zip)
     const states = JSON.stringify(result.blockStates)
     writeAtomic(path.join(this.dir, 'atlas.png'), result.atlas)
     writeAtomic(path.join(this.dir, 'blocksStates.json'), states)
     writeAtomic(path.join(this.dir, 'blocksStates.json.gz'), gzipSync(states))
+    mkdirSync(path.join(this.dir, 'entity'), { recursive: true })
+    for (const [key, texture] of entities.textures) writeAtomic(path.join(this.dir, 'entity', key + '.png'), texture.png)
+    writeAtomic(path.join(this.dir, 'entities.json'), JSON.stringify(Object.fromEntries([...entities.textures].map(([key, { width, height }]) => [key, { width, height }]))))
+    if (entities.missing.length) log(`[viewer] entity textures missing in the jar, drawn as boxes: ${entities.missing.join(' ')}`)
     // meta.json is written last: it marks the cache as complete.
     writeAtomic(path.join(this.dir, 'meta.json'), JSON.stringify({ version: ASSET_VERSION, generator: GENERATOR_VERSION, sha1: jar.sha1 }))
     log(`[viewer] Minecraft ${ASSET_VERSION} assets ready: ${Object.keys(result.blockStates).length} block states, ${result.tiles} tiles` +

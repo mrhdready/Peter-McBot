@@ -7,7 +7,7 @@ const path = require('node:path')
 const { createHash } = require('node:crypto')
 const { deflateRawSync } = require('node:zlib')
 const { PNG } = require('pngjs')
-const { openZip, buildViewerAssets, ViewerAssets, ASSET_VERSION, bundledAssetFiles } = require('../dist/viewer-assets.js')
+const { openZip, buildViewerAssets, buildEntityTextures, ViewerAssets, ASSET_VERSION, bundledAssetFiles } = require('../dist/viewer-assets.js')
 const { createWebServer } = require('../dist/web.js')
 const { WorldState } = require('../dist/state.js')
 
@@ -59,6 +59,10 @@ function miniJar () {
     // Animated strip: only the first (green) frame may reach the atlas.
     { name: A + 'textures/block/water_still.png', data: png(16, 32, (x, y) => y < 16 ? [0, 255, 0, 255] : [255, 255, 255, 255]), stored: true },
     { name: A + 'textures/entity/chest/normal.png', data: png(64, 64, (x, y) => [x * 4, y * 4, 0, 255]) },
+    // Entity textures: the cow only under its older fallback path, the creeper broken.
+    { name: A + 'textures/entity/cow/cow.png', data: png(64, 32, [90, 60, 30, 255]) },
+    { name: A + 'textures/entity/player/wide/steve.png', data: png(64, 64, [1, 2, 3, 255]) },
+    { name: A + 'textures/entity/creeper/creeper.png', data: Buffer.from('not a png') },
     { name: '../outside.json', data: json({}) }
   ])
 }
@@ -208,4 +212,37 @@ test('viewer routes serve generated assets when cached and the bundled fallback 
   const atlas = Buffer.from(await (await fetch(base + '/viewer/atlas.png')).arrayBuffer())
   assert.deepEqual(atlas, fs.readFileSync(assets.files().atlas))
   assert.equal((await fetch(base + '/viewer/textures/1.21.4.png')).status, 404)
+})
+
+test('entity textures take the first readable candidate and report the missing keys', () => {
+  const { textures, missing } = buildEntityTextures(openZip(miniJar()))
+  assert.deepEqual([...textures.keys()].sort(), ['cow', 'player'])
+  assert.deepEqual([textures.get('cow').width, textures.get('cow').height], [64, 32], 'the older cow path is the fallback candidate')
+  assert.ok(missing.includes('creeper'), 'a broken PNG counts as missing')
+  assert.ok(missing.includes('sheep_wool'))
+})
+
+test('entity routes serve cached textures by key only and an empty list without the Mojang cache', { timeout: 15000 }, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'viewer-entities-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const assets = new ViewerAssets(root)
+  const web = createWebServer({ state: new WorldState() }, undefined, undefined, undefined, assets)
+  t.after(() => web.close())
+  web.server.listen(0, '127.0.0.1'); await once(web.server, 'listening')
+  const base = `http://127.0.0.1:${web.server.address().port}`
+  assert.deepEqual(await (await fetch(base + '/viewer/entities.json')).json(), {}, 'no textures without the cache')
+  assert.equal((await fetch(base + '/viewer/entity/cow.png')).status, 404)
+  const models = await fetch(base + '/viewer/entity-models.json', { headers: { 'accept-encoding': 'gzip' } })
+  assert.equal(models.headers.get('content-encoding'), 'gzip')
+  assert.ok((await models.json()).models.player, 'the bundled geometry is served')
+
+  const data = miniJar()
+  await assets.prepare({ fetch: async () => new Response(data), jar: { url: 'x', sha1: createHash('sha1').update(data).digest('hex'), size: data.length }, log: () => {} })
+  assert.deepEqual(await (await fetch(base + '/viewer/entities.json')).json(), { cow: { width: 64, height: 32 }, player: { width: 64, height: 64 } })
+  const cow = await fetch(base + '/viewer/entity/cow.png')
+  assert.equal(cow.headers.get('content-type'), 'image/png')
+  assert.equal(PNG.sync.read(Buffer.from(await cow.arrayBuffer())).width, 64)
+  assert.equal((await fetch(base + '/viewer/entity/creeper.png')).status, 404, 'a key without a texture')
+  assert.equal((await fetch(base + '/viewer/entity/client.png')).status, 404, 'only ENTITY_TEXTURES keys')
+  assert.equal((await fetch(base + '/viewer/entity/..%2Fmeta.png')).status, 404)
 })

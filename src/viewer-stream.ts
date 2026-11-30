@@ -2,13 +2,37 @@ import type { Server as HttpServer } from 'node:http'
 import { Server } from 'socket.io'
 import { Worker } from 'node:worker_threads'
 import path from 'node:path'
-import type { WorldState } from './state.js'
+import type { Position, WorldState } from './state.js'
 import type { WorldColumn } from './world.js'
 import { VIEWER_VERSION, viewerPose } from './viewer-mapping.js'
 import { bundledAssetFiles, type AssetFiles } from './viewer-assets.js'
 import { viewerEntity } from './entities.js'
 
-export type ViewerSelf = { name: string; sleeping: boolean }
+/** `bed`: the bed block the bot sleeps in; `skin`: the custom skin it connected with (null: Steve). */
+export type ViewerSelf = { name: string; sleeping: boolean; bed?: Position | null; skin?: { id: string; slim: boolean } | null }
+
+let BedBlock: any = null
+
+// Bedrock bed `direction` (0 south, 1 west, 2 north, 3 east) points from the foot to the head piece.
+const BED_STEPS = [[0, 1], [-1, 0], [0, -1], [1, 0]]
+
+/**
+ * Where a sleeper lies on the bed at `bed` (either half), from the live block: the viewer yaw from the foot toward
+ * the head piece and the centre of the head piece's mattress top (9/16 above the block); null when the block is
+ * unknown or not a bed. The server's position of a sleeper does not fit the eye-height rule, so the viewer lays
+ * sleepers on the bed instead.
+ */
+export function bedPose (world: WorldState, bed: Position | null | undefined): { yaw: number; x: number; y: number; z: number } | null {
+  if (!bed) return null
+  const id = world.stateIdAt(bed)
+  if (id === null || world.blockNameAt(bed.x, bed.y, bed.z) !== 'minecraft:bed') return null
+  BedBlock ??= require('prismarine-block')('bedrock_' + world.blockVersion)
+  const properties = BedBlock.fromStateId(id, 0).getProperties()
+  const direction = Number(properties.direction)
+  if (!Number.isInteger(direction) || direction < 0 || direction > 3) return null
+  const [dx, dz] = properties.head_piece_bit ? [0, 0] : BED_STEPS[direction]
+  return { yaw: viewerPose(null, direction * 90, 0).yaw, x: bed.x + dx + .5, y: bed.y + 9 / 16, z: bed.z + dz + .5 }
+}
 
 export const MAX_VIEWER_ENTITIES = 128
 
@@ -27,7 +51,10 @@ export function viewerEntities (world: WorldState) {
     const look = viewerEntity(entity)
     if (!look) continue
     const pose = viewerPose({ ...entity.position }, entity.yaw, entity.pitch)
-    drawn.push({ distance, entity: { id, type: entity.type, ...look, baby: entity.flags.has('baby'), name: entity.name,
+    const baby = entity.flags.has('baby')
+    // `scale` sizes the model (babies report the adult box); `color`/`sheared` only matter for sheep wool.
+    drawn.push({ distance, entity: { id, type: entity.type, ...look, baby, name: entity.name, scale: entity.scale ?? (baby ? .5 : 1),
+      ...(entity.type === 'sheep' ? { color: entity.color ?? 0, sheared: entity.flags.has('sheared') } : {}),
       position: pose.position, yaw: pose.yaw, headYaw: viewerPose(null, entity.headYaw, 0).yaw, pitch: pose.pitch } })
   }
   return drawn.sort((a, b) => a.distance - b.distance).slice(0, MAX_VIEWER_ENTITIES).map(item => item.entity)
@@ -108,9 +135,11 @@ export function createViewerStream (server: HttpServer, world: WorldState, asset
         const generation = session
         // Entities ride in the same volatile packet: a second volatile emit right after this one would be
         // dropped while the transport is still writing. Player positions are eye heights like the bot's.
+        const me = self()
         socket.volatile.emit('position', { ...viewerPose(world.position, world.yaw, world.pitch), session, status: world.status, coverage: world.coverage(),
-          self: self(), players: [...world.players].map(([id, player]) =>
-            ({ id, name: player.name, ...viewerPose({ ...player.position }, player.yaw ?? 0, player.pitch ?? 0) })),
+          self: { name: me.name, sleeping: me.sleeping, skin: me.skin ?? null, bed: me.sleeping ? bedPose(world, me.bed) : null },
+          players: [...world.players].map(([id, player]) => ({ id, name: player.name, ...viewerPose({ ...player.position }, player.yaw ?? 0, player.pitch ?? 0),
+            sneaking: player.sneaking === true, sleeping: player.sleeping === true, bed: player.sleeping ? bedPose(world, player.bed) : null })),
           entities: viewerEntities(world), items: viewerItems(world) })
         if (awaiting) return
         for (const key of sent.keys()) if (!world.chunks.has(key)) {
