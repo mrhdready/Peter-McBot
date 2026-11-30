@@ -108,6 +108,9 @@ export class Inventory {
     return this.names.get(networkId) ?? '#' + networkId
   }
 
+  /** Sorted item IDs advertised by this server, independent of chest contents. */
+  itemIds () { return [...new Set(this.names.values())].sort() }
+
   /**
    * A slot's item as a packet item with the server's current count and stack ID; the raw packet item may be stale after a move,
    * or missing when the slot was filled by a confirmed move (then another stack of the same item, or the registry, supplies it).
@@ -154,7 +157,7 @@ export class Inventory {
     if (!actions.length) return Promise.reject(new Error(`Kein ${shortName(name)} im Inventar.`))
     const id = this.requestId()
     const total = count - left
-    log(`Werfe ${total} ${name} aus ${actions.length} Stack(s), Anfrage ${id}.`)
+    log(`Werfe ${total} ${name} aus ${actions.length} Stack(s), Anfrage ${id}. Quellen: ${actions.map(action => `${action.source.slot_type.container_id}[${action.source.slot}], Stack-ID ${action.source.stack_id}, Anzahl ${action.count}`).join('; ')}`)
     send('item_stack_request', { requests: [{ request_id: id, actions, custom_names: [], cause: 'chat_public' }] })
     return new Promise((resolve, reject) => this.pending.set(id, { total, deadline: now + RESPONSE_TIMEOUT_MS, resolve: resolve as (value: never) => void, reject }))
   }
@@ -195,7 +198,7 @@ export class Inventory {
       if (response.status !== 'ok' && response.status !== 0) {
         log(`Anfrage ${response.request_id} abgelehnt: Status ${response.status}.`)
         if (pending.name !== undefined) (pending.resolve as (value: StackResponse) => void)(response)
-        else pending.reject(new Error('Der Server hat das Werfen abgelehnt.'))
+        else pending.reject(new Error(`Der Server hat das Werfen abgelehnt (Status ${response.status}${response.status === 49 ? ': Quellslot oder Stack-ID ungültig' : ''}).`))
         continue
       }
       log(`Anfrage ${response.request_id} bestätigt: ${(response.containers ?? []).map(container =>

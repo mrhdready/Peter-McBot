@@ -221,6 +221,12 @@ test('map markers select underground hits, survive map refresh and discard obsol
           path:[{x:state.position.x,y:68,z:state.position.z},{x:target.x+.5,y:68,z:target.z+.5}]})}
       }
       if (url === '/api/farm' && JSON.parse(options.body).action === 'settings') return {ok:true,json:async()=>({farm:{...state.farm,groups:JSON.parse(options.body).groups}})}
+      if (url === '/api/inventory' && options?.method === 'POST') {
+        const body = JSON.parse(options.body)
+        state.inventoryAction = {busy:true,action:body.action,item:body.item,requested:body.count,moved:0,activity:'Suche nahe Kisten …',lastSummary:''}
+        return {ok:true,json:async()=>({inventoryAction:state.inventoryAction})}
+      }
+      if (url === '/api/item-ids') return {ok:true,json:async()=>({itemIds:['minecraft:dirt','minecraft:torch']})}
       const body = url === '/api/map' ? map : url === '/api/chat' ? chat : url === '/api/inventory' ? inventory : url === '/api/block-ids' ? { blockIds: ['minecraft:diamond_ore'] } : result
       return { ok: true, json: async () => body }
     }
@@ -286,14 +292,50 @@ test('map markers select underground hits, survive map refresh and discard obsol
   const chatFetches = requests.filter(request => request.url === '/api/chat').length
   await publish()
   assert.equal(requests.filter(request => request.url === '/api/chat').length, chatFetches, 'An unchanged revision does not refetch')
-  // A new inventory revision refetches the read-only item totals.
+  // A new inventory revision refetches the item totals and their actions.
   assert.equal(byId('inventory-empty').textContent, 'Inventar unbekannt (nicht verbunden).')
   inventory = { revision: 3, known: true, items: [{ name: 'minecraft:dirt', count: 12 }, { name: 'minecraft:torch', count: 3 }] }
   state.inventoryRevision = 3
   await publish()
   assert.equal(byId('inventory-heading').textContent, 'Inventar (15)')
-  assert.deepEqual(byId('inventory-list').children.map(row => row.textContent), ['dirt ×12', 'torch ×3'])
+  assert.deepEqual(byId('inventory-list').children.map(row => row.children[0].textContent), ['dirt ×12', 'torch ×3'])
   assert.equal(byId('inventory-empty').hidden, true)
+  assert.deepEqual(byId('item-ids').children.map(option => option.value), ['minecraft:dirt','minecraft:torch'])
+  const dirtRow = byId('inventory-list').children[0]
+  assert.deepEqual(dirtRow.children.slice(1).map(button => button.textContent), ['Weglegen','Abwerfen'])
+  dirtRow.children[1].onclick()
+  assert.equal(byId('inventory-action').hidden,false)
+  assert.equal(byId('inventory-item').value,'minecraft:dirt')
+  assert.equal(byId('inventory-item').readOnly,true)
+  assert.equal(byId('inventory-count').value,'1')
+  await byId('inventory-action').onsubmit({preventDefault(){}})
+  assert.deepEqual(JSON.parse(requests.filter(r=>r.url==='/api/inventory'&&r.options.method==='POST').at(-1).options.body),{action:'put',item:'minecraft:dirt',count:1})
+  assert.equal(dirtRow.children[1].disabled,true)
+  assert.equal(byId('inventory-get').disabled,true)
+  assert.match(byId('inventory-status').textContent,/Suche nahe Kisten/)
+  state.inventoryAction = {...state.inventoryAction,busy:false,moved:1,lastSummary:'1 dirt abgelegt.'}
+  await publish()
+  assert.match(byId('inventory-status').textContent,/1 dirt abgelegt/)
+  byId('inventory-get').onclick()
+  assert.equal(byId('inventory-item').readOnly,false)
+  byId('inventory-item').value='minecraft:torch'
+  byId('inventory-all').checked=true
+  byId('inventory-all').onchange()
+  assert.equal(byId('inventory-count').disabled,true)
+  await byId('inventory-action').onsubmit({preventDefault(){}})
+  assert.deepEqual(JSON.parse(requests.filter(r=>r.url==='/api/inventory'&&r.options.method==='POST').at(-1).options.body),{action:'get',item:'minecraft:torch',count:null})
+  await byId('inventory-stop').onclick()
+  assert.match(byId('inventory-status').textContent,/Stopp eingereiht/)
+  state.inventoryAction = {...state.inventoryAction,busy:false,lastSummary:'Abgebrochen.'}
+  await publish()
+  assert.equal(byId('inventory-status').textContent,'Abgebrochen.')
+  dirtRow.children[2].onclick()
+  assert.equal(byId('inventory-action-label').textContent,'Abwerfen')
+  assert.equal(byId('inventory-count').value,'1')
+  assert.equal(byId('inventory-all').checked,false)
+  byId('inventory-cancel').onclick()
+  assert.equal(byId('inventory-action').hidden,true)
+
   // The farm panel mirrors the farming status; the switch posts on (with the chosen anchor) or off.
   state.farm = { enabled: true, once: false, anchor: { x: 0, z: 0, label: 'Bot-Position' }, radius: 24, activity: 'Erntet', pausedUntil: null, lastSummary: '2 Weizen geerntet, 2 neu gepflanzt.' }
   await publish()
@@ -579,4 +621,41 @@ test('collector HTTP validates filters, resolves anchors and publishes live item
   assert.equal(bot.farm.status().enabled, false)
   assert.equal((await post({action:'off'})).status, 202)
   assert.equal(bot.collector.status().enabled, false)
+})
+
+
+test('inventory HTTP validates actions, exposes server item IDs and rejects overlapping requests', async t => {
+  const bot = new BotController(readConfig({BEDROCK_HOST:'localhost',CHAT_COMMANDS:'off'}),()=>{throw new Error('unused')})
+  const web = createWebServer(bot)
+  t.after(()=>{bot.stop();web.close()})
+  web.server.listen(0,'127.0.0.1'); await once(web.server,'listening')
+  const base = `http://127.0.0.1:${web.server.address().port}`
+  const post = (body,headers={})=>fetch(base+'/api/inventory',{method:'POST',headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(body)})
+  const action = {action:'get',item:'minecraft:dirt',count:1}
+  assert.equal((await post(action)).status,409)
+  for (const body of [null,[],{}, {...action,action:'give'}, {...action,count:0}, {...action,count:2305}, {...action,count:1.5}, {...action,count:'1'}, {...action,item:'all'}, {...action,item:'dirt 1'}, {...action,extra:true}]) {
+    assert.equal((await post(body)).status,400)
+  }
+  assert.equal((await post(action,{'Origin':'https://foreign.example'})).status,403)
+  assert.equal((await post(action,{'Content-Type':'text/plain'})).status,415)
+  assert.equal((await post({...action,item:'x'.repeat(300)})).status,413)
+  bot.state.inventory.setRegistry([{name:'minecraft:torch',runtime_id:50},{name:'minecraft:dirt',runtime_id:3}])
+  assert.deepEqual(await fetch(base+'/api/item-ids').then(r=>r.json()),{itemIds:['minecraft:dirt','minecraft:torch']})
+  bot.state.status='spawned'; bot.state.position={x:.5,y:72.62,z:.5}; bot.state.inventory.setContent([])
+  let resolveSearch
+  bot.state.searchBlocks = ()=>new Promise(resolve=>{resolveSearch=resolve})
+  const accepted = await post(action)
+  assert.equal(accepted.status,202)
+  assert.equal((await accepted.json()).inventoryAction.busy,true)
+  assert.equal((await post(action)).status,409)
+  const status = await fetch(base+'/api/status').then(r=>r.json())
+  assert.equal(status.inventoryAction.action,'get')
+  await fetch(base+'/api/stop_navigation',{method:'POST',headers:{'Content-Type':'application/json'}})
+  bot.step()
+  assert.equal(bot.inventoryActions.status().busy,false)
+  resolveSearch({hits:[{x:1,y:71,z:0}],outcome:'found'})
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(bot.chestBusy,false,'A stopped search cannot open a chest later')
+  bot.state.resetWorld()
+  assert.deepEqual(await fetch(base+'/api/item-ids').then(r=>r.json()),{itemIds:[]})
 })

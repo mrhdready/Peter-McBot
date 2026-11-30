@@ -93,6 +93,14 @@ let chatRevision = null;
 let chatRequest = null;
 let inventoryRevision = null;
 let inventoryRequest = null;
+let inventoryAction = null;
+let inventoryActionState = {busy:false};
+let inventorySubmitting = false;
+let inventoryKnown = false;
+let inventoryOnline = false;
+let inventoryButtons = [];
+let inventoryError = '';
+let itemIdsRequest = null;
 // A hash of the gamertag picks the animal, so a player keeps it across reconnects and browser tabs.
 const playerAnimals = ['🐶','🐱','🐭','🐹','🐰','🦊','🐻','🐼','🐨','🐯','🦁','🐮','🐷','🐸','🐵','🐔','🐧','🐺','🐗','🐴','🦄','🐲'];
 function playerAnimal (name) {
@@ -836,17 +844,102 @@ async function loadInventory () {
     if (inventoryRequest === controller) inventoryRevision = null;
   } finally { if (inventoryRequest === controller) inventoryRequest = null; }
 }
-// Item totals as the server reports them, largest first; read-only.
+// Item totals as the server reports them, largest first.
 function renderInventory (known, items) {
+  inventoryKnown = known;
+  inventoryButtons = [];
   const total = items.reduce((sum, item) => sum + item.count, 0);
   byId('inventory-heading').textContent = 'Inventar (' + total + ')';
   byId('inventory-list').replaceChildren(...items.map(item => {
     const entry = document.createElement('li');
-    entry.textContent = item.name.replace(/^minecraft:/, '') + ' ×' + item.count;
+    const label = document.createElement('span');
+    label.textContent = item.name.replace(/^minecraft:/, '') + ' ×' + item.count;
+    entry.append(label);
+    for (const [action, title] of [['put','Weglegen'], ['drop','Abwerfen']]) {
+      const button = document.createElement('button');
+      button.type = 'button'; button.textContent = title;
+      button.setAttribute('aria-label', title + ': ' + item.name.replace(/^minecraft:/, ''));
+      button.onclick = () => selectInventoryAction(action, item.name);
+      inventoryButtons.push(button); entry.append(button);
+    }
     return entry;
   }));
   byId('inventory-empty').hidden = items.length > 0;
   byId('inventory-empty').textContent = known ? 'Inventar leer.' : 'Inventar unbekannt (nicht verbunden).';
+  renderInventoryAction();
+}
+function renderInventoryAction () {
+  const busy = inventorySubmitting || inventoryActionState.busy;
+  const disabled = busy || !inventoryKnown || !inventoryOnline;
+  for (const button of inventoryButtons) button.disabled = disabled;
+  byId('inventory-get').disabled = disabled;
+  byId('inventory-fields').disabled = disabled;
+  byId('inventory-count').disabled = Boolean(byId('inventory-all').checked);
+  byId('inventory-stop').disabled = !inventoryActionState.busy || !inventoryOnline;
+  byId('inventory-status').textContent = inventoryError || (inventoryActionState.busy
+    ? inventoryActionState.activity + ' · Bestätigt: ' + inventoryActionState.moved + (inventoryActionState.requested === null ? '' : ' / ' + inventoryActionState.requested)
+    : inventoryActionState.lastSummary || '');
+}
+function selectInventoryAction (action, item = '') {
+  if (inventorySubmitting || inventoryActionState.busy || !inventoryKnown || !inventoryOnline) return;
+  inventoryAction = action; inventoryError = '';
+  byId('inventory-action').hidden = false;
+  byId('inventory-action-label').textContent = {put:'Weglegen',drop:'Abwerfen',get:'Holen'}[action];
+  byId('inventory-item').value = item;
+  byId('inventory-item').readOnly = action !== 'get';
+  byId('inventory-count').value = '1'; byId('inventory-all').checked = false;
+  byId('inventory-action-hint').textContent = action === 'drop'
+    ? 'Wirft am aktuellen Standort in Blickrichtung ab. Abgeworfene Items lassen sich mit Stopp nicht zurückholen.'
+    : 'Sucht automatisch nahe Kisten und läuft nötigenfalls dorthin.';
+  renderInventoryAction();
+  byId(action === 'get' ? 'inventory-item' : 'inventory-count').focus();
+}
+byId('inventory-get').onclick = () => selectInventoryAction('get');
+byId('inventory-cancel').onclick = () => { byId('inventory-action').hidden = true; inventoryAction = null; };
+byId('inventory-all').onchange = renderInventoryAction;
+byId('inventory-action').onsubmit = async event => {
+  event.preventDefault();
+  if (!inventoryAction || inventorySubmitting || inventoryActionState.busy || !inventoryKnown || !inventoryOnline) return;
+  inventoryError = '';
+  const item = byId('inventory-item').value.trim();
+  const count = byId('inventory-all').checked ? null : Number(byId('inventory-count').value);
+  if (!item || (count !== null && (!Number.isInteger(count) || count < 1 || count > 2304))) {
+    inventoryError = 'Item-ID und eine Anzahl zwischen 1 und 2304 oder Alles wählen.';
+    renderInventoryAction(); return;
+  }
+  inventorySubmitting = true; renderInventoryAction();
+  const session = worldSession;
+  try {
+    const response = await fetch('/api/inventory', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:inventoryAction,item,count})});
+    const result = await response.json();
+    if (session !== worldSession) return;
+    if (!response.ok) throw new Error(result.error);
+    inventoryActionState = result.inventoryAction;
+    byId('inventory-action').hidden = true; inventoryAction = null;
+  } catch (error) { if (session === worldSession) inventoryError = error.message; }
+  finally { inventorySubmitting = false; renderInventoryAction(); }
+};
+byId('inventory-stop').onclick = async () => {
+  try {
+    const response = await fetch('/api/stop_navigation', {method:'POST',headers:{'Content-Type':'application/json'}});
+    if (!response.ok) throw new Error((await response.json()).error);
+    inventoryError = '';
+    inventoryActionState = {...inventoryActionState,activity:'Stopp eingereiht. Bereits bewegte Items bleiben bewegt.'};
+  } catch (error) { inventoryError = error.message; }
+  renderInventoryAction();
+};
+async function loadItemIds () {
+  if (itemIdsRequest || byId('item-ids').children.length) return;
+  const controller = itemIdsRequest = new AbortController();
+  const session = worldSession;
+  try {
+    const response = await fetch('/api/item-ids', {signal:controller.signal});
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    const result = await response.json();
+    if (itemIdsRequest !== controller || session !== worldSession || !inventoryOnline) return;
+    byId('item-ids').replaceChildren(...result.itemIds.map(id => { const option = document.createElement('option'); option.value = id; return option; }));
+  } catch (error) { /* Retry on the next status update. */ }
+  finally { if (itemIdsRequest === controller) itemIdsRequest = null; }
 }
 function chatSpan (className, text) {
   const span = document.createElement('span'); span.className = className; span.textContent = text;
@@ -1269,6 +1362,11 @@ events.onmessage = event => {
   if (nextMapContext !== mapContext || (navigation?.status === 'arrived' && previousNavigationStatus !== 'arrived')) mapDirty = true;
   mapContext = nextMapContext; previousNavigationStatus = navigation?.status;
   if (worldSession !== coverage?.session) {
+    if (itemIdsRequest) itemIdsRequest.abort(); itemIdsRequest = null;
+    byId('item-ids').replaceChildren();
+    if (inventoryRequest) inventoryRequest.abort(); inventoryRequest = null; inventoryRevision = null;
+    renderInventory(false, []);
+    byId('inventory-action').hidden = true; inventoryAction = null; inventoryError = '';
     worldSession = coverage?.session; cancelPreview(); previewWanted = false;
     clearSearchResults(); byId('find').disabled = false; byId('result').textContent = '';
     if (mapRequest) mapRequest.abort();
@@ -1281,6 +1379,11 @@ events.onmessage = event => {
   renderItems();
   renderPlayers(Array.isArray(state.roster) ? state.roster : [], state.status === 'spawned');
   if (state.chatRevision !== chatRevision) { chatRevision = state.chatRevision; void loadChat(); }
+  inventoryOnline = state.status === 'spawned';
+  inventoryActionState = state.inventoryAction || {busy:false};
+  renderInventoryAction();
+  if (inventoryOnline) void loadItemIds();
+  else { if (itemIdsRequest) itemIdsRequest.abort(); itemIdsRequest = null; byId('item-ids').replaceChildren(); }
   if (state.inventoryRevision !== inventoryRevision) { inventoryRevision = state.inventoryRevision; void loadInventory(); }
   if (archiveEnabled && followBot && botPosition && view && !drag) {
     const x = Math.floor(botPosition.x - view.size / 2); const z = Math.floor(botPosition.z - view.size / 2);
@@ -1318,5 +1421,5 @@ events.onmessage = event => {
     (coverage.complete ? 'Bereich vollständig geladen.' : 'Unbekannte Bereiche werden nicht als Luft gewertet.') +
     (coverage.error ? ' Letzter Datenfehler: ' + coverage.error : '');
 };
-events.onerror = () => { itemDrops = []; renderItems(); cancelPreview(); mapNavigation = null; drawMap(); byId('feedback').textContent = 'Statusverbindung unterbrochen. Wiederverbindung läuft.'; };
+events.onerror = () => { inventoryOnline = false; renderInventoryAction(); itemDrops = []; renderItems(); cancelPreview(); mapNavigation = null; drawMap(); byId('feedback').textContent = 'Statusverbindung unterbrochen. Wiederverbindung läuft.'; };
 events.onopen = () => { byId('feedback').textContent = 'Statusverbindung aktiv.'; };

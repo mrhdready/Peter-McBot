@@ -5,6 +5,7 @@ import { Navigator, DEBUG_YAW } from './navigation.js'
 import { RoutePlanner, EYE_HEIGHT, type PreviewRoute, type Target } from './pathfinder.js'
 import { WorldError } from './world.js'
 import type { ContainerWindow, Inventory, TransferStep } from './inventory.js'
+import { InventoryActions } from './inventory-actions.js'
 import { Collector } from './collector.js'
 import { Farmer } from './farming.js'
 import { WorldConditions } from './world-conditions.js'
@@ -35,7 +36,8 @@ function turn (entity: Entity, yaw?: number, headYaw?: number, pitch?: number) {
   if (Number.isFinite(pitch)) entity.pitch = pitch!
 }
 const isInventoryWindow = (id: string | number | undefined) => id === 'inventory' || id === 0
-type DropJob = { name: string; count: number; toward: Position; resolve: (dropped: number) => void; reject: (error: Error) => void }
+type DropJob = { name: string; count: number; toward?: Position; resolve: (dropped: number) => void; reject: (error: Error) => void }
+type DropWindow = { job: DropJob; phase: 'opening' | 'ready' | 'waiting' | 'closing'; since: number; windowId: string | number | null; windowType: unknown }
 /** Why a chest visit ended: the transfer is complete, the source ran out, the target is full, or something interrupted it. */
 export type ChestStop = 'done' | 'source_empty' | 'target_full' | 'not_opened' | 'rejected' | 'timeout' | 'closed' | 'cancelled'
 export type ChestResult = { opened: boolean; size: number; moved: number; stop: ChestStop }
@@ -58,6 +60,7 @@ export class BotController {
   readonly state: WorldState
   /** The farming mode; it lives with the bot so the web UI can switch it without chat commands. */
   readonly farm: Farmer
+  readonly inventoryActions: InventoryActions
   readonly collector: Collector
   readonly conditions = new WorldConditions()
   readonly sleep: AutoSleeper
@@ -79,6 +82,7 @@ export class BotController {
   private chatLines: ChatLine[] = []
   private chatLogRevision = 0
   private drops: DropJob[] = []
+  private dropWindow: DropWindow | null = null
   private chestJob: ChestJob | null = null
   /** Called for every chat or whisper line from another player. */
   onChat: (sender: string, message: string) => void = () => {}
@@ -95,6 +99,7 @@ export class BotController {
   ) {
     this.state = new WorldState(config.radius, config.version); this.state.openDoors = config.openDoors !== false
     this.navigator = new Navigator(this.state)
+    this.inventoryActions = new InventoryActions(this, config.radius * 16)
     // Getters, because tests replace state and navigator after construction.
     const bot = this
     this.farm = new Farmer({
@@ -142,7 +147,7 @@ export class BotController {
         this.navigator.start({ ...run.target, ...(run.origin?.farm !== undefined && run.target.y !== undefined ? { exactY: true } : {}) }, this.now())
         this.runActive = true; this.runOrigin = run.origin
       },
-      busy: () => this.chestBusy || this.farm.inventoryBusy
+      busy: () => this.chestBusy || this.farm.inventoryBusy || this.dropWindow !== null
     })
   }
 
@@ -179,6 +184,7 @@ export class BotController {
         this.previewJob?.cancel()
         // A target from the web UI ends farming; the farmer's own targets keep it running.
         if (!command.origin) { this.farm.off('UI-Navigation'); this.collector.off('UI-Navigation') }
+        if (command.origin?.chest === undefined) this.inventoryActions.cancel()
         this.cancelChest()
         // A new target replaces the running one; report that run as stopped first.
         if (this.runActive) { this.runActive = false; this.endRun(this.runOrigin, 'stopped', 'Neues Ziel gesetzt.') }
@@ -186,12 +192,16 @@ export class BotController {
         this.runActive = true; this.runOrigin = command.origin ? { ...command.origin } : null
         this.settleNavigation()
       } else if (command === 'stop_navigation') {
+        this.inventoryActions.cancel()
         this.farm.off('Stopp')
         this.collector.off('Stopp')
         this.cancelChest()
         this.suspendedRun = null
         this.sleep.stop()
         for (const job of this.drops.splice(0)) job.reject(new Error('Gestoppt.'))
+        if (this.dropWindow && ['opening', 'ready'].includes(this.dropWindow.phase)) {
+          this.dropWindow.phase = 'closing'; this.dropWindow.job.reject(new Error('Gestoppt.'))
+        }
         for (const job of this.deferredChest.splice(0)) job.reject(new Error('Gestoppt.'))
         this.navigator.stop()
         this.settleNavigation()
@@ -216,13 +226,10 @@ export class BotController {
         this.state.requestSubchunks(send, this.now())
         this.sleep.step()
         if (!this.sleep.active) {
-          if (!this.chestBusy) this.deferredChest.shift()?.run()
+          if (!this.chestBusy && !this.dropWindow) this.deferredChest.shift()?.run()
+          if (this.drops.some(job => !job.toward)) this.stopInventoryNavigation()
           this.navigator.step(send, this.now())
-          // The bot turns towards the receiver first; the server throws dropped items in the facing direction.
-          for (const job of this.drops.splice(0)) {
-            this.navigator.face(send, job.toward)
-            this.state.inventory.drop(send, job.name, job.count, this.now()).then(job.resolve, job.reject)
-          }
+          this.stepDrops(send)
           this.stepChest(send)
           this.farm.step(send)
           this.collector.step(send)
@@ -481,7 +488,13 @@ export class BotController {
         }
       })
       client.on('container_open', (packet: { window_id?: string | number; window_type?: unknown; coordinates?: Position }) => {
-        if (active() && packet.window_id !== undefined) this.farm.inventoryOpened(packet.window_id, packet.window_type)
+        if (active() && packet.window_id !== undefined) {
+          const drop = this.dropWindow
+          if (drop && (packet.window_type === 'inventory' || packet.window_type === -1)) {
+            drop.windowId = packet.window_id; drop.windowType = packet.window_type
+            if (drop.phase === 'opening') drop.phase = 'ready'
+          } else this.farm.inventoryOpened(packet.window_id, packet.window_type)
+        }
         const job = this.chestJob
         if (!active() || job?.phase !== 'opening' || packet.window_id === undefined) return
         chestLog(`Kiste bei (${job.chest.x}, ${job.chest.y}, ${job.chest.z}) offen: Fenster ${packet.window_id}, Typ ${String(packet.window_type)}.`)
@@ -489,7 +502,16 @@ export class BotController {
         job.phase = 'content'; job.since = this.now()
       })
       client.on('container_close', (packet: { window_id?: string | number }) => {
-        if (active() && packet.window_id !== undefined) this.farm.inventoryClosed(packet.window_id)
+        if (active() && packet.window_id !== undefined) {
+          this.farm.inventoryClosed(packet.window_id)
+          const drop = this.dropWindow
+          if (drop && drop.windowId === packet.window_id && drop.phase !== 'closing') {
+            drop.windowId = null
+            if (drop.phase !== 'waiting') {
+              drop.phase = 'closing'; drop.job.reject(new Error('Das Inventarfenster wurde geschlossen.'))
+            }
+          }
+        }
         const job = this.chestJob
         if (!active() || !job || job.windowId === null || packet.window_id !== job.windowId) return
         // Our own close is confirmed; any other close comes from the server (e.g. the chest was broken).
@@ -568,10 +590,47 @@ export class BotController {
     return true
   }
 
-  /** Drops up to `count` of an inventory item towards `toward` on the next tick; resolves with the amount the server confirmed. */
-  dropItems (name: string, count: number, toward: Position): Promise<number> {
+  /** Queues a drop after opening the inventory, optionally facing `toward`; resolves with the server-confirmed amount. */
+  dropItems (name: string, count: number, toward?: Position): Promise<number> {
     if (this.stopped || !this.client || this.state.status !== 'spawned') return Promise.reject(new Error('Bot ist nicht verbunden.'))
-    return new Promise((resolve, reject) => this.drops.push({ name, count, toward: { ...toward }, resolve, reject }))
+    return new Promise((resolve, reject) => this.drops.push({ name, count, toward: toward && { ...toward }, resolve, reject }))
+  }
+
+  // Drop requests, like the farmer's stack moves, need an acknowledged inventory screen.
+  private stepDrops (send: (name: string, params: unknown) => void) {
+    let window = this.dropWindow
+    if (window?.phase === 'closing') {
+      if (window.windowId !== null) {
+        send('container_close', { window_id: window.windowId, window_type: window.windowType, server: false })
+      } else if (this.now() - window.since < 3000) return
+      this.dropWindow = null; window = null
+    }
+    if (!window) {
+      if (!this.drops.length || this.chestBusy || this.farm.inventoryBusy) return
+      const job = this.drops.shift()!
+      window = this.dropWindow = { job, phase: 'opening', since: this.now(), windowId: null, windowType: 'inventory' }
+      send('interact', { action_id: 'open_inventory', target_entity_id: this.client?.entityId, has_position: false })
+    }
+    if (window.phase === 'opening' && this.now() - window.since >= 3000) {
+      window.job.reject(new Error('Der Server hat mein Inventarfenster nicht geöffnet.'))
+      this.dropWindow = null
+    } else if (window.phase === 'ready') {
+      window.phase = 'waiting'
+      const { job } = window; const opened = window
+      // The bot turns towards the receiver first; the server throws dropped items in the facing direction.
+      if (job.toward) this.navigator.face(send, job.toward)
+      this.state.inventory.drop(send, job.name, job.count, this.now()).then(
+        dropped => { if (this.dropWindow === opened) { opened.phase = 'closing'; job.resolve(dropped) } },
+        (error: Error) => { if (this.dropWindow === opened) { opened.phase = 'closing'; job.reject(error) } })
+    }
+  }
+
+  /** Stops movement before a local drop; keeps the current facing direction. */
+  stopInventoryNavigation () {
+    this.commands = this.commands.filter(command => typeof command !== 'object')
+    this.suspendedRun = null
+    this.navigator.stop()
+    this.settleNavigation()
   }
 
   /**
@@ -580,7 +639,7 @@ export class BotController {
    */
   useChest (chest: Position, next: ChestPlanner): Promise<ChestResult> {
     if (this.stopped || !this.client || this.state.status !== 'spawned') return Promise.reject(new Error('Bot ist nicht verbunden.'))
-    if (this.sleep.active) {
+    if (this.sleep.active || this.dropWindow) {
       if (this.deferredChest.length >= 32) return Promise.reject(new Error('Zu viele wartende Kistenaufträge.'))
       return new Promise((resolve, reject) => this.deferredChest.push({ run: () => { void this.useChest(chest, next).then(resolve, reject) }, reject }))
     }
@@ -686,6 +745,7 @@ export class BotController {
   private endRun (origin: NavigationOrigin | null, status: string, message: string | null) {
     if (origin?.collect !== undefined) this.collector.navigationEnded(origin.collect, status)
     else if (origin?.farm !== undefined) this.farm.navigationEnded(origin.farm, status)
+    else if (origin?.chest !== undefined) this.inventoryActions.navigationEnded(origin.chest, status)
     else this.onNavigationEnd(origin, status, message)
   }
 
@@ -712,6 +772,7 @@ export class BotController {
   }
 
   private closeClient () {
+    this.inventoryActions.cancel()
     this.sleep.reset(); this.suspendedRun = null; this.conditions.reset()
     this.farm.suspendForSleep(false); this.collector.suspendForSleep(false)
     for (const job of this.deferredChest.splice(0)) job.reject(new Error('Verbindung getrennt.'))
@@ -720,6 +781,7 @@ export class BotController {
     const old = this.client
     this.client = null
     for (const job of this.drops.splice(0)) job.reject(new Error('Verbindung getrennt.'))
+    this.dropWindow?.job.reject(new Error('Verbindung getrennt.')); this.dropWindow = null
     this.chestJob?.reject(new Error('Verbindung getrennt.'))
     this.chestJob = null
     this.farm.disconnected()

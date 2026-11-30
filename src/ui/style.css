@@ -173,3 +173,15 @@ details.panel[open] > summary { margin-bottom: .6rem; }
 #viewer-canvas canvas { display:block; max-width:100%; touch-action:none; }
 #viewer-status { padding:0 .5rem; }
 .map-stage[hidden], .map-meta[hidden], #viewer-panel[hidden], #viewer-controls[hidden] { display:none; }
+
+/* Inventory actions use the existing item totals and one shared amount form. */
+#inventory-list li { flex-wrap: wrap; }
+#inventory-list li span { min-width: 8rem; }
+#inventory-action { margin-top: .6rem; }
+#inventory-fields { min-width: 0; margin: 0; border: 1px solid var(--border); border-radius: var(--radius); }
+#inventory-fields > label { display: block; font-size: .85rem; color: var(--muted); }
+.inventory-amount { display: flex; align-items: center; gap: .5rem; }
+.inventory-amount > input { width: 6rem; }
+.inventory-all { display: flex; align-items: center; gap: .35rem; }
+.inventory-all input { width: auto; }
+#inventory-status { overflow-wrap: anywhere; font-size: .85rem; }
