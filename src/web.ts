@@ -20,7 +20,7 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
   let mapClients = 0
   let metrics: ReturnType<typeof mapRuntimeMetrics> | null = null
   let metricsAt = 0
-  const snapshot = () => JSON.stringify({ ...bot.state.snapshot(), environment: bot.environment(), sleep: bot.sleep.status(), chatRevision: bot.chatRevision, inventoryRevision: bot.state.inventory.revision, inventoryAction: bot.inventoryActions.status(), farm: bot.farm.status(), collector: bot.collector.status(), ...(places ? { placesRevision: places.revision } : {}), ...(skins ? { skin: skins.status() } : {}) })
+  const snapshot = () => JSON.stringify({ ...bot.state.snapshot(), environment: bot.environment(), sleep: bot.sleep.status(), chatRevision: bot.chatRevision, inventoryRevision: bot.state.inventory.revision, inventoryAction: bot.inventoryActions.status(), farm: bot.farm.status(), collector: bot.collector.status(), cook: bot.cook.status(), ...(places ? { placesRevision: places.revision } : {}), ...(skins ? { skin: skins.status() } : {}) })
   const broadcast = () => {
     const data = `data: ${snapshot()}\n\n`
     for (const response of streams) {
@@ -123,7 +123,7 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
         .replace('const skinEnabled = false;', `const skinEnabled = ${Boolean(skins)};`)
       response.end(request.url === '/?measure=1' ? content.replace('</html>', mapPerformancePanel + '</html>') : content)
     } else if (request.method === 'GET' && request.url === '/api/status') {
-      reply(200, { ...bot.state.snapshot(), environment: bot.environment(), inventoryAction: bot.inventoryActions.status(), sleep: bot.sleep.status(), farm: bot.farm.status(), collector: bot.collector.status() })
+      reply(200, { ...bot.state.snapshot(), environment: bot.environment(), inventoryAction: bot.inventoryActions.status(), sleep: bot.sleep.status(), farm: bot.farm.status(), collector: bot.collector.status(), cook: bot.cook.status() })
     } else if (request.method === 'GET' && request.url === '/api/chat') {
       reply(200, bot.chatLog())
     } else if (request.method === 'GET' && request.url === '/api/inventory') {
@@ -228,12 +228,14 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
       })
       request.on('error', () => reply(400, { error: 'Incomplete request' }))
     // Farming on (around the bot or a saved place of the current dimension) or off.
-    } else if (request.method === 'POST' && ['/api/farm', '/api/collector', '/api/sleep'].includes(request.url || '')) {
+    } else if (request.method === 'POST' && ['/api/farm', '/api/collector', '/api/cook', '/api/sleep'].includes(request.url || '')) {
       if (request.headers.origin && request.headers.origin !== `http://${request.headers.host}` && request.headers.origin !== `https://${request.headers.host}`) return reply(403, { error: 'Foreign origin rejected' })
       if (request.headers['content-type'] !== 'application/json') return reply(415, { error: 'Use application/json' })
       const collecting = request.url === '/api/collector'
-      const job = collecting ? bot.collector : bot.farm
-      const key = collecting ? 'collector' : 'farm'
+      const cooking = request.url === '/api/cook'
+      const simpleJob = collecting || cooking
+      const job = cooking ? bot.cook : collecting ? bot.collector : bot.farm
+      const key = cooking ? 'cook' : collecting ? 'collector' : 'farm'
       const limit = 256
       if (Number(request.headers['content-length'] || 0) > limit) { request.resume(); return reply(413, { error: `Body exceeds ${limit} bytes` }) }
       const chunks: Buffer[] = []; let bytes = 0; let rejected = false
@@ -250,9 +252,9 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
           try { bot.sleep.configure(body); broadcast(); return reply(202, { sleep: bot.sleep.status() }) }
           catch (error) { return reply(error instanceof WorldError ? error.status : 500, { error: error instanceof Error ? error.message : 'Sleep settings could not be saved' }) }
         }
-        if (!body || typeof body !== 'object' || Array.isArray(body) || !(collecting ? ['on', 'off'] : ['on', 'off', 'settings']).includes(body.action as string) ||
-          (body.place !== undefined && body.place !== null && typeof body.place !== 'string')) return reply(400, { error: collecting ? 'Provide action "on" or "off" and an optional place id' : 'Provide action "on", "off" or "settings" and an optional place id' })
-        if (!collecting && body.action === 'settings') {
+        if (!body || typeof body !== 'object' || Array.isArray(body) || !(simpleJob ? ['on', 'off'] : ['on', 'off', 'settings']).includes(body.action as string) ||
+          (body.place !== undefined && body.place !== null && typeof body.place !== 'string')) return reply(400, { error: simpleJob ? 'Provide action "on" or "off" and an optional place id' : 'Provide action "on", "off" or "settings" and an optional place id' })
+        if (!simpleJob && body.action === 'settings') {
           try { bot.farm.configure(body.groups); broadcast(); return reply(202, { farm: bot.farm.status() }) }
           catch (error) { return reply(error instanceof WorldError ? error.status : 500, { error: error instanceof WorldError ? error.message : 'Farm settings could not be saved' }) }
         }
@@ -262,13 +264,13 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
         }
         if (body.action === 'off') { job.off('Web-UI'); broadcast(); return reply(202, { [key]: job.status() }) }
         const p = bot.state.position
-        if (bot.state.status !== 'spawned' || !p) return reply(409, { error: 'Bot must be spawned before ' + (collecting ? 'collecting' : 'farming') })
+        if (bot.state.status !== 'spawned' || !p) return reply(409, { error: 'Bot must be spawned before ' + (cooking ? 'cooking' : collecting ? 'collecting' : 'farming') })
         const start = (anchor: { x: number; z: number; y?: number; label: string }) => {
-          const error = collecting ? bot.collector.start(anchor, filter) : bot.farm.start(anchor, false)
+          const error = cooking ? bot.cook.start(anchor) : collecting ? bot.collector.start(anchor, filter) : bot.farm.start(anchor, false)
           if (error) return reply(409, { error })
           broadcast(); reply(202, { [key]: job.status() })
         }
-        if (!body.place) return start({ x: p.x, z: p.z, ...(!collecting ? { y: p.y - 1.62 } : {}), label: 'Bot-Position' })
+        if (!body.place) return start({ x: p.x, z: p.z, ...(!simpleJob ? { y: p.y - 1.62 } : {}), label: 'Bot-Position' })
         const dimension = dimensionId(bot.state.dimension)
         if (!places || dimension === null) return reply(409, { error: 'Places are unavailable' })
         const session = bot.state.worldSession
@@ -276,7 +278,7 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
           if (session !== bot.state.worldSession || dimension !== dimensionId(bot.state.dimension)) return reply(409, { error: 'World changed; repeat start' })
           const poi = pois.find(entry => entry.id === body.place)
           if (!poi) return reply(404, { error: 'Place not found in this dimension' })
-          start({ x: poi.x + .5, z: poi.z + .5, ...(!collecting && poi.y !== undefined ? { y: poi.y } : {}), label: poi.name })
+          start({ x: poi.x + .5, z: poi.z + .5, ...(!simpleJob && poi.y !== undefined ? { y: poi.y } : {}), label: poi.name })
         }).catch(error => reply(error instanceof WorldError ? error.status : 500, { error: error instanceof WorldError ? error.message : 'Places failed' }))
       })
       request.on('error', () => reply(400, { error: 'Incomplete request' }))

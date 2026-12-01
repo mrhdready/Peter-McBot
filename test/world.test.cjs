@@ -29,6 +29,53 @@ function receive (world, result, payload, x = -1, z = -1, y = 0) {
   world.receiveSubchunks({ dimension: 0, cache_enabled: false, origin: { x, y, z }, entries: [{ dx: 0, dy: 0, dz: 0, result, payload }] })
 }
 
+test('campfire NBT survives worker decoding, live updates win, and replaced columns lose occupancy', async t => {
+  const world = await setup(t)
+  const position = { x: -1, y: 2, z: -16 }
+  const nbt = count => ({ type: 'compound', name: '', value: {
+    id: { type: 'string', value: 'Campfire' },
+    x: { type: 'int', value: position.x }, y: { type: 'int', value: position.y }, z: { type: 'int', value: position.z },
+    ...(count ? { Item1: { type: 'compound', value: { Name: { type: 'string', value: 'minecraft:beef' }, Count: { type: 'byte', value: 1 } } } } : {})
+  } })
+  const nbtCodec = require(require.resolve('prismarine-nbt', { paths: [require.resolve('prismarine-chunk')] }))
+  const Stream = require('prismarine-chunk/src/bedrock/common/Stream')
+  const stream = new Stream()
+  for (const byte of [9, 1, 0, 1]) stream.writeUInt8(byte)
+  const runtime = hashFor('campfire') | 0
+  stream.writeVarInt(((runtime << 1) ^ (runtime >> 31)) >>> 0)
+  const payload = Buffer.concat([stream.getBuffer(), nbtCodec.writeUncompressed(nbt(1), 'littleVarint')])
+  column(world); receive(world, 'success', payload)
+  await waitFor(() => world.coverage().knownSubchunks === 1)
+  assert.equal(world.campfireAt(position).lit, true)
+  assert.equal(world.campfireAt(position).occupied, 1)
+  world.receiveColumn({ x: -1, z: -1, dimension: 0, cache_enabled: false })
+  world.requestSubchunks(() => {})
+  receive(world, 'success', payload)
+  world.receiveBlockEntity({ position, nbt: nbt(0) })
+  await waitFor(() => world.coverage().knownSubchunks === 1)
+  assert.equal(world.campfireAt(position).occupied, 0, 'A live update beats the older worker snapshot')
+  world.updateBlock(position, hashFor('air'))
+  assert.equal(world.campfireAt(position), null)
+  world.updateBlock(position, hashFor('campfire'))
+  assert.equal(world.campfireAt(position).occupied, null, 'A newly placed campfire has unknown occupancy')
+  world.receiveBlockEntity({ position, nbt: nbt(1) })
+  world.receiveColumn({ x: -1, z: -1, dimension: 0, cache_enabled: false })
+  world.requestSubchunks(() => {})
+  receive(world, 'success', payload)
+  await waitFor(() => world.coverage().knownSubchunks === 1)
+  assert.equal(world.campfireAt(position).occupied, 1)
+  world.updateBlock(position, hashFor('soul_campfire'))
+  assert.equal(world.campfireAt(position).lit, true)
+  const extinguished = registry.blockStates.findIndex(state => state.name === 'soul_campfire' && state.states.extinguished.value === 1)
+  const extinguishedRuntime = Number(Object.entries(registry.blocksByRuntimeId).find(([, block]) => block.stateId === extinguished)[0]) >>> 0
+  world.updateBlock(position, extinguishedRuntime)
+  assert.equal(world.campfireAt(position).lit, false)
+  world.receiveBlockEntity({ position, nbt: { type:'compound', value:{ id:{type:'string',value:'Campfire'},Item1:{type:'string',value:'invalid'} } } })
+  assert.equal(world.campfireAt(position).occupied, null)
+  world.clearChunks()
+  assert.equal(world.campfireAt(position), null)
+})
+
 test('real hashed subchunk produces nearest block coordinates across negative chunk boundaries', async t => {
   const world = await setup(t)
   column(world)

@@ -16,7 +16,7 @@ const COME_DISTANCE = 2
 // After walking up, the receiver must still be this close (horizontally) or the bot keeps the items.
 const GIVE_REACH = 4
 const INVENTORY_LINES = 8
-const HELP = 'Befehle: hallo, go <Wegpunkt>, come, find <Block>, inventory, give <Item> [Anzahl], put <Item>|all [Anzahl], get <Item> [Anzahl], farming on|once|off [Wegpunkt], collect [<Item>|off], stop'
+const HELP = 'Befehle: hallo, go <Wegpunkt>, come, find <Block>, inventory, give <Item> [Anzahl], put <Item>|all [Anzahl], get <Item> [Anzahl], farming on|once|off [Wegpunkt], collect [<Item>|off], cook on|off [Wegpunkt], stop'
 const MAX_AMOUNT = 2304
 const log = (message: string) => console.log('[chat] ' + message)
 const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -35,6 +35,7 @@ export class ChatCommands {
     bot.onNavigationEnd = (origin, status, message) => this.navigationEnded(origin, status, message)
     bot.farm.onReport = text => this.say(text)
     bot.collector.onReport = text => this.say(text)
+    bot.cook.onReport = text => this.say(text)
   }
 
   async handle (sender: string, message: string) {
@@ -51,15 +52,16 @@ export class ChatCommands {
       switch (word.toLowerCase()) {
         case 'hallo': case 'hi': case 'hey': return this.say(`Hallo ${sender}!`)
         // Commands that move the bot or use a chest pause farming; it resumes a minute after the last one.
-        case 'go': this.bot.farm.pause(); this.bot.collector.pause(); return await this.go(sender, argument)
-        case 'come': this.bot.farm.pause(); this.bot.collector.pause(); return this.come(sender)
+        case 'go': this.bot.farm.pause(); this.bot.collector.pause(); this.bot.cook.pause(); return await this.go(sender, argument)
+        case 'come': this.bot.farm.pause(); this.bot.collector.pause(); this.bot.cook.pause(); return this.come(sender)
         case 'find': return await this.find(sender, argument)
         case 'inventory': case 'inv': return this.inventory()
-        case 'give': this.bot.farm.pause(); this.bot.collector.pause(); return this.give(sender, rest)
-        case 'put': this.bot.farm.pause(); this.bot.collector.pause(); return await this.put(sender, rest)
-        case 'get': this.bot.farm.pause(); this.bot.collector.pause(); return await this.get(sender, rest)
+        case 'give': this.bot.farm.pause(); this.bot.collector.pause(); this.bot.cook.pause(); return this.give(sender, rest)
+        case 'put': this.bot.farm.pause(); this.bot.collector.pause(); this.bot.cook.pause(); return await this.put(sender, rest)
+        case 'get': this.bot.farm.pause(); this.bot.collector.pause(); this.bot.cook.pause(); return await this.get(sender, rest)
         case 'farming': case 'farm': return await this.farming(sender, rest)
         case 'collect': return this.collect(rest)
+        case 'cook': case 'koch': return await this.cooking(rest)
         case 'stop': return this.stop()
         default: return this.say(HELP)
       }
@@ -238,6 +240,29 @@ export class ChatCommands {
     return { query, requested }
   }
 
+  private async cooking (words: string[]) {
+    const [action = '', ...placeWords] = words
+    const cook = this.bot.cook
+    if (!action) {
+      const status = cook.status()
+      return this.say(`Koch: ${status.activity}.` + (status.lastSummary ? ' Zuletzt: ' + status.lastSummary : ''))
+    }
+    if (action === 'off' || action === 'aus') { if (!cook.off()) this.say('Koch ist schon aus.'); return }
+    if (action !== 'on' && action !== 'an') return this.say('cook on [Wegpunkt], cook off oder cook (Status)')
+    const p = this.bot.state.position
+    if (!p) return this.say('Meine Position ist gerade unbekannt.')
+    const session = this.bot.state.worldSession
+    let anchor: FarmAnchor = { x: p.x, z: p.z, label: 'meiner Position' }
+    if (placeWords.length) {
+      const place = await this.place(placeWords.join(' '))
+      if (!place) return
+      if (session !== this.bot.state.worldSession) return this.say('Welt gewechselt; bitte erneut starten.')
+      anchor = { x: place.x + .5, z: place.z + .5, label: place.name }
+    }
+    const error = cook.start(anchor)
+    if (error) this.say(error)
+  }
+
   private collect (words: string[]) {
     if (words.length > 1) return this.say('collect [<Item>|off]')
     if (words[0]?.toLowerCase() === 'off') { if (!this.bot.collector.off()) this.say('Collector ist schon aus.'); return }
@@ -290,6 +315,7 @@ export class ChatCommands {
 
   private stop () {
     // Stop switches farming off; the farmer announces that itself.
+    if (this.bot.cook.off('Stopp')) { this.bot.enqueue('stop_navigation'); return }
     if (this.bot.collector.off('Stopp')) { this.bot.enqueue('stop_navigation'); return }
     if (this.bot.farm.off('Stopp')) { this.bot.enqueue('stop_navigation'); return }
     // A put/get run ends via its navigation or chest callbacks, which report what was moved.

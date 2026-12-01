@@ -652,7 +652,7 @@ function renderPlaces () {
 function renderFarmAnchors () {
   const pois = placesEnabled && dimensionNumber(lastDimension) === places.dimension ? places.pois : [];
   const option = (value, label) => { const entry = document.createElement('option'); entry.value = value; entry.textContent = label; return entry; };
-  for (const id of ['farm-anchor', 'collector-anchor']) {
+  for (const id of ['farm-anchor', 'collector-anchor', 'cook-anchor']) {
     const select = byId(id); const chosen = select.value;
     select.replaceChildren(option('', 'Aktuelle Bot-Position'), ...pois.map(poi => option(poi.id, (poiIcons[poi.icon] || '📍') + ' ' + poi.name)));
     select.value = pois.some(poi => poi.id === chosen) ? chosen : '';
@@ -733,6 +733,29 @@ byId('farm-toggle').onclick = async () => {
   } catch (error) { byId('farm-feedback').textContent = (on ? 'Start' : 'Beenden') + ' fehlgeschlagen: ' + error.message; }
   renderFarm();
 };
+let cookState = null;
+function renderCook () {
+  const job = cookState;
+  if (!job) return;
+  byId('cook-toggle').textContent = job.enabled ? 'Koch beenden' : 'Koch starten';
+  byId('cook-toggle').disabled = !job.enabled && botStatus !== 'spawned';
+  byId('cook-anchor').disabled = job.enabled;
+  const until = job.pausedUntil ? ' bis ' + new Date(job.pausedUntil).toLocaleTimeString('de-DE', {hour:'2-digit', minute:'2-digit', second:'2-digit'}) : '';
+  byId('cook-status').textContent = (job.enabled ? job.activity + until + ' – Anker: ' + job.anchor.label + ', Radius ' + job.radius + '.' : 'Koch ist aus.') + (job.lastSummary ? ' Zuletzt: ' + job.lastSummary : '');
+}
+byId('cook-toggle').onclick = async () => {
+  const on = !cookState?.enabled;
+  try {
+    const body = on ? {action:'on', place:byId('cook-anchor').value || null} : {action:'off'};
+    const response = await fetch('/api/cook', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || 'HTTP ' + response.status);
+    if (result.cook) cookState = result.cook;
+    byId('cook-feedback').textContent = on ? 'Koch gestartet.' : 'Koch beendet.';
+  } catch (error) { byId('cook-feedback').textContent = error.message; }
+  renderCook();
+};
+
 let collectorState = null;
 function renderCollector () {
   const job = collectorState;
@@ -1331,6 +1354,7 @@ events.onmessage = event => {
   if (state.skin) skinState = state.skin;
   renderSkin();
   if (state.farm) { farmState = state.farm; renderFarm(); }
+  if (state.cook) { cookState = state.cook; renderCook(); }
   if (state.collector) { collectorState = state.collector; renderCollector(); }
   byId('position').textContent = state.position ? Object.entries(state.position).map(([k,v])=>k+': '+v.toFixed(2)).join(' / ') + (state.positionSource === 'predicted' ? ' (Client-Prognose)' : ' (Server)') : 'Unbekannt';
   const nextDimension = dimensionNumber(state.dimension);

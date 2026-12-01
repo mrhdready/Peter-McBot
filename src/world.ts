@@ -1,4 +1,5 @@
 import path from 'node:path'
+import { campfireOccupancy } from './campfire.js'
 import { Worker } from 'node:worker_threads'
 import { setImmediate as yieldLoop } from 'node:timers/promises'
 import { Terrain, type Box, type CollisionCell } from './terrain.js'
@@ -6,10 +7,11 @@ import { estimateLight } from './light.js'
 
 type Position = { x: number; y: number; z: number }
 type Section = { data: Uint32Array | null }
-type Request = { id: number; at: number; phase: 'requested' | 'decoding' | 'retry'; updates: Map<number, number> }
+type CampfireData = { occupied: number | null; revision: number }
+type Request = { id: number; at: number; phase: 'requested' | 'decoding' | 'retry'; updates: Map<number, number>; campfires?: Map<string, CampfireData> }
 export type WorldColumn = {
   x: number; z: number; announced: boolean; sections: Map<number, Section>;
-  attempts: Map<number, number>; requests: Map<number, Request>
+  attempts: Map<number, number>; requests: Map<number, Request>; campfires?: Map<string, CampfireData>
 }
 type BlockInfo = { min: number; max: number; emission?: number; filter?: number }
 export type SurfaceCell = [string, number | null, boolean]
@@ -58,6 +60,8 @@ export class ChunkWorld {
   private doorToggle = new Int32Array()
   private doorOpen = new Uint8Array()
   private doorHalf = new Uint8Array()
+  private campfireRevision = 0
+  private campfireStates = new Uint8Array()
   private cropGrowth = new Int8Array()
   private cropDirection = new Int8Array()
   private runtimeIds = new Map<number, number>()
@@ -102,6 +106,7 @@ export class ChunkWorld {
     this.doorToggle = new Int32Array()
     this.doorOpen = new Uint8Array()
     this.doorHalf = new Uint8Array()
+    this.campfireStates = new Uint8Array()
     this.cropGrowth = new Int8Array()
     this.cropDirection = new Int8Array()
     this.runtimeIds.clear()
@@ -132,6 +137,7 @@ export class ChunkWorld {
         this.doorToggle = message.doorToggle
         this.doorOpen = message.doorOpen
         this.doorHalf = message.doorHalf
+        this.campfireStates = message.campfireStates
         this.cropGrowth = message.cropGrowth
         this.cropDirection = message.cropDirection
         for (const [name, block] of Object.entries(this.blocks!)) {
@@ -156,6 +162,14 @@ export class ChunkWorld {
             const data = message.data as Uint32Array
             for (const [index, stateId] of request.updates) data[index] = stateId
             column.sections.set(y, { data })
+            this.clearCampfireSection(column, y)
+            for (const fire of message.campfires ?? []) {
+              const p = fire.position
+              if (Math.floor(p.x / 16) === column.x && Math.floor(p.z / 16) === column.z && Math.floor(p.y / 16) === y) {
+                (column.campfires ??= new Map()).set(doorKey(p), { occupied: fire.occupied, revision: ++this.campfireRevision })
+              }
+            }
+            for (const [key, occupied] of request.campfires ?? []) (column.campfires ??= new Map()).set(key, occupied)
             this.dirtySurface.add(column)
             this.revision++
           }
@@ -170,7 +184,7 @@ export class ChunkWorld {
       this.worldError = 'Chunk worker: ' + error.message
       this.blocks = null
       this.jobs.clear()
-      for (const column of this.chunks.values()) { column.sections.clear(); column.requests.clear() }
+      for (const column of this.chunks.values()) { column.sections.clear(); column.campfires?.clear(); column.requests.clear() }
       this.revision++
     })
     worker.on('exit', code => {
@@ -179,7 +193,7 @@ export class ChunkWorld {
         this.worldError = 'Chunk worker exited: ' + code
         this.blocks = null
         this.jobs.clear()
-        for (const column of this.chunks.values()) { column.sections.clear(); column.requests.clear() }
+        for (const column of this.chunks.values()) { column.sections.clear(); column.campfires?.clear(); column.requests.clear() }
         this.revision++
       }
     })
@@ -212,7 +226,7 @@ export class ChunkWorld {
     } else if (!packet.client_biome_update) {
       const column = this.chunks.get(key)!
       this.flushSurfaceColumn(column)
-      column.sections.clear(); column.requests.clear(); column.attempts.clear()
+      column.sections.clear(); column.campfires?.clear(); column.requests.clear(); column.attempts.clear()
       this.revision++
     }
     // LevelChunk may contain biomes only, even with sub_chunk_count=0. Request block data explicitly.
@@ -262,6 +276,7 @@ export class ChunkWorld {
       if (!column || !request || request.phase !== 'requested') continue
       if (packet.cache_enabled) { column.requests.delete(y); this.worldError = 'Cached subchunks are unsupported'; continue }
       if (entry.result === 'success_all_air' || entry.result === 6) {
+        this.clearCampfireSection(column, y)
         column.sections.set(y, { data: null }); column.requests.delete(y); this.revision++
         this.dirtySurface.add(column)
       } else if ((entry.result === 'success' || entry.result === 1) && entry.payload?.length && entry.payload.length <= 1024 * 1024 && this.jobs.size < 32) {
@@ -292,6 +307,14 @@ export class ChunkWorld {
       this.revision++
       return
     }
+    if (layer === 0) {
+      const previous = this.stateAt(position.x, position.y, position.z)
+      if (!this.campfireStates[stateId] || previous === null || !this.campfireStates[previous]) {
+        column.campfires?.delete(doorKey(position))
+        const pending = column.requests.get(y)
+        if (pending) (pending.campfires ??= new Map()).set(doorKey(position), { occupied: null, revision: ++this.campfireRevision })
+      }
+    }
     const index = layer * 4096 + ((position.x & 15) << 8) + ((position.y & 15) << 4) + (position.z & 15)
     const request = column.requests.get(y)
     if (request?.phase === 'decoding') request.updates.set(index, stateId)
@@ -303,6 +326,32 @@ export class ChunkWorld {
     column.sections.set(y, { data })
     this.dirtySurface.add(column)
     this.revision++
+  }
+
+  private clearCampfireSection (column: WorldColumn, y: number) {
+    for (const key of column.campfires?.keys() ?? []) if (Math.floor(Number(key.split(':')[1]) / 16) === y) column.campfires!.delete(key)
+  }
+
+  receiveBlockEntity (packet: { position: Position; nbt: unknown }) {
+    const p = packet.position
+    if (!p || ![p.x, p.y, p.z].every(n => Number.isSafeInteger(n) && Math.abs(n) <= 30000000)) return
+    const column = this.chunks.get(Math.floor(p.x / 16) + ':' + Math.floor(p.z / 16))
+    if (!column) return
+    const occupied = campfireOccupancy(packet.nbt)
+    // Only keep campfire data, and invalidate a campfire when another block entity replaces it.
+    if (occupied === null && !column.campfires?.has(doorKey(p)) && (packet.nbt as any)?.value?.id?.value !== 'Campfire') return
+    const data = { occupied, revision: ++this.campfireRevision }
+    ;(column.campfires ??= new Map()).set(doorKey(p), data)
+    const pending = column.requests.get(Math.floor(p.y / 16))
+    if (pending) (pending.campfires ??= new Map()).set(doorKey(p), data)
+    this.revision++
+  }
+
+  campfireAt (p: Position): { lit: boolean; occupied: number | null; revision: number } | null {
+    const id = this.stateAt(p.x, p.y, p.z)
+    if (id === null || !this.campfireStates[id]) return null
+    const column = this.chunks.get(Math.floor(p.x / 16) + ':' + Math.floor(p.z / 16))
+    return { lit: this.campfireStates[id] === 1, ...(column?.campfires?.get(doorKey(p)) ?? { occupied: null, revision: 0 }) }
   }
 
   coverage () {

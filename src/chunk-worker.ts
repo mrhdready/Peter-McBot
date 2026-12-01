@@ -1,4 +1,5 @@
 import { parentPort } from 'node:worker_threads'
+import { campfireEntity } from './campfire.js'
 
 const port = parentPort!
 let registry: any
@@ -45,6 +46,11 @@ port.on('message', async message => {
         const state = registry.blockStates[id]
         if (state?.name === 'water' && stateValue(state.states, 'liquid_depth') === 0) sourceWater[id] = 1
       }
+      const campfireStates = new Uint8Array(registry.blockStates.length)
+      for (let id = 0; id < registry.blockStates.length; id++) {
+        const state = registry.blockStates[id]
+        if (['campfire', 'soul_campfire'].includes(state?.name)) campfireStates[id] = stateValue(state.states, 'extinguished') === 0 ? 1 : 2
+      }
       const cropGrowth = new Int8Array(registry.blockStates.length).fill(-1)
       const cropDirection = new Int8Array(registry.blockStates.length).fill(-1)
       for (let id = 0; id < registry.blockStates.length; id++) {
@@ -88,8 +94,8 @@ port.on('message', async message => {
           doorToggle[closed] = open; doorToggle[open] = closed; doorOpen[open] = 1
         }
       }
-      port.postMessage({ type: 'ready', blocks, air: registry.blocksByName.air.defaultState, runtimePairs, walkFlags, collisionIds, collisionShapes: shapes, doorToggle, doorOpen, doorHalf, cropGrowth, cropDirection, sourceWater },
-        [runtimePairs.buffer, walkFlags.buffer, collisionIds.buffer, doorToggle.buffer, doorOpen.buffer, doorHalf.buffer, cropGrowth.buffer, cropDirection.buffer, sourceWater.buffer])
+      port.postMessage({ type: 'ready', campfireStates, blocks, air: registry.blocksByName.air.defaultState, runtimePairs, walkFlags, collisionIds, collisionShapes: shapes, doorToggle, doorOpen, doorHalf, cropGrowth, cropDirection, sourceWater },
+        [campfireStates.buffer, runtimePairs.buffer, walkFlags.buffer, collisionIds.buffer, doorToggle.buffer, doorOpen.buffer, doorHalf.buffer, cropGrowth.buffer, cropDirection.buffer, sourceWater.buffer])
       return
     }
     const payload = Buffer.from(message.payload)
@@ -101,7 +107,8 @@ port.on('message', async message => {
     for (let l = 0; l < 2; l++) for (let i = 0; i < 4096; i++) {
       data[l * 4096 + i] = column.getBlockStateId({ x: i >>> 8, y: message.y * 16 + ((i >>> 4) & 15), z: i & 15, l })
     }
-    port.postMessage({ type: 'decoded', id: message.id, data }, [data.buffer])
+    const campfires = Object.values(column.blockEntities).map(campfireEntity).filter(Boolean)
+    port.postMessage({ type: 'decoded', id: message.id, data, campfires }, [data.buffer])
   } catch (error) {
     port.postMessage({ type: 'error', id: message.id, error: error instanceof Error ? error.message : String(error) })
   }

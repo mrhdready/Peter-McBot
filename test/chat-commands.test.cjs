@@ -95,7 +95,7 @@ test('the bot name prefix is case-insensitive, allows @ and a separator, and mus
   await command('ich sag Peter Bot hallo')
   await command('Peter Bot tanz')
   await command('Peter Bot')
-  assert.deepEqual(said(), ['Hallo Alex!', 'Hallo Alex!', 'Befehle: hallo, go <Wegpunkt>, come, find <Block>, inventory, give <Item> [Anzahl], put <Item>|all [Anzahl], get <Item> [Anzahl], farming on|once|off [Wegpunkt], collect [<Item>|off], stop', 'Befehle: hallo, go <Wegpunkt>, come, find <Block>, inventory, give <Item> [Anzahl], put <Item>|all [Anzahl], get <Item> [Anzahl], farming on|once|off [Wegpunkt], collect [<Item>|off], stop'])
+  assert.deepEqual(said(), ['Hallo Alex!', 'Hallo Alex!', 'Befehle: hallo, go <Wegpunkt>, come, find <Block>, inventory, give <Item> [Anzahl], put <Item>|all [Anzahl], get <Item> [Anzahl], farming on|once|off [Wegpunkt], collect [<Item>|off], cook on|off [Wegpunkt], stop', 'Befehle: hallo, go <Wegpunkt>, come, find <Block>, inventory, give <Item> [Anzahl], put <Item>|all [Anzahl], get <Item> [Anzahl], farming on|once|off [Wegpunkt], collect [<Item>|off], cook on|off [Wegpunkt], stop'])
 })
 
 test('a player gets one command per 2 s; other players are not throttled', async t => {
@@ -729,4 +729,23 @@ test('unacknowledged inventory opening times out without a drop and a new reques
   assert.equal(bot.state.inventory.items()[0].count,3)
   advance(50)
   assert.ok(client.sent.some(([name])=>name==='container_close'))
+})
+
+
+test('cook and koch support status, named anchors, manual pause and stop', async t => {
+  const {bot,command,said,places} = setup(t)
+  await places.add({name:'Küche',x:3,z:2,dimension:0,icon:'home'})
+  await command('Peter Bot cook on Küche')
+  assert.equal(bot.cook.status().enabled, true)
+  assert.equal(bot.cook.status().anchor.label, 'Küche')
+  await command('Peter Bot cook')
+  assert.match(said().at(-1), /Koch:/)
+  await command('Peter Bot come')
+  assert.match(bot.cook.status().activity, /Pausiert/)
+  await command('Peter Bot koch off')
+  assert.equal(bot.cook.status().enabled, false)
+  await command('Peter Bot koch on')
+  assert.equal(bot.cook.status().anchor.label, 'meiner Position')
+  await command('Peter Bot stop')
+  assert.equal(bot.cook.status().enabled, false)
 })

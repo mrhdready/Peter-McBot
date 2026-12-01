@@ -6,7 +6,10 @@ import { RoutePlanner, EYE_HEIGHT, type PreviewRoute, type Target } from './path
 import { WorldError } from './world.js'
 import type { ContainerWindow, Inventory, TransferStep } from './inventory.js'
 import { InventoryActions } from './inventory-actions.js'
+import { Cook } from './cooking.js'
 import { Collector } from './collector.js'
+import { inventoryPickups, type PickupAction } from './item-collection.js'
+import { stackSize } from './inventory.js'
 import { Farmer } from './farming.js'
 import { WorldConditions } from './world-conditions.js'
 import { AutoSleeper } from './sleep.js'
@@ -19,7 +22,7 @@ export interface BotClient extends EventEmitter {
   entityId?: unknown
 }
 /** Who asked for a navigation via chat; navigations from the web UI have none. */
-export type NavigationOrigin = { player: string; label: string; give?: number; chest?: number; farm?: number; collect?: number }
+export type NavigationOrigin = { player: string; label: string; give?: number; chest?: number; farm?: number; collect?: number; cook?: number }
 export type Command = 'connect' | 'disconnect' | 'stop_navigation' | { type: 'navigate'; x: number; z: number; y?: number; origin?: NavigationOrigin }
 export type NavigationEnd = (origin: NavigationOrigin | null, status: string, message: string | null) => void
 export type ClientFactory = (config: Config) => BotClient
@@ -62,6 +65,7 @@ export class BotController {
   readonly farm: Farmer
   readonly inventoryActions: InventoryActions
   readonly collector: Collector
+  readonly cook: Cook
   readonly conditions = new WorldConditions()
   readonly sleep: AutoSleeper
   private suspendedRun: { target: Target; origin: NavigationOrigin | null; session: number } | null = null
@@ -106,7 +110,7 @@ export class BotController {
       get state () { return bot.state }, get navigator () { return bot.navigator }, reach: config.radius * 16,
       now: () => this.now(),
       enqueue: command => this.enqueue(command),
-      activate: () => { this.sleep?.manualWork(); this.collector.off('Farming gestartet') },
+      activate: () => { this.sleep?.manualWork(); this.collector.off('Farming gestartet'); this.cook.off('Farming gestartet') },
       entityId: () => this.client?.entityId,
       useChest: (chest, next) => this.useChest(chest, next),
       cancelChest: () => this.cancelChest(),
@@ -120,10 +124,21 @@ export class BotController {
     this.collector = new Collector({
       get state () { return bot.state }, get navigator () { return bot.navigator }, reach: config.radius * 16,
       now: () => this.now(), enqueue: command => this.enqueue(command),
-      activate: () => { this.sleep?.manualWork(); this.farm.off('Collector gestartet'); this.cancelChest() },
+      activate: () => { this.sleep?.manualWork(); this.farm.off('Collector gestartet'); this.cook.off('Collector gestartet'); this.cancelChest() },
       stopNavigation: () => {
         this.commands = this.commands.filter(command => typeof command !== 'object' || command.origin?.collect === undefined)
         if (!this.runActive || this.runOrigin?.collect === undefined) return
+        this.navigator.stop(); this.settleNavigation()
+      },
+      publish: () => { this.publishAt = 0 }
+    })
+    this.cook = new Cook({
+      get state () { return bot.state }, get navigator () { return bot.navigator }, reach: config.radius * 16,
+      now: () => this.now(), entityId: () => this.client?.entityId, enqueue: command => this.enqueue(command),
+      activate: () => { this.sleep?.manualWork(); this.farm.off('Koch gestartet'); this.collector.off('Koch gestartet'); this.cancelChest() },
+      stopNavigation: () => {
+        this.commands = this.commands.filter(command => typeof command !== 'object' || command.origin?.cook === undefined)
+        if (!this.runActive || this.runOrigin?.cook === undefined) return
         this.navigator.stop(); this.settleNavigation()
       },
       publish: () => { this.publishAt = 0 }
@@ -136,18 +151,19 @@ export class BotController {
         this.suspendedRun = this.runActive && this.state.navigation.target ? { target: { ...this.state.navigation.target }, origin: this.runOrigin, session: this.state.worldSession } : null
         this.runActive = false
         this.navigator.stop()
-        this.farm.suspendForSleep(true); this.collector.suspendForSleep(true)
+        this.farm.suspendForSleep(true); this.collector.suspendForSleep(true); this.cook.suspendForSleep(true)
       },
       resume: discard => {
-        this.farm.suspendForSleep(false); this.collector.suspendForSleep(false)
+        this.farm.suspendForSleep(false); this.collector.suspendForSleep(false); this.cook.suspendForSleep(false)
         const run = this.suspendedRun; this.suspendedRun = null
         if (discard || !run || this.state.status !== 'spawned' || run.session !== this.state.worldSession) return
         if (run.origin?.farm !== undefined && !this.farm.acceptsNavigation(run.origin.farm)) return
+        if (run.origin?.cook !== undefined && !this.cook.acceptsNavigation(run.origin.cook)) return
         if (run.origin?.collect !== undefined && !this.collector.acceptsNavigation(run.origin.collect)) return
-        this.navigator.start({ ...run.target, ...(run.origin?.farm !== undefined && run.target.y !== undefined ? { exactY: true } : {}) }, this.now())
+        this.navigator.start({ ...run.target, ...((run.origin?.farm !== undefined || (run.origin?.cook !== undefined && this.cook.exactNavigation(run.origin.cook))) && run.target.y !== undefined ? { exactY: true } : {}) }, this.now())
         this.runActive = true; this.runOrigin = run.origin
       },
-      busy: () => this.chestBusy || this.farm.inventoryBusy || this.dropWindow !== null
+      busy: () => this.chestBusy || this.farm.inventoryBusy || this.cook.inventoryBusy || this.dropWindow !== null
     })
   }
 
@@ -162,7 +178,7 @@ export class BotController {
       return true
     }
     if (this.commands.length >= 32) return false
-    if (typeof command === 'object' && command.origin?.farm === undefined && command.origin?.collect === undefined) this.sleep.manualWork()
+    if (typeof command === 'object' && command.origin?.farm === undefined && command.origin?.collect === undefined && command.origin?.cook === undefined) this.sleep.manualWork()
     this.commands.push(command)
     return true
   }
@@ -179,22 +195,24 @@ export class BotController {
     for (const command of this.commands.splice(0)) {
       if (typeof command === 'object') {
         if (this.sleep.active) { this.commands.push(command); continue }
+        if (command.origin?.cook !== undefined && !this.cook.acceptsNavigation(command.origin.cook)) continue
         if (command.origin?.collect !== undefined && !this.collector.acceptsNavigation(command.origin.collect)) continue
         if (command.origin?.farm !== undefined && !this.farm.acceptsNavigation(command.origin.farm)) continue
         this.previewJob?.cancel()
         // A target from the web UI ends farming; the farmer's own targets keep it running.
-        if (!command.origin) { this.farm.off('UI-Navigation'); this.collector.off('UI-Navigation') }
+        if (!command.origin) { this.farm.off('UI-Navigation'); this.collector.off('UI-Navigation'); this.cook.off('UI-Navigation') }
         if (command.origin?.chest === undefined) this.inventoryActions.cancel()
         this.cancelChest()
         // A new target replaces the running one; report that run as stopped first.
         if (this.runActive) { this.runActive = false; this.endRun(this.runOrigin, 'stopped', 'Neues Ziel gesetzt.') }
-        this.navigator.start({ x: command.x, z: command.z, ...(command.y !== undefined ? { y: command.y, ...(command.origin?.farm !== undefined ? { exactY: true } : {}) } : {}) }, this.now())
+        this.navigator.start({ x: command.x, z: command.z, ...(command.y !== undefined ? { y: command.y, ...((command.origin?.farm !== undefined || (command.origin?.cook !== undefined && this.cook.exactNavigation(command.origin.cook))) ? { exactY: true } : {}) } : {}) }, this.now())
         this.runActive = true; this.runOrigin = command.origin ? { ...command.origin } : null
         this.settleNavigation()
       } else if (command === 'stop_navigation') {
         this.inventoryActions.cancel()
         this.farm.off('Stopp')
         this.collector.off('Stopp')
+        this.cook.off('Stopp')
         this.cancelChest()
         this.suspendedRun = null
         this.sleep.stop()
@@ -233,9 +251,10 @@ export class BotController {
           this.stepChest(send)
           this.farm.step(send)
           this.collector.step(send)
+          this.cook.step(send)
         } else if (this.sleep.preparing) {
           // Finish an already sent chest transfer before changing position; no new jobs start here.
-          this.stepChest(send); this.farm.step(send)
+          this.stepChest(send); this.farm.step(send); this.cook.step(send)
         }
         this.state.inventory.expire(this.now())
       }
@@ -345,6 +364,7 @@ export class BotController {
         if (active() && String(packet.runtime_id) !== String(client.entityId)) this.conditions.player(String(packet.runtime_id), packet.username, packet.metadata ?? [])
       })
       client.on('level_chunk', packet => { if (active()) this.state.receiveColumn(packet) })
+      client.on('block_entity_data', packet => { if (active()) this.state.receiveBlockEntity(packet) })
       client.on('subchunk', packet => { if (active()) this.state.receiveSubchunks(packet) })
       client.on('update_block', packet => { if (active()) this.state.updateBlock(packet.position, packet.block_runtime_id, packet.layer) })
       client.on('update_subchunk_blocks', packet => {
@@ -437,7 +457,7 @@ export class BotController {
         if (!active()) return
         const id = String(packet.runtime_entity_id)
         const item = this.state.items.get(id)
-        if (item && packet.target !== undefined && String(packet.target) === String(client.entityId)) this.collector.pickedUp(item)
+        if (item && packet.target !== undefined && String(packet.target) === String(client.entityId)) { this.collector.pickedUp(item); this.cook.pickedUp(item) }
         this.state.items.delete(id)
       })
       // remove_entity carries the unique entity ID, which differs from the runtime ID on BDS.
@@ -493,7 +513,7 @@ export class BotController {
           if (drop && (packet.window_type === 'inventory' || packet.window_type === -1)) {
             drop.windowId = packet.window_id; drop.windowType = packet.window_type
             if (drop.phase === 'opening') drop.phase = 'ready'
-          } else this.farm.inventoryOpened(packet.window_id, packet.window_type)
+          } else { this.farm.inventoryOpened(packet.window_id, packet.window_type); this.cook.inventoryOpened(packet.window_id, packet.window_type) }
         }
         const job = this.chestJob
         if (!active() || job?.phase !== 'opening' || packet.window_id === undefined) return
@@ -504,6 +524,7 @@ export class BotController {
       client.on('container_close', (packet: { window_id?: string | number }) => {
         if (active() && packet.window_id !== undefined) {
           this.farm.inventoryClosed(packet.window_id)
+          this.cook.inventoryClosed(packet.window_id)
           const drop = this.dropWindow
           if (drop && drop.windowId === packet.window_id && drop.phase !== 'closing') {
             drop.windowId = null
@@ -522,11 +543,12 @@ export class BotController {
         if (active() && isInventoryWindow(packet.window_id)) { this.state.inventory.setSlot(packet.slot, packet.item); this.publishAt = 0 }
       })
       // Pickups arrive as a server-sent inventory_transaction whose container action carries the slot's new item (verified live).
-      client.on('inventory_transaction', (packet: { transaction?: { actions?: { source_type?: string; window_id?: string | number; slot?: number; new_item?: unknown }[] } }) => {
+      client.on('inventory_transaction', (packet: { transaction?: { actions?: PickupAction[] } }) => {
         if (!active()) return
         for (const action of packet.transaction?.actions ?? []) {
           if (action.source_type === 'container' && isInventoryWindow(action.window_id)) { this.state.inventory.setSlot(action.slot, action.new_item); this.publishAt = 0 }
         }
+        for (const pickup of inventoryPickups(packet.transaction?.actions ?? [])) this.cook.inventoryPickedUp(this.state.inventory.itemName(pickup.id), pickup.count)
       })
       client.on('item_stack_response',(packet: { responses?: unknown }) => {
         if (active()) { this.state.inventory.response(packet.responses); this.publishAt = 0 }
@@ -548,8 +570,17 @@ export class BotController {
         if (!active() || String(packet.runtime_entity_id) !== String(client.entityId)) return
         for (const attribute of packet.attributes ?? []) if (attribute.name === 'minecraft:health' && Number.isFinite(attribute.current)) this.state.health = attribute.current
       })
-      client.on('entity_event', (packet: { runtime_entity_id: bigint | string; event_id: number | string }) => {
-        if (active() && String(packet.runtime_entity_id) === String(client.entityId) && (packet.event_id === 3 || packet.event_id === 'death_animation')) this.halt('Bot died; intervene manually', 'dead')
+      client.on('entity_event', (packet: { runtime_entity_id: bigint | string; event_id: number | string; data?: number }) => {
+        if (!active()) return
+        const id = String(packet.runtime_entity_id)
+        const item = this.state.items.get(id)
+        // Bedrock's merge event carries the new total, not the number added to the stack.
+        if (item && (packet.event_id === 69 || packet.event_id === 'item_entity_merge') && Number.isInteger(packet.data) && packet.data! >= 0 && packet.data! <= stackSize(item.name)) {
+          if (packet.data === 0) this.state.items.delete(id)
+          else item.count = packet.data!
+          this.publishAt = 0
+        }
+        if (id === String(client.entityId) && (packet.event_id === 3 || packet.event_id === 'death_animation')) this.halt('Bot died; intervene manually', 'dead')
       })
     } catch (error) {
       this.failed(error instanceof Error ? error.message : String(error))
@@ -606,7 +637,7 @@ export class BotController {
       this.dropWindow = null; window = null
     }
     if (!window) {
-      if (!this.drops.length || this.chestBusy || this.farm.inventoryBusy) return
+      if (!this.drops.length || this.chestBusy || this.farm.inventoryBusy || this.cook.inventoryBusy) return
       const job = this.drops.shift()!
       window = this.dropWindow = { job, phase: 'opening', since: this.now(), windowId: null, windowType: 'inventory' }
       send('interact', { action_id: 'open_inventory', target_entity_id: this.client?.entityId, has_position: false })
@@ -743,7 +774,8 @@ export class BotController {
 
   // The farmer's own runs go back to the farmer; all others to onNavigationEnd.
   private endRun (origin: NavigationOrigin | null, status: string, message: string | null) {
-    if (origin?.collect !== undefined) this.collector.navigationEnded(origin.collect, status)
+    if (origin?.cook !== undefined) this.cook.navigationEnded(origin.cook, status)
+    else if (origin?.collect !== undefined) this.collector.navigationEnded(origin.collect, status)
     else if (origin?.farm !== undefined) this.farm.navigationEnded(origin.farm, status)
     else if (origin?.chest !== undefined) this.inventoryActions.navigationEnded(origin.chest, status)
     else this.onNavigationEnd(origin, status, message)
@@ -774,7 +806,7 @@ export class BotController {
   private closeClient () {
     this.inventoryActions.cancel()
     this.sleep.reset(); this.suspendedRun = null; this.conditions.reset()
-    this.farm.suspendForSleep(false); this.collector.suspendForSleep(false)
+    this.farm.suspendForSleep(false); this.collector.suspendForSleep(false); this.cook.suspendForSleep(false)
     for (const job of this.deferredChest.splice(0)) job.reject(new Error('Verbindung getrennt.'))
     this.previewJob?.cancel()
     if (this.state.status === 'spawned') this.logChat('event', '', 'Verbindung getrennt')
@@ -786,6 +818,7 @@ export class BotController {
     this.chestJob = null
     this.farm.disconnected()
     this.collector.disconnected()
+    this.cook.disconnected()
     this.navigator.reset()
     this.settleNavigation()
     this.state.resetWorld()
