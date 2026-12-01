@@ -3,7 +3,7 @@ import type { Position } from './state.js'
 import { WorldError } from './world.js'
 import { CHEST_CONTAINER, nextTransfer, playerContainer, shortName, type Slot, type TransferStep } from './inventory.js'
 
-// A put/get run over up to MAX_CHESTS chests. `name` is the full item name; for get it is resolved in the first chest that has it,
+// A put/get run over up to MAX_CHESTS chests. `name` is the full item name; get resolves exact IDs from the registry before chest prefixes,
 // and null for "put all". `query` is what the player typed.
 type ChestRun = {
   token: number; player: string; mode: 'put' | 'get'; all: boolean; query: string; name: string | null; requested: number | null
@@ -68,7 +68,7 @@ export class InventoryActions {
     this.busy = true; this.action = action; this.item = item; this.requested = count; this.moved = 0
     this.activity = action === 'give' ? 'Übergabe an Spieler läuft …' : action === 'drop' ? 'Abwerfen läuft …' : 'Suche nahe Kisten …'
     this.lastSummary = ''
-    this.bot.sleep.manualWork(); this.bot.farm.pause(); this.bot.collector.pause(); this.bot.cook.pause()
+    this.bot.sleep.manualWork(); this.bot.farm.pause(); this.bot.collector.pause(); this.bot.cook.pause(); this.bot.breeder.pause()
   }
 
   beginGive (item: string, count: number | null) { this.begin('give', item, count) }
@@ -142,7 +142,9 @@ export class InventoryActions {
       this.say(result.outcome === 'unknown' ? 'Keine Kiste gefunden; die Umgebung ist noch nicht vollständig geladen.' : 'Keine Kiste in der Nähe.')
       this.complete(); return
     }
-    const run: ChestRun = { ...base, token: ++this.chestToken, moved: 0, opened: 0, tried: 0, candidates, lastStop: null, problem: null }
+    // An exact item ID must not fall back to a different item when a chest lacks it (wheat → wheat_seeds).
+    const name = base.mode === 'get' ? this.bot.state.inventory.itemIds().find(name => shortName(name) === base.query) ?? base.name : base.name
+    const run: ChestRun = { ...base, name, token: ++this.chestToken, moved: 0, opened: 0, tried: 0, candidates, lastStop: null, problem: null }
     this.chestRun = run
     log(`[chest] ${run.mode} ${run.query} (${run.requested ?? 'alles'}): ${candidates.length} Kiste(n) in Reichweite.`)
     this.activity = 'Kistensuche abgeschlossen; starte Umlagern.'

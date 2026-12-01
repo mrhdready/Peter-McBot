@@ -33,6 +33,7 @@ const CAREFUL_SPEED = .06
 const CAREFUL_INPUT_LIMIT = .3
 const LOOKAHEAD = 8
 const DOOR_WAIT_MS = 2000
+const DOOR_CLOSE_TIMEOUT_MS = 10000
 // Doors are closed again only within this horizontal distance; beyond it they stay open.
 const DOOR_REACH = 4
 const DOOR_PLAYER_DISTANCE = 2
@@ -79,12 +80,16 @@ export class Navigator {
   private waitingSince: number | null = null
   private doorPending: { key: string; door: Position; since: number } | null = null
   // Doors this bot opened; each is closed once the bot has been inside and left the door block.
-  private openedDoors: Array<{ door: Position; entered: boolean }> = []
+  private openedDoors: Array<{ door: Position; entered: boolean; closeSince?: number; closeStartedAt?: number }> = []
+  private allowed: ((p: Position) => boolean) | undefined
+
+  restrictTo (allowed?: (p: Position) => boolean) { this.allowed = allowed }
 
   constructor (private world: WorldState) {}
   get settlingMotion () { return this.settling || this.neutral }
 
   reset () {
+    this.allowed = undefined
     this.world.navigation.path = []; this.planner = null; this.planningOrigin = null
     this.doorPending = null; this.openedDoors = []
     this.velocity = { x: 0, z: 0 }; this.neutral = false; this.inputActive = false; this.teleportPending = false; this.tick = 0n; this.tickBase = 0n; this.lastCorrection = -1n
@@ -157,7 +162,7 @@ export class Navigator {
     this.planningOrigin = null
     try {
       const p = this.world.position!; const feet = p.y - EYE_HEIGHT
-      this.planner = new RoutePlanner(this.world, p, this.world.navigation.target!)
+      this.planner = new RoutePlanner(this.world, p, this.world.navigation.target!, this.allowed)
       this.planningOrigin = { x: p.x, y: this.world.terrain.swimFeetAt(p.x, p.z, feet) ?? feet, z: p.z }
     }
     catch (error) { return this.fail(error instanceof Error ? error.message : String(error)) }
@@ -246,6 +251,7 @@ export class Navigator {
 
   // The closed door or gate in either block of a step that has to be opened because the step is blocked without it.
   private doorToOpen (from: Position, to: Position): Position | null {
+    if (this.allowed) return null
     const door = this.world.closedDoorAt(to.x, to.z, to.y) ?? this.world.closedDoorAt(from.x, from.z, from.y)
     return door && this.world.terrain.transition(from, to.x, to.z) === null ? door : null
   }
@@ -289,6 +295,16 @@ export class Navigator {
     this.sendInput(send, p, { x: 0, y: -.0784, z: 0 }, 0, this.grounded, false, { pitch, ...extra })
   }
 
+  interactEntity (send: Send, id: string, point: Position, action: 'interact' | 'attack', slot: number) {
+    const p = this.world.position
+    const target = this.world.entities.get(id)
+    if (!p || !target) return
+    send('inventory_transaction', { transaction: { legacy: { legacy_request_id: 0 }, transaction_type: 'item_use_on_entity', actions: [],
+      transaction_data: { entity_runtime_id: BigInt(id), action_type: action, hotbar_slot: slot, hand: 'main_hand',
+        held_item: this.world.inventory.packetItem(slot), player_pos: { ...p }, click_pos: { x: point.x - target.position.x, y: point.y - target.position.y, z: point.z - target.position.z } } } })
+    this.lookAt(send, point)
+  }
+
   /** Turns the bot towards a point with one input packet without moving it. */
   face (send: Send, toward: Target) {
     const p = this.world.position
@@ -317,25 +333,44 @@ export class Navigator {
   }
 
   // Closes doors this bot opened once it has passed through, unless another player is close to the door.
-  private closeDoors (send: Send) {
+  private closeDoors (send: Send, now: number) {
     const p = this.world.position
-    if (!this.openedDoors.length) return
-    if (!p || this.world.status !== 'spawned' || this.world.worldSession !== this.session) { this.openedDoors = []; return }
+    if (!this.openedDoors.length) return false
+    if (!p || this.world.status !== 'spawned' || this.world.worldSession !== this.session) { this.openedDoors = []; return false }
+    let waiting = false
+    let timeout = ''
     this.openedDoors = this.openedDoors.filter(entry => {
+      if (timeout) return false
       const { door } = entry; const cx = door.x + .5; const cz = door.z + .5
       const distance = Math.hypot(p.x - cx, p.z - cz)
+      const state = this.world.doorAt(door.x, door.y, door.z)
+      if (state && !state.open) return false
       // The player box (half width .3) overlaps the door block.
       if (Math.abs(p.x - cx) < .8 && Math.abs(p.z - cz) < .8) { entry.entered = true; return true }
       if (!entry.entered) return distance <= DOOR_REACH
-      if (!this.world.doorAt(door.x, door.y, door.z)?.open) return false
       if (distance > DOOR_REACH) { log(`Tür/Tor bei (${door.x}, ${door.y}, ${door.z}) außer Reichweite; bleibt offen.`); return false }
-      if ([...this.world.players.values()].some(other => Math.hypot(other.position.x - cx, other.position.z - cz) <= DOOR_PLAYER_DISTANCE && Math.abs(other.position.y - EYE_HEIGHT - door.y) <= 3)) {
-        log(`Spieler nahe Tür/Tor bei (${door.x}, ${door.y}, ${door.z}); bleibt offen.`); return false
+      waiting = true
+      entry.closeStartedAt ??= now
+      if (now - entry.closeStartedAt >= DOOR_CLOSE_TIMEOUT_MS) {
+        timeout = `Server hat das Schließen der Tür/des Tors bei (${door.x}, ${door.y}, ${door.z}) innerhalb von ${DOOR_CLOSE_TIMEOUT_MS / 1000} Sekunden nicht bestätigt; Navigation abgebrochen. Tür/Tor möglicherweise noch offen.`
+        return false
       }
+      if (!state) return true
+      if ([...this.world.players.values()].some(other => Math.hypot(other.position.x - cx, other.position.z - cz) <= DOOR_PLAYER_DISTANCE && Math.abs(other.position.y - EYE_HEIGHT - door.y) <= 3)) {
+        return true
+      }
+      // Keep tracking until the server confirms closing; clicks are toggles, so never retry every tick.
+      if (entry.closeSince !== undefined && now - entry.closeSince < DOOR_WAIT_MS) return true
+      entry.closeSince = now
       log(`Schließe Tür/Tor bei (${door.x}, ${door.y}, ${door.z}).`)
       this.clickDoor(send, door)
-      return false
+      return true
     })
+    if (timeout) {
+      this.openedDoors = []
+      this.fail(timeout)
+    }
+    return waiting
   }
 
   // True when any of the eight columns around p is a drop, a hole or unknown at p's feet height.
@@ -368,6 +403,7 @@ export class Navigator {
     const damping = this.world.terrain.waterPhysicsAt({ ...p, y: p.y - EYE_HEIGHT }) ? .8 : this.grounded ? .546 : .91
     const motion = this.world.terrain.move({ x: p.x, y: p.y - EYE_HEIGHT, z: p.z }, dx, dz, jump ? JUMP_SPEED : this.velocityY, jump ? false : this.grounded, this.fallFrom)
     if (!motion || (!water && input > 0 && Math.hypot(dx, dz) > .001 && Math.hypot(motion.dx, motion.dz) < .0001 && motion.onGround)) return false
+    if (this.allowed && !this.allowed(motion.position)) return false
     this.velocity = { x: motion.dx, z: motion.dz }; this.velocityY = motion.velocityY; this.grounded = motion.onGround
     const stillWet = this.world.terrain.inWater(motion.position)
     if (water || stillWet) {
@@ -389,6 +425,11 @@ export class Navigator {
 
   step (send: Send, now: number) {
     if (this.world.status !== 'spawned') return
+    const waitingForDoors = this.closeDoors(send, now)
+    if (waitingForDoors) {
+      this.velocity = { x: 0, z: 0 }
+      this.progressAt = now; this.bestDistance = Infinity
+    }
     const position = this.world.position
     const water = position && this.world.terrain.inWater({ ...position, y: position.y - EYE_HEIGHT })
     if (position && this.waterExit && this.session === this.world.worldSession && !this.world.terrain.isKnownAt(position.x, position.z, position.y - EYE_HEIGHT)) {
@@ -400,7 +441,7 @@ export class Navigator {
       return
     }
     // Safety input continues during idle, planning, Stop and route errors; it never drives horizontally.
-    if (water && (this.settling || this.world.navigation.status !== 'moving')) {
+    if (water && (waitingForDoors || this.settling || this.world.navigation.status !== 'moving')) {
       this.velocity = { x: 0, z: 0 }; this.neutral = false
       const wasSettling = this.settling
       this.settling = false
@@ -413,7 +454,7 @@ export class Navigator {
       const p = this.world.position!
       if (!this.world.terrain.canNavigateAt(p.x, p.z, p.y - EYE_HEIGHT)) { this.settling = true; return }
       if (wasSettling && this.world.navigation.status === 'planning') this.plan()
-      if (this.world.navigation.status !== 'planning') return
+      if (waitingForDoors || this.world.navigation.status !== 'planning') return
     }
     if (!this.settling && !['planning', 'moving'].includes(this.world.navigation.status)) this.settleFromRest()
     if (this.teleportPending && !this.settling && ['planning', 'moving'].includes(this.world.navigation.status) && this.world.position) {
@@ -434,7 +475,11 @@ export class Navigator {
       } else this.sendInput(send, this.world.position, { x: 0, y: -.0784, z: 0 }, 0, true)
       return
     }
-    this.closeDoors(send)
+    if (waitingForDoors && this.world.position) {
+      // Keep gravity and flotation active, but never leave a door before the server confirms closing.
+      if (!this.move(send, 0, 0, 0)) this.fail('Keine sichere Warteposition beim Schließen der Tür oder des Tors.')
+      return
+    }
     const nav = this.world.navigation; const p = this.world.position
     if (!['planning', 'moving'].includes(nav.status) || !p) return
     if (this.world.worldSession !== this.session) return this.fail('Weltsitzung geändert; Navigation gestoppt.')
@@ -474,7 +519,7 @@ export class Navigator {
         return this.replan('Weltdaten am Weg nach Wartezeit weiterhin nicht verfügbar.')
       }
       if (this.waitingSince !== null) { this.waitingSince = null; this.progressAt = now; this.bestDistance = Infinity }
-      const door = this.doorToOpen(this.previousWaypoint!, waypoint)
+      const door = this.doorToOpen({ x: p.x, y: p.y - EYE_HEIGHT, z: p.z }, waypoint)
       if (door) return this.openDoor(send, door, now)
       if (this.doorPending) {
         log(`Tür/Tor bei (${this.doorPending.door.x}, ${this.doorPending.door.y}, ${this.doorPending.door.z}) ist offen.`)

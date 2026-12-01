@@ -733,6 +733,64 @@ byId('farm-toggle').onclick = async () => {
   } catch (error) { byId('farm-feedback').textContent = (on ? 'Start' : 'Beenden') + ' fehlgeschlagen: ' + error.message; }
   renderFarm();
 };
+let breederState = null;
+let breederPending = false;
+let breederPreview = null;
+function renderBreeder () {
+  const job = breederState;
+  if (!job) return;
+  byId('breeder-cows').checked = job.enabled;
+  byId('breeder-cows').disabled = breederPending || (!job.enabled && (botStatus !== 'spawned' || !job.anchor));
+  byId('breeder-inspect').disabled = breederPending || job.enabled || botStatus !== 'spawned';
+  byId('breeder-confirm').disabled = breederPending;
+  byId('breeder-minimum').disabled = breederPending;
+  if (document.activeElement !== byId('breeder-minimum')) byId('breeder-minimum').value = job.minimum;
+  const anchor = job.anchor ? `Gehege bei ${Math.floor(job.anchor.x)} / ${job.anchor.y.toFixed(2)} / ${Math.floor(job.anchor.z)}.` : 'Noch kein Gehege bestätigt.';
+  byId('breeder-status').textContent = `${job.enabled ? job.activity : 'Züchter ist aus.'} ${anchor} Bestand: ${job.counted}, davon ${job.calves} Kälber. Geschützt: ${job.protected}.` + (job.lastSummary ? ' Zuletzt: ' + job.lastSummary : '');
+}
+async function breederAction (body) {
+  if (breederPending) return;
+  breederPending = true; renderBreeder();
+  byId('breeder-feedback').textContent = body.action === 'inspect' ? 'Prüft Gehege und mögliche Ausgänge …' : '';
+  try {
+    const response = await fetch('/api/breeder', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || 'HTTP ' + response.status);
+    if (result.breeder) breederState = result.breeder;
+    if (result.preview) {
+      breederPreview = result.preview;
+      const {columns, anchor, cows, counted} = breederPreview;
+      const xs = columns.map(p => p[0]), zs = columns.map(p => p[1]);
+      const minX = Math.min(...xs), minZ = Math.min(...zs);
+      const width = Math.max(...xs) - minX + 1, height = Math.max(...zs) - minZ + 1;
+      const svg = byId('breeder-footprint'); svg.replaceChildren(); svg.setAttribute('viewBox', `-1 -1 ${width + 2} ${height + 2}`);
+      for (const [x, z] of columns) {
+        const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+        for (const [key, value] of Object.entries({x:x-minX, y:z-minZ, width:1, height:1, fill:'#38804b'})) rect.setAttribute(key, value);
+        svg.append(rect);
+      }
+      const marker = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+      for (const [key, value] of Object.entries({cx:anchor.x-minX, cy:anchor.z-minZ, r:.3, fill:'#fbbf24'})) marker.setAttribute(key, value);
+      svg.append(marker);
+      byId('breeder-preview-text').textContent = `Geschlossener Bereich: X ${minX} bis ${minX+width-1}, Z ${minZ} bis ${minZ+height-1}. ${cows} Kühe, davon ${counted} ungeschützt. Gelber Punkt: Anker. Prüfe den Grundriss und bestätige das gewünschte Gehege.`;
+      byId('breeder-preview').hidden = false;
+      byId('breeder-feedback').textContent = 'Gehege erkannt. Bitte Vorschau prüfen.';
+    } else {
+      byId('breeder-preview').hidden = true; breederPreview = null;
+      byId('breeder-feedback').textContent = body.action === 'confirm' ? 'Gehege gespeichert. Kühe können jetzt eingeschaltet werden.' : body.action === 'settings' ? 'Mindestbestand gespeichert.' : body.action === 'on' ? 'Züchter eingeschaltet; Gehege wird erneut geprüft.' : 'Züchter ausgeschaltet.';
+    }
+  } catch (error) {
+    byId('breeder-feedback').textContent = error.message;
+    if (body.action === 'inspect' || body.action === 'confirm') { breederPreview = null; byId('breeder-preview').hidden = true; }
+  } finally { breederPending = false; renderBreeder(); }
+}
+byId('breeder-inspect').onclick = () => breederAction({action:'inspect'});
+byId('breeder-confirm').onclick = () => breederPreview && breederAction({action:'confirm', id:breederPreview.id});
+byId('breeder-cows').onchange = event => breederAction({action:event.target.checked ? 'on' : 'off'});
+byId('breeder-minimum').onchange = event => {
+  if (!event.target.reportValidity()) return;
+  return breederAction({action:'settings', minimum:Number(event.target.value)});
+};
 let cookState = null;
 function renderCook () {
   const job = cookState;
@@ -1355,6 +1413,7 @@ events.onmessage = event => {
   renderSkin();
   if (state.farm) { farmState = state.farm; renderFarm(); }
   if (state.cook) { cookState = state.cook; renderCook(); }
+  if (state.breeder) { breederState = state.breeder; renderBreeder(); }
   if (state.collector) { collectorState = state.collector; renderCollector(); }
   byId('position').textContent = state.position ? Object.entries(state.position).map(([k,v])=>k+': '+v.toFixed(2)).join(' / ') + (state.positionSource === 'predicted' ? ' (Client-Prognose)' : ' (Server)') : 'Unbekannt';
   const nextDimension = dimensionNumber(state.dimension);

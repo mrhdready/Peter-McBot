@@ -9,6 +9,7 @@ import { sleepingFlag } from './world-conditions.js'
 export type Entity = {
   uniqueId: string; type: string; position: Position; yaw: number; headYaw: number; pitch: number
   living: boolean; name: string; flags: Set<string>; width?: number; height?: number; scale?: number; color?: number
+  flagsKnown?: boolean; leashHolder?: string; health?: number
 }
 
 type Metadata = { key: string; value: unknown }
@@ -27,7 +28,9 @@ export function applyMetadata (entity: Entity, entries: Metadata[]) {
   for (const { key, value } of entries) {
     if (key === 'flags' && value && typeof value === 'object') {
       entity.flags = new Set(Object.entries(value).filter(([name, set]) => name !== '_value' && set === true).map(([name]) => name))
+      entity.flagsKnown = true
     } else if (key === 'nametag' && typeof value === 'string') entity.name = value.replace(/§./g, '')
+    else if (key === 'leash_holder' && (typeof value === 'bigint' || typeof value === 'string' || typeof value === 'number')) entity.leashHolder = String(value)
     else if (key === 'boundingbox_width' && typeof value === 'number' && value > 0) entity.width = value
     else if (key === 'boundingbox_height' && typeof value === 'number' && value > 0) entity.height = value
     else if (key === 'scale' && typeof value === 'number' && value > 0) entity.scale = value

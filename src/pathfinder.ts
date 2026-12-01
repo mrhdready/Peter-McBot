@@ -52,7 +52,7 @@ export class RoutePlanner {
   private parents = new Map<string, Feet>()
   private closed = new Set<string>()
 
-  constructor (private world: WorldState, position: Position, private target: Target) {
+  constructor (private world: WorldState, position: Position, private target: Target, private allowed?: (p: Feet) => boolean) {
     if (![target.x, target.z].every(n => Number.isInteger(n) && Math.abs(n) <= 30000000)) throw new Error('X und Z müssen ganzzahlige Blockkoordinaten sein.')
     if (target.y !== undefined && (!Number.isFinite(target.y) || Math.abs(target.y) > 30000000)) throw new Error('Ungültige Zielhöhe.')
     const feetY = world.terrain.canFloatAt(position.x, position.z, position.y - EYE_HEIGHT)
@@ -92,9 +92,12 @@ export class RoutePlanner {
       for (const [dx, dz] of NEIGHBOURS) {
         const x = node.x + dx; const z = node.z + dz
         const from = { x: node.x + .5, y: node.y, z: node.z + .5 }
-        const walked = this.world.planningTerrain.transition(from, x + .5, z + .5)
-        const endpoint = walked ?? this.world.planningTerrain.jumpTransition(from, x + .5, z + .5)
+        const terrain = this.allowed ? this.world.terrain : this.world.planningTerrain
+        const walked = terrain.transition(from, x + .5, z + .5)
+        const endpoint = walked ?? terrain.jumpTransition(from, x + .5, z + .5)
         if (!endpoint) continue
+        if (this.allowed && Array.from({ length: 11 }, (_, i) => ({ x: from.x + (endpoint.x - from.x) * i / 10,
+          y: from.y + (endpoint.y - from.y) * i / 10, z: from.z + (endpoint.z - from.z) * i / 10 })).some(p => !this.allowed!(p))) continue
         const next = { x, y: Math.round(endpoint.y * 16) / 16, z }; const nextId = key(next)
         const cost = node.g + this.stepCost(node.y, next, walked === null)
         if (this.closed.has(nextId) || (this.costs.get(nextId) ?? Infinity) <= cost) continue

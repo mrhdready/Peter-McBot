@@ -20,7 +20,7 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
   let mapClients = 0
   let metrics: ReturnType<typeof mapRuntimeMetrics> | null = null
   let metricsAt = 0
-  const snapshot = () => JSON.stringify({ ...bot.state.snapshot(), environment: bot.environment(), sleep: bot.sleep.status(), chatRevision: bot.chatRevision, inventoryRevision: bot.state.inventory.revision, inventoryAction: bot.inventoryActions.status(), farm: bot.farm.status(), collector: bot.collector.status(), cook: bot.cook.status(), ...(places ? { placesRevision: places.revision } : {}), ...(skins ? { skin: skins.status() } : {}) })
+  const snapshot = () => JSON.stringify({ ...bot.state.snapshot(), environment: bot.environment(), sleep: bot.sleep.status(), chatRevision: bot.chatRevision, inventoryRevision: bot.state.inventory.revision, inventoryAction: bot.inventoryActions.status(), farm: bot.farm.status(), collector: bot.collector.status(), cook: bot.cook.status(), breeder: bot.breeder.status(), ...(places ? { placesRevision: places.revision } : {}), ...(skins ? { skin: skins.status() } : {}) })
   const broadcast = () => {
     const data = `data: ${snapshot()}\n\n`
     for (const response of streams) {
@@ -123,7 +123,7 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
         .replace('const skinEnabled = false;', `const skinEnabled = ${Boolean(skins)};`)
       response.end(request.url === '/?measure=1' ? content.replace('</html>', mapPerformancePanel + '</html>') : content)
     } else if (request.method === 'GET' && request.url === '/api/status') {
-      reply(200, { ...bot.state.snapshot(), environment: bot.environment(), inventoryAction: bot.inventoryActions.status(), sleep: bot.sleep.status(), farm: bot.farm.status(), collector: bot.collector.status(), cook: bot.cook.status() })
+      reply(200, { ...bot.state.snapshot(), environment: bot.environment(), inventoryAction: bot.inventoryActions.status(), sleep: bot.sleep.status(), farm: bot.farm.status(), collector: bot.collector.status(), cook: bot.cook.status(), breeder: bot.breeder.status() })
     } else if (request.method === 'GET' && request.url === '/api/chat') {
       reply(200, bot.chatLog())
     } else if (request.method === 'GET' && request.url === '/api/inventory') {
@@ -225,6 +225,36 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
         try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { return reply(400, { error: 'Invalid JSON' }) }
         if (!body || typeof body !== 'object' || Array.isArray(body)) return reply(400, { error: 'Provide a JSON object' })
         finish(skins.save(body.png, body.model), 201)
+      })
+      request.on('error', () => reply(400, { error: 'Incomplete request' }))
+    } else if (request.method === 'POST' && request.url === '/api/breeder') {
+      if (request.headers.origin && request.headers.origin !== `http://${request.headers.host}` && request.headers.origin !== `https://${request.headers.host}`) return reply(403, { error: 'Foreign origin rejected' })
+      if (request.headers['content-type'] !== 'application/json') return reply(415, { error: 'Use application/json' })
+      const limit = 512
+      if (Number(request.headers['content-length'] || 0) > limit) { request.resume(); return reply(413, { error: `Body exceeds ${limit} bytes` }) }
+      const chunks: Buffer[] = []; let bytes = 0; let rejected = false
+      request.on('data', (chunk: Buffer) => {
+        bytes += chunk.length
+        if (bytes > limit) { rejected = true; chunks.length = 0; reply(413, { error: `Body exceeds ${limit} bytes` }) }
+        else if (!rejected) chunks.push(chunk)
+      })
+      request.on('end', () => {
+        if (rejected) return
+        let body: Record<string, unknown>
+        try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { return reply(400, { error: 'Invalid JSON' }) }
+        if (!body || typeof body !== 'object' || Array.isArray(body) || !['on', 'off', 'inspect', 'confirm', 'settings'].includes(body.action as string) ||
+          Object.keys(body).some(key => !['action', ...(body.action === 'confirm' ? ['id'] : body.action === 'settings' ? ['minimum'] : [])].includes(key))) return reply(400, { error: 'Provide a breeder action and its settings only' })
+        try {
+          if (body.action === 'inspect') {
+            void bot.breeder.inspect().then(preview => reply(200, { preview })).catch(error => reply(error instanceof WorldError ? error.status : 500, { error: error instanceof WorldError ? error.message : 'Gehegeprüfung fehlgeschlagen' }))
+            return
+          }
+          if (body.action === 'confirm') bot.breeder.confirm(body.id)
+          else if (body.action === 'settings') bot.breeder.configure(body.minimum)
+          else if (body.action === 'off') bot.breeder.off('Web-UI')
+          else { const error = bot.breeder.start(); if (error) return reply(409, { error }) }
+          broadcast(); reply(202, { breeder: bot.breeder.status() })
+        } catch (error) { reply(error instanceof WorldError ? error.status : 500, { error: error instanceof WorldError ? error.message : 'Züchtereinstellungen konnten nicht gespeichert werden' }) }
       })
       request.on('error', () => reply(400, { error: 'Incomplete request' }))
     // Farming on (around the bot or a saved place of the current dimension) or off.

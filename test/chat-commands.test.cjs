@@ -458,6 +458,44 @@ test('get resolves the item by prefix in the chest, collects from the next chest
   assert.deepEqual(said().slice(-2), ['Mein Inventar ist voll.', 'Nichts geholt.'])
 })
 
+for (const mode of ['chat', 'ui']) {
+  for (const query of ['wheat', 'minecraft:wheat']) {
+    test(`get ${query} via ${mode} skips seeds and fetches wheat from the next chest`, async t => {
+      const seeds = chestAt(1, 0, 27, { 0: slotItem(300, 64, 60) })
+      const wheat = chestAt(-1, 0, 27, { 0: slotItem(300, 64, 61), 1: slotItem(301, 40, 62) })
+      const { bot, client, command, ticks, clicks, requests } = chestSetup(t, [seeds, wheat], {})
+      client.emit('item_registry', { itemstates: [{ name: 'minecraft:wheat_seeds', runtime_id: 300 }, { name: 'minecraft:wheat', runtime_id: 301 }] })
+      if (mode === 'chat') await command(`Peter Bot get ${query} 30`)
+      else bot.inventoryActions.execute('get', query, 30)
+      await ticks(60, () => !bot.inventoryActions.status().busy)
+      assert.equal(bot.inventoryActions.status().lastSummary, '30 wheat aus 2 Kisten geholt.')
+      assert.deepEqual(clicks.map(click => click.x), [1, -1])
+      assert.equal(requests.length, 1)
+      assert.equal(requests[0].source.slot, 1)
+      assert.deepEqual(bot.state.inventory.items(), [{ name: 'minecraft:wheat', count: 30 }])
+      assert.equal(seeds.slots[0].count, 64)
+      assert.equal(wheat.slots[0].count, 64)
+      assert.equal(wheat.slots[1].count, 10)
+    })
+  }
+}
+
+test('get wheat leaves seeds untouched when no chest contains wheat', async t => {
+  const seeds = chestAt(1, 0, 27, { 0: slotItem(300, 64, 60) })
+  const { bot, client, command, ticks, last, requests } = chestSetup(t, [seeds], {})
+  client.emit('item_registry', { itemstates: [{ name: 'minecraft:wheat_seeds', runtime_id: 300 }, { name: 'minecraft:wheat', runtime_id: 301 }] })
+  await command('Peter Bot get wheat 30')
+  await ticks(60, () => !bot.inventoryActions.status().busy)
+  assert.equal(last(), 'Kein wheat gefunden (1 Kiste durchsucht).')
+  assert.equal(requests.length, 0)
+  assert.deepEqual(bot.state.inventory.items(), [])
+  assert.equal(seeds.slots[0].count, 64)
+  await command('Peter Bot get wheat_seeds 30')
+  await ticks(60, () => !bot.inventoryActions.status().busy)
+  assert.equal(last(), '30 wheat_seeds aus 1 Kiste geholt.')
+  assert.deepEqual(bot.state.inventory.items(), [{ name: 'minecraft:wheat_seeds', count: 30 }])
+})
+
 test('a chest that does not open is skipped; stop during the transfer closes the chest and reports the partial amount', async t => {
   const locked = chestAt(1, 0, 27, {}, { locked: true })
   const open = chestAt(-1, 0, 27)

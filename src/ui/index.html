@@ -138,6 +138,23 @@
 <p id="farm-status" role="status">Farming ist aus.</p>
 <p id="farm-feedback" role="status"></p>
 </details>
+<details class="panel" id="breeder-panel" open>
+<summary>Züchter</summary>
+<p>Bot ins Gehege stellen, Bereich prüfen und bestätigen. Zäune, Stallwände und geschlossene Tore bilden gemeinsam die Grenze.</p>
+<div class="actions"><button id="breeder-inspect" type="button">Aktuelles Gehege übernehmen</button></div>
+<div id="breeder-preview" hidden>
+<svg id="breeder-footprint" role="img" aria-label="Grundriss des erkannten Geheges" viewBox="0 0 200 150"></svg>
+<p id="breeder-preview-text"></p>
+<div class="actions"><button id="breeder-confirm" type="button">Dieses Gehege bestätigen</button></div>
+</div>
+<div class="breeder-cow-row">
+<label class="farm-switch"><span>Kühe</span><input id="breeder-cows" type="checkbox" role="switch"><span class="switch-track" aria-hidden="true"></span></label>
+<label class="breeder-minimum" for="breeder-minimum">Mindestbestand <input id="breeder-minimum" type="number" min="2" max="10000" step="1" value="4"></label>
+</div>
+<p id="breeder-status" role="status">Züchter ist aus.</p>
+<p id="breeder-feedback" role="status"></p>
+<p class="hint">Wenn möglich zuerst züchten, dann erwachsenen Überschuss schlachten – auch ohne Weizen. Kälber zählen mit. Benannte und angebundene Tiere dürfen züchten, werden aber weder mitgezählt noch getötet. Weizen und Drops nutzen erreichbare Gehegetruhen. Schwert bevorzugt, sonst leere Hand.</p>
+</details>
 <details class="panel" id="cook-panel" open>
 <summary><h2>Koch</h2></summary>
 <div class="skin-fields"><label for="cook-anchor">Anker</label><select id="cook-anchor"><option value="" selected>Aktuelle Bot-Position</option></select></div>

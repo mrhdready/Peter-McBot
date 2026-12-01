@@ -581,7 +581,7 @@ export class ChunkWorld {
     return lines
   }
 
-  private collisionAt (x: number, y: number, z: number, assumeOpen = false): CollisionCell | null {
+  collisionAt (x: number, y: number, z: number, assumeOpen = false): CollisionCell | null {
     if (!this.blocks) return null
     const section = this.chunks.get(Math.floor(x / 16) + ':' + Math.floor(z / 16))?.sections.get(Math.floor(y / 16))
     if (!section) return null
@@ -601,6 +601,21 @@ export class ChunkWorld {
       const shape = this.collisionIds[id]
       if (shape === undefined || shape < 0 || !this.collisionShapes[shape]) return null
       boxes.push(...this.collisionShapes[shape])
+      // Bedrock fence states have no connection properties; the registry supplies only the centre post.
+      // Add the server's joined collision arms from known neighbours for both movement and enclosure checks.
+      const name = this.stateNames[id] ?? ''
+      if (name.endsWith('_fence')) {
+        for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const neighbour = this.stateAt(x + dx, y, z + dz)
+          if (neighbour === null) return null
+          const other = this.stateNames[neighbour] ?? ''
+          const fence = other.endsWith('_fence') && (name === 'nether_brick_fence') === (other === 'nether_brick_fence')
+          const full = this.collisionShapes[this.collisionIds[neighbour]]?.some(b => b[0] === 0 && b[1] === 0 && b[2] === 0 && b[3] === 1 && b[4] >= 1 && b[5] === 1)
+          if (!fence && !other.endsWith('fence_gate') && !full) continue
+          boxes.push(dx ? [dx < 0 ? 0 : .5, 0, .375, dx < 0 ? .5 : 1, 1.5, .625]
+            : [.375, 0, dz < 0 ? 0 : .5, .625, 1.5, dz < 0 ? .5 : 1])
+        }
+      }
       support ||= this.walkFlags[id] === 2
     }
     return { boxes, support }

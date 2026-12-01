@@ -483,6 +483,40 @@ test('unknown waypoint data pauses movement for up to three seconds before repla
 const stateId = (name, props) => registry.blockStates.findIndex(s => s?.name === name &&
   Object.entries(props).every(([key, value]) => (s.states[key]?.value ?? s.states[key]) === value))
 const DIRECTIONS = ['south', 'west', 'north', 'east']
+test('enclosure uses real fence, barn and gate collisions instead of the door-opening planner', async t => {
+  const {world}=await setup(t)
+  const {EnclosureScan}=require('../dist/enclosure.js')
+  for(let x=-3;x<=3;x++)for(let z=-3;z<=3;z++)if(x===-3||x===3||z===-3||z===3){
+    world.updateBlock({x,y:71,z},hash(z===-3?'stone':'oak_fence'))
+    if(z===-3)world.updateBlock({x,y:72,z},hash('stone'))
+  }
+  const run=()=>{
+    const scan=new EnclosureScan(world,{x:.5,y:71,z:.5},5)
+    for(let i=0;!scan.result&&i<10000;i++)scan.step()
+    assert.ok(scan.result);return scan.result
+  }
+  const closed=stateId('fence_gate',{open_bit:0,in_wall_bit:0,'minecraft:cardinal_direction':'east'})
+  const open=stateId('fence_gate',{open_bit:1,in_wall_bit:0,'minecraft:cardinal_direction':'east'})
+  world.updateBlock({x:3,y:71,z:0},hashes.get(closed))
+  assert.equal(run().outcome,'closed')
+  assert.equal(world.openDoors,true,'normal navigation may open gates')
+  world.updateBlock({x:3,y:71,z:0},hashes.get(open))
+  assert.notEqual(run().outcome,'closed','an open gate never certifies enclosure')
+})
+
+test('restricted navigation cannot route outside the enclosure or open its gate', async t => {
+  const {world,navigator,step,sent}=await setup(t)
+  navigator.restrictTo(p=>p.x<2)
+  navigator.start({x:4,z:0},0)
+  for(let i=0;i<100&&['planning','moving'].includes(world.navigation.status);i++)step()
+  assert.equal(world.navigation.status,'error')
+  assert.equal(world.position.x,.5)
+  assert.equal(sent.filter(p=>p.name==='inventory_transaction').length,0)
+  navigator.restrictTo()
+  navigator.start({x:4,z:0},10000)
+  for(let i=0;i<200&&['planning','moving'].includes(world.navigation.status);i++)step()
+  assert.equal(world.navigation.status,'arrived')
+})
 // Like a Bedrock server, only the lower half carries facing and open state; the upper half keeps default values.
 function placeDoor (world, name, open, direction) {
   for (const upper of [0, 1]) {
@@ -558,7 +592,10 @@ test('navigation stops at a closed door, clicks it once, passes after the server
   assert.equal(clicks(sent).length, 1, 'One click only while waiting')
   assert.ok(Math.abs(world.position.x - 1.5) < .08)
   placeDoor(world, 'wooden_door', true, direction)
-  for (let i = 0; i < 400 && ['planning', 'moving'].includes(world.navigation.status); i++) step()
+  for (let i = 0; i < 400 && ['planning', 'moving'].includes(world.navigation.status); i++) {
+    step()
+    if (clicks(sent).length === 2) placeDoor(world, 'wooden_door', false, direction)
+  }
   assert.equal(world.navigation.status, 'arrived', world.navigation.message)
   assert.equal(world.navigation.replans, 0)
   assert.equal(clicks(sent).length, 2, 'Closes the door it opened')
@@ -596,23 +633,118 @@ for (const fromEast of [false, true]) test(`door clicks from the ${fromEast ? 'e
   assert.deepEqual(world.position, before, 'Waits for the server without moving')
   assert.equal(clicks(sent).length, 1, 'No repeated toggle while awaiting the server')
   placeDoor(world, 'wooden_door', true, direction)
-  for (let i = 0; i < 400 && ['planning', 'moving'].includes(world.navigation.status); i++) step()
+  for (let i = 0; i < 400 && ['planning', 'moving'].includes(world.navigation.status); i++) {
+    step()
+    if (clicks(sent).length === 2) placeDoor(world, 'wooden_door', false, direction)
+  }
   assert.equal(world.navigation.status, 'arrived', world.navigation.message)
   assert.equal(clicks(sent).length, 2)
   assertClick(clicks(sent)[1])
 })
 
-test('a door stays open when another player is next to it', async t => {
+test('navigation waits beside an open door until a nearby player leaves and the server confirms closing', async t => {
   const { world, navigator, step, sent } = await setup(t)
   const direction = doorWall(world)
   world.players.set('7', { name: 'Alex', position: { x: 3.5, y: 71 + EYE_HEIGHT, z: 1.5 }, uniqueId: '7', uuid: 'u' })
   navigator.start({ x: 4, z: 0 }, 0)
   await walkToDoor(world, step, sent)
   placeDoor(world, 'wooden_door', true, direction)
-  for (let i = 0; i < 400 && ['planning', 'moving'].includes(world.navigation.status); i++) step()
-  assert.equal(world.navigation.status, 'arrived', world.navigation.message)
+  for (let i = 0; i < 100 && ['planning', 'moving'].includes(world.navigation.status); i++) step()
+  assert.equal(world.navigation.status, 'moving', world.navigation.message)
+  const stopped = { ...world.position }
   for (let i = 0; i < 10; i++) step()
-  assert.equal(clicks(sent).length, 1, 'No closing click')
+  assert.deepEqual(world.position, stopped)
+  assert.equal(clicks(sent).length, 1, 'No closing click while the player is near')
+  world.players.clear()
+  step()
+  assert.equal(clicks(sent).length, 2)
+  assert.deepEqual(world.position, stopped)
+  placeDoor(world, 'wooden_door', false, direction)
+  for (let i = 0; i < 100 && world.navigation.status === 'moving'; i++) step()
+  assert.equal(world.navigation.status, 'arrived', world.navigation.message)
+})
+
+for (const nearbyPlayer of [false, true]) test(`fence gates close after passage and retry unconfirmed clicks${nearbyPlayer ? ' once a nearby player leaves' : ''}`, async t => {
+  const { world, navigator, step, sent } = await setup(t)
+  doorWall(world)
+  world.updateBlock({ x: 2, y: 72, z: 0 }, hash('air'))
+  const placeGate = open => world.updateBlock({ x: 2, y: 71, z: 0 }, hashes.get(stateId('fence_gate', {
+    open_bit: open ? 1 : 0, in_wall_bit: 0, 'minecraft:cardinal_direction': 'east'
+  })))
+  placeGate(false)
+  assert.equal(passesDoorBlock(world), false)
+  if (nearbyPlayer) world.players.set('7', { name: 'Alex', position: { x: 3.5, y: 71 + EYE_HEIGHT, z: 1.5 }, uniqueId: '7', uuid: 'u' })
+  navigator.start({ x: 4, z: 0 }, 0)
+  await walkToDoor(world, step, sent)
+  placeGate(true)
+  for (let i = 0; i < 400 && clicks(sent).length < 2; i++) {
+    step()
+    if (nearbyPlayer && world.position.x >= 3.3) break
+  }
+  assert.equal(world.navigation.status, 'moving', 'Does not report arrival before closing is confirmed')
+  if (nearbyPlayer) {
+    assert.equal(clicks(sent).length, 1, 'Waits while the player is near the gate')
+    const stopped = { ...world.position }
+    for (let i = 0; i < 40; i++) step()
+    assert.deepEqual(world.position, stopped, 'Never walks out of reach while the player is near')
+    world.players.clear()
+    step()
+  }
+  assert.equal(clicks(sent).length, 2, 'Closes the gate after passage')
+  const close = clicks(sent)[1].params.transaction.transaction_data
+  assert.deepEqual(close.block_position, { x: 2, y: 71, z: 0 })
+  assert.ok(close.player_pos.x >= 3.3, 'The bot has cleared the gate before closing it')
+  const stopped = { ...world.position }
+  for (let i = 0; i < 40; i++) step()
+  assert.equal(clicks(sent).length, 3, 'Retries when the server has not confirmed closing')
+  assert.deepEqual(world.position, stopped, 'Closing does not move the bot')
+  assert.equal(world.navigation.status, 'moving')
+  // Missing door data is not a server confirmation that the gate is closed.
+  const doorAt = world.doorAt.bind(world)
+  world.doorAt = () => null
+  for (let i = 0; i < 100; i++) step()
+  assert.deepEqual(world.position, stopped, 'Waits when the gate state becomes unknown')
+  assert.equal(clicks(sent).length, 3, 'Does not click an unknown gate state')
+  world.doorAt = doorAt
+  placeGate(false)
+  for (let i = 0; i < 80; i++) step()
+  assert.equal(world.navigation.status, 'arrived', world.navigation.message)
+  assert.ok(world.position.x > stopped.x, 'Resumes only after the server confirms closing')
+  assert.equal(clicks(sent).length, 3, 'A confirmed closed gate is never toggled open again')
+})
+
+for (const state of ['open', 'unknown', 'player']) test(`closing timeout aborts navigation and stops clicking when the gate is ${state}`, async t => {
+  const { world, navigator, step, sent } = await setup(t)
+  doorWall(world)
+  world.updateBlock({ x: 2, y: 72, z: 0 }, hash('air'))
+  const placeGate = open => world.updateBlock({ x: 2, y: 71, z: 0 }, hashes.get(stateId('fence_gate', {
+    open_bit: open ? 1 : 0, in_wall_bit: 0, 'minecraft:cardinal_direction': 'east'
+  })))
+  placeGate(false)
+  navigator.start({ x: 4, z: 0 }, 0)
+  await walkToDoor(world, step, sent)
+  placeGate(true)
+  for (let i = 0; i < 100 && clicks(sent).length < 2; i++) step()
+  assert.equal(clicks(sent).length, 2)
+  const stopped = { ...world.position }
+  if (state === 'unknown') world.doorAt = () => null
+  if (state === 'player') world.players.set('7', { name: 'Alex', position: { x: 3.5, y: 71 + EYE_HEIGHT, z: 1.5 }, uniqueId: '7', uuid: 'u' })
+  for (let i = 0; i < 199; i++) step()
+  assert.equal(world.navigation.status, 'moving', 'Allows up to ten seconds for confirmation')
+  const beforeTimeout = clicks(sent).length
+  assert.equal(beforeTimeout, state === 'open' ? 6 : 2, 'Retries only while the known open gate can be clicked safely')
+  step()
+  assert.equal(world.navigation.status, 'error')
+  assert.match(world.navigation.message, /Schließen.*\(2, 71, 0\).*10 Sekunden.*nicht bestätigt/)
+  assert.equal(world.navigation.remaining, 0)
+  assert.deepEqual(world.navigation.path, [])
+  const message = world.navigation.message
+  world.players.clear()
+  for (let i = 0; i < 400; i++) step()
+  assert.deepEqual(world.position, stopped, 'Stays beside the gate after aborting')
+  assert.equal(clicks(sent).length, beforeTimeout, 'Never sends another click after timeout')
+  assert.equal(world.navigation.status, 'error')
+  assert.equal(world.navigation.message, message, 'Keeps the timeout error visible')
 })
 
 test('a door that stays closed for two seconds becomes a wall for this navigation: detour or failure', async t => {

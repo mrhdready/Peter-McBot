@@ -187,6 +187,7 @@ test('map markers select underground hits, survive map refresh and discard obsol
     append (...children) { this.children.push(...children) },
     setAttribute (key, value) { this[key] = value },
     focus () {},
+    reportValidity: () => true,
     getContext: () => context,
     getBoundingClientRect: () => ({ left: 0, top: 0, width: 32, height: 32 })
   })
@@ -207,7 +208,7 @@ test('map markers select underground hits, survive map refresh and discard obsol
   let now = 10000
   class Clock extends Date { static now () { return now } }
   const browser = vm.createContext({
-    document: { getElementById: byId, createElement: element },
+    document: { getElementById: byId, createElement: element, createElementNS: element },
     Date: Clock, AbortController, URLSearchParams, setTimeout, clearTimeout,
     requestAnimationFrame: callback => { callback(); return null },
     EventSource: class { constructor () { events = this } },
@@ -221,6 +222,12 @@ test('map markers select underground hits, survive map refresh and discard obsol
           path:[{x:state.position.x,y:68,z:state.position.z},{x:target.x+.5,y:68,z:target.z+.5}]})}
       }
       if (url === '/api/farm' && JSON.parse(options.body).action === 'settings') return {ok:true,json:async()=>({farm:{...state.farm,groups:JSON.parse(options.body).groups}})}
+      if (url === '/api/breeder') {
+        const body=JSON.parse(options.body)
+        if(body.action==='inspect')return {ok:true,json:async()=>({preview:{id:'pen-preview',anchor:{x:.5,y:68,z:.5,dimension:0},columns:[[0,0],[1,0]],cows:6,counted:4}})}
+        state.breeder={...state.breeder,...(body.action==='settings'?{minimum:body.minimum}:body.action==='on'?{enabled:true}:body.action==='off'?{enabled:false}:{anchor:{x:.5,y:68,z:.5,dimension:0}})}
+        return {ok:true,json:async()=>({breeder:state.breeder})}
+      }
       if (url === '/api/inventory' && options?.method === 'POST') {
         const body = JSON.parse(options.body)
         state.inventoryAction = {busy:true,action:body.action,item:body.item,requested:body.count,moved:0,activity:'Suche nahe Kisten …',lastSummary:''}
@@ -518,6 +525,24 @@ test('map markers select underground hits, survive map refresh and discard obsol
   await publish()
   assert.match(byId('collector-status').textContent, /Basis.*wheat/ )
   assert.match(byId('collector-status').textContent, /Zuletzt: Collector-Runde: 3 wheat gesammelt\./)
+  state.breeder={enabled:false,minimum:4,anchor:null,counted:4,calves:2,protected:2,activity:'Aus',lastSummary:null}
+  await publish()
+  assert.equal(byId('breeder-cows').disabled,true)
+  const navBeforeBreeder=requests.filter(r=>r.url==='/api/navigate').length
+  await byId('breeder-inspect').onclick()
+  assert.equal(byId('breeder-preview').hidden,false)
+  assert.match(byId('breeder-preview-text').textContent,/6 Kühe, davon 4 ungeschützt/)
+  assert.equal(byId('breeder-footprint').children.length,3)
+  await byId('breeder-confirm').onclick()
+  assert.equal(byId('breeder-preview').hidden,true)
+  assert.equal(byId('breeder-cows').disabled,false)
+  byId('breeder-minimum').value='6'
+  await byId('breeder-minimum').onchange({target:byId('breeder-minimum')})
+  assert.equal(state.breeder.minimum,6)
+  byId('breeder-cows').checked=true
+  await byId('breeder-cows').onchange({target:byId('breeder-cows')})
+  assert.equal(state.breeder.enabled,true)
+  assert.equal(requests.filter(r=>r.url==='/api/navigate').length,navBeforeBreeder,'enclosure preview never sends navigation')
   const navBeforeItems = requests.filter(r => r.url === '/api/navigate').length
   byId('items-tab').onclick()
   assert.equal(byId('blocks-panel').hidden, true)
