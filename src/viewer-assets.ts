@@ -14,11 +14,14 @@ export const CLIENT_JAR = {
   size: 31152600
 }
 /** Bump when the generated output changes; existing caches are then rebuilt from the kept jar. */
-export const GENERATOR_VERSION = 3
+export const GENERATOR_VERSION = 4
 const ENTRY_MAX = 8 * 1024 * 1024
 
-/** `entities`/`entityDir`: manifest and folder of the entity textures, only in a Mojang cache. */
-export type AssetFiles = { atlas: string; blockStates: string; source: 'mojang' | 'fallback'; entities?: string; entityDir?: string }
+/**
+ * `entities`/`entityDir`: manifest and folder of the entity textures; `items`/`itemAtlas`: index and atlas of the flat
+ * item textures. Both exist only in a Mojang cache.
+ */
+export type AssetFiles = { atlas: string; blockStates: string; source: 'mojang' | 'fallback'; entities?: string; entityDir?: string; items?: string; itemAtlas?: string }
 
 /** The 1.21.4 atlas shipped with prismarine-viewer; block states are keyed by name, so it works with the 1.21.11 palette. */
 export function bundledAssetFiles (): AssetFiles {
@@ -369,6 +372,90 @@ export function buildEntityTextures (jar: Zip) {
   return { textures, missing }
 }
 
+const ITEM_TILE = 16
+const ITEM_COLUMNS = 32
+// Pixels at or above this alpha count as solid for the extruded sides; it matches the viewer's alphaTest of 0.1.
+const ITEM_SOLID_ALPHA = 26
+
+/**
+ * Item atlas for held and dropped items (P5): the flat 16-px texture (`layer0`, first animation frame) of every Java item
+ * whose item model has one, packed into 16-px tiles. Item IDs come from `assets/minecraft/items/*.json` (first model
+ * reference) and, for textures no item ID reaches, from the texture's file name under `textures/item/`. Each tile carries
+ * a mask of its solid pixels (16 rows of 4 hex digits, the left pixel in the highest bit), so the viewer can extrude the
+ * item without reading pixels back. Items drawn as blocks (block-model parents) have no `layer0` and are left out.
+ */
+export function buildItemAtlas (jar: Zip) {
+  const json = (name: string) => {
+    const data = jar.read(name)
+    try { return data ? JSON.parse(data.toString('utf8')) : null } catch { return null }
+  }
+  const strip = (ref: string) => ref.replace(/^minecraft:/, '')
+  const firstModel = (value: unknown, depth = 0): string | null => {
+    if (!value || typeof value !== 'object' || depth > 16) return null
+    const node = value as Record<string, unknown>
+    if (node.type !== undefined && strip(String(node.type)) === 'model' && typeof node.model === 'string') return strip(node.model)
+    for (const child of Object.values(node)) {
+      const found = firstModel(child, depth + 1)
+      if (found) return found
+    }
+    return null
+  }
+  // layer0 of a model or its parents; texture paths stay below textures/ (item/… or block/…).
+  const layer0 = (model: string) => {
+    for (let ref: string | null = model, depth = 0; ref && depth < 8; depth++) {
+      const data = json('assets/minecraft/models/' + ref + '.json')
+      const texture = data?.textures?.layer0
+      if (typeof texture === 'string') return /^(item|block)\/[a-z0-9_/]+$/.test(strip(texture)) ? strip(texture) : null
+      ref = typeof data?.parent === 'string' ? strip(data.parent) : null
+    }
+    return null
+  }
+  const textureOf = new Map<string, string>()
+  for (const name of jar.names().sort()) {
+    const id = /^assets\/minecraft\/items\/([a-z0-9_]+)\.json$/.exec(name)?.[1]
+    const model = id ? firstModel(json(name)) : null
+    const texture = model ? layer0(model) : null
+    if (id && texture) textureOf.set(id, texture)
+  }
+  for (const name of jar.names().sort()) {
+    const id = /^assets\/minecraft\/textures\/item\/([a-z0-9_]+)\.png$/.exec(name)?.[1]
+    if (id && !textureOf.has(id)) textureOf.set(id, 'item/' + id)
+  }
+  const tiles: Array<{ data: Buffer; mask: string }> = []
+  const tileOf = new Map<string, number>()
+  const skipped: string[] = []
+  const items: Record<string, [number, number, string]> = {}
+  for (const [id, texture] of [...textureOf].sort(([a], [b]) => a.localeCompare(b))) {
+    let index = tileOf.get(texture)
+    if (index === undefined) {
+      const png = jar.read('assets/minecraft/textures/' + texture + '.png')
+      const image = png ? decode(png) : null
+      if (!image || image.width !== ITEM_TILE || image.height % ITEM_TILE) { skipped.push(texture); tileOf.set(texture, -1); continue }
+      const data = Buffer.from(image.data.subarray(0, ITEM_TILE * ITEM_TILE * 4))
+      let mask = ''
+      for (let y = 0; y < ITEM_TILE; y++) {
+        let row = 0
+        for (let x = 0; x < ITEM_TILE; x++) if (data[(y * ITEM_TILE + x) * 4 + 3] >= ITEM_SOLID_ALPHA) row |= 0x8000 >> x
+        mask += row.toString(16).padStart(4, '0')
+      }
+      index = tiles.length
+      tiles.push({ data, mask })
+      tileOf.set(texture, index)
+    }
+    if (index < 0) continue
+    items[id] = [(index % ITEM_COLUMNS) * ITEM_TILE, Math.floor(index / ITEM_COLUMNS) * ITEM_TILE, tiles[index].mask]
+  }
+  const width = ITEM_COLUMNS * ITEM_TILE
+  const height = Math.max(1, Math.ceil(tiles.length / ITEM_COLUMNS)) * ITEM_TILE
+  const atlas = new PNG({ width, height })
+  atlas.data.fill(0)
+  tiles.forEach(({ data }, index) => {
+    const left = (index % ITEM_COLUMNS) * ITEM_TILE; const top = Math.floor(index / ITEM_COLUMNS) * ITEM_TILE
+    for (let y = 0; y < ITEM_TILE; y++) data.copy(atlas.data, ((top + y) * width + left) * 4, y * ITEM_TILE * 4, (y + 1) * ITEM_TILE * 4)
+  })
+  return { atlas: PNG.sync.write(atlas), index: { width, height, items }, skipped: [...new Set(skipped)].sort() }
+}
+
 const writeAtomic = (file: string, data: Buffer | string) => {
   writeFileSync(file + '.tmp', data)
   renameSync(file + '.tmp', file)
@@ -388,7 +475,8 @@ export class ViewerAssets {
       const meta = JSON.parse(readFileSync(path.join(this.dir, 'meta.json'), 'utf8'))
       if (meta.version === ASSET_VERSION && meta.generator === GENERATOR_VERSION) {
         return { atlas: path.join(this.dir, 'atlas.png'), blockStates: path.join(this.dir, 'blocksStates.json'), source: 'mojang',
-          entities: path.join(this.dir, 'entities.json'), entityDir: path.join(this.dir, 'entity') }
+          entities: path.join(this.dir, 'entities.json'), entityDir: path.join(this.dir, 'entity'),
+          items: path.join(this.dir, 'items.json'), itemAtlas: path.join(this.dir, 'items.png') }
       }
     } catch { /* No usable cache yet. */ }
     return bundledAssetFiles()
@@ -424,9 +512,15 @@ export class ViewerAssets {
     for (const [key, texture] of entities.textures) writeAtomic(path.join(this.dir, 'entity', key + '.png'), texture.png)
     writeAtomic(path.join(this.dir, 'entities.json'), JSON.stringify(Object.fromEntries([...entities.textures].map(([key, { width, height }]) => [key, { width, height }]))))
     if (entities.missing.length) log(`[viewer] entity textures missing in the jar, drawn as boxes: ${entities.missing.join(' ')}`)
+    const items = buildItemAtlas(zip)
+    const itemIndex = JSON.stringify(items.index)
+    writeAtomic(path.join(this.dir, 'items.png'), items.atlas)
+    writeAtomic(path.join(this.dir, 'items.json'), itemIndex)
+    writeAtomic(path.join(this.dir, 'items.json.gz'), gzipSync(itemIndex))
+    if (items.skipped.length) log(`[viewer] item textures that are not 16 px wide, drawn as cubes: ${items.skipped.slice(0, 10).join(' ')}`)
     // meta.json is written last: it marks the cache as complete.
     writeAtomic(path.join(this.dir, 'meta.json'), JSON.stringify({ version: ASSET_VERSION, generator: GENERATOR_VERSION, sha1: jar.sha1 }))
-    log(`[viewer] Minecraft ${ASSET_VERSION} assets ready: ${Object.keys(result.blockStates).length} block states, ${result.tiles} tiles` +
+    log(`[viewer] Minecraft ${ASSET_VERSION} assets ready: ${Object.keys(result.blockStates).length} block states, ${result.tiles} tiles, ${Object.keys(items.index.items).length} items` +
       (result.missingModels.length ? `, missing models: ${result.missingModels.slice(0, 10).join(' ')}` : '') +
       (result.missingTextures.length ? `, missing textures: ${result.missingTextures.slice(0, 10).join(' ')}` : '') +
       '. Reopen the 3D view to use them.')

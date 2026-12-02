@@ -11,6 +11,10 @@ const ITEM_SHADES = [.6, .6, 1, .5, .8, .8];
 const ITEM_TINT = [0x91 / 255, 0xbd / 255, 0x59 / 255];
 const ITEM_BLOCK_SIZE = .25;
 const ITEM_FALLBACK_SIZE = .2;
+// Flat items lie on the ground at half a block like vanilla's ground display.
+const ITEM_SPRITE_SIZE = .5;
+// Vanilla arm swing: 6 ticks.
+const SWING_SECONDS = .3;
 
 // Same FNV-1a hash as the map's animal emoji, so a player keeps the colour across sessions.
 function nameHue (name) {
@@ -121,7 +125,7 @@ function buildEntityModel (definition, geometries, materials) {
  * 0.6662) · 1.4 · amount), zombie arms held forward and the Java sneak pose (body tilted 0.5 rad, upper body 3.2 px
  * lower, legs 4 px back). `speed` is blocks per second; lying figures pass 0.
  */
-function poseEntityModel (model, headYaw, pitch, speed, elapsed, sneaking) {
+function poseEntityModel (model, headYaw, pitch, speed, elapsed, sneaking, swing = 0) {
   model.amount += (Math.min(1, speed * .2) - model.amount) * Math.min(1, elapsed * 10);
   model.swing += model.amount * elapsed * 20;
   const angle = Math.cos(model.swing * .6662) * 1.4 * model.amount;
@@ -131,6 +135,8 @@ function poseEntityModel (model, headYaw, pitch, speed, elapsed, sneaking) {
       let x = 0;
       if (model.legs && MODEL_SWING[name] !== undefined) x = angle * MODEL_SWING[name];
       if (model.pose === 'armsForward' && (name === 'rightArm' || name === 'leftArm')) x = Math.PI / 2 + x * .3;
+      // Java's attack animation lifts the right arm forward (its xRot sign is the opposite of the viewer's).
+      if (swing > 0 && name === 'rightArm') x += Math.sin((1 - (1 - swing) ** 4) * Math.PI) * 1.2 + Math.sin(swing * Math.PI) * .5;
       group.position.copy(group.userData.position);
       if (name === 'head') group.rotation.set(base.x + pitch + (sneaking ? .5 : 0), base.y + headYaw, base.z, 'YXZ');
       else if (sneaking && name === 'body') group.rotation.set(base.x - .5, base.y, base.z, base.order);
@@ -139,6 +145,71 @@ function poseEntityModel (model, headYaw, pitch, speed, elapsed, sneaking) {
       if (sneaking && (name === 'rightLeg' || name === 'leftLeg')) group.position.z += 4;
     }
   }
+}
+
+/**
+ * A flat item extruded like vanilla (P5): front and back cover the whole 16-px tile (the alphaTest cuts the outline),
+ * and every solid pixel gets a side face where its neighbour is see-through, sampled at that pixel. `tile` is
+ * [left, top, mask] from /viewer/items.json (mask: 16 rows of 4 hex digits, left pixel in the highest bit), `atlas`
+ * the atlas size in pixels and `size` the item's width in blocks. Centred, facing +Z, one pixel thick.
+ */
+function itemSpriteGeometry (tile, atlas, size) {
+  const [left, top, mask] = tile;
+  const rows = Array.from({ length: 16 }, (_, y) => parseInt(mask.slice(y * 4, y * 4 + 4), 16) || 0);
+  const solid = (x, y) => x >= 0 && x < 16 && y >= 0 && y < 16 && (rows[y] & (0x8000 >> x)) !== 0;
+  const scale = size / 16;
+  const positions = []; const uvs = []; const colors = []; const indices = [];
+  // Corners top-left, top-right, bottom-left, bottom-right as seen from outside; uv as atlas pixels.
+  const quad = (corners, uv, shade) => {
+    const base = positions.length / 3;
+    corners.forEach((corner, i) => {
+      positions.push(corner[0] * scale, corner[1] * scale, corner[2] * scale);
+      uvs.push(uv[i][0] / atlas[0], uv[i][1] / atlas[1]);
+      colors.push(shade, shade, shade);
+    });
+    indices.push(base, base + 2, base + 1, base + 2, base + 3, base + 1);
+  };
+  const [u0, v0, u1, v1] = [left, top, left + 16, top + 16];
+  quad([[-8, 8, .5], [8, 8, .5], [-8, -8, .5], [8, -8, .5]], [[u0, v0], [u1, v0], [u0, v1], [u1, v1]], 1);
+  quad([[8, 8, -.5], [-8, 8, -.5], [8, -8, -.5], [-8, -8, -.5]], [[u1, v0], [u0, v0], [u1, v1], [u0, v1]], .8);
+  for (let y = 0; y < 16; y++) {
+    for (let x = 0; x < 16; x++) {
+      if (!solid(x, y)) continue;
+      const pixel = Array(4).fill([left + x + .5, top + y + .5]);
+      const [x0, x1, yt, yb] = [x - 8, x - 7, 8 - y, 7 - y];
+      if (!solid(x, y - 1)) quad([[x0, yt, -.5], [x1, yt, -.5], [x0, yt, .5], [x1, yt, .5]], pixel, 1);
+      if (!solid(x, y + 1)) quad([[x0, yb, .5], [x1, yb, .5], [x0, yb, -.5], [x1, yb, -.5]], pixel, .5);
+      if (!solid(x - 1, y)) quad([[x0, yt, -.5], [x0, yt, .5], [x0, yb, -.5], [x0, yb, .5]], pixel, .6);
+      if (!solid(x + 1, y)) quad([[x1, yt, .5], [x1, yt, -.5], [x1, yb, .5], [x1, yb, -.5]], pixel, .6);
+    }
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geometry.setIndex(indices);
+  return geometry;
+}
+
+/**
+ * Vanilla's first-person swing at progress `t` (0–1) for the right hand: the hand moves left, up and forward and
+ * turns down around the hand (ItemInHandRenderer: `offset` moves, then `pivot`, which sits at the hand, turns
+ * Y(45 − 20·sin(t²π)), Z(−20·sin(√tπ)), X(−80·sin(√tπ)), Y(−45)). The empty arm swings like renderPlayerArm
+ * instead: it jabs forward and turns about the vertical axis, Y(70·sin(√tπ)) · Y(45) · Z(−20·sin(t²π)) · Y(−45),
+ * without the item's downward tilt, which would swing the shoulder around the hand. At t = 0 both are at rest.
+ */
+function firstPersonSwing (t, offset, pivot, arm = false) {
+  const root = Math.sin(Math.sqrt(t) * Math.PI);
+  const square = Math.sin(t * t * Math.PI);
+  const turn = (axis, degrees) => new THREE.Quaternion().setFromAxisAngle(axis, degrees * DEGREES);
+  const [X, Y, Z] = [new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1)];
+  if (arm) {
+    offset.position.set(-.3 * root, .4 * Math.sin(Math.sqrt(t) * Math.PI * 2), -.4 * Math.sin(t * Math.PI));
+    pivot.quaternion.copy(turn(Y, 70 * root)).multiply(turn(Y, 45)).multiply(turn(Z, -20 * square)).multiply(turn(Y, -45));
+    return;
+  }
+  offset.position.set(-.4 * root, .2 * Math.sin(Math.sqrt(t) * Math.PI * 2), -.2 * Math.sin(t * Math.PI));
+  pivot.quaternion.copy(turn(Y, 45 - square * 20)).multiply(turn(Z, -root * 20)).multiply(turn(X, -root * 80)).multiply(turn(Y, -45));
 }
 
 window.createBotViewer = async function (container, report, signal, playerLabel = () => '') {
@@ -154,6 +225,18 @@ window.createBotViewer = async function (container, report, signal, playerLabel 
       entityModels = data.models ?? {}; woolColors = data.woolColors ?? []; entityTextures = await textures.json();
     }
   } catch (error) { if (signal?.aborted) throw error; }
+  // Flat item textures (P5) also come only with the Mojang cache; without them items stay mini blocks and cubes.
+  let itemIndex = null; let itemImage = null;
+  try {
+    const response = await fetch('/viewer/items.json', { signal });
+    const data = response.ok ? await response.json() : null;
+    if (data?.items && data.width && data.height) {
+      itemImage = new Image();
+      itemImage.src = '/viewer/items.png';
+      await itemImage.decode();
+      itemIndex = data;
+    }
+  } catch (error) { if (signal?.aborted) throw error; itemIndex = null; }
   const atlas = new Image();
   atlas.src = '/viewer/atlas.png';
   await atlas.decode();
@@ -192,7 +275,7 @@ window.createBotViewer = async function (container, report, signal, playerLabel 
     centered = true;
   };
   // Placeholder figures: body box, head with a light face marker on the -Z (forward) side, name tag above.
-  const geometry = { body: new THREE.BoxGeometry(.6, 1.35, .3), head: new THREE.BoxGeometry(.5, .5, .5), face: new THREE.BoxGeometry(.3, .1, .02), unit: new THREE.BoxGeometry(1, 1, 1) };
+  const geometry = { body: new THREE.BoxGeometry(.6, 1.35, .3), head: new THREE.BoxGeometry(.5, .5, .5), face: new THREE.BoxGeometry(.3, .1, .02), unit: new THREE.BoxGeometry(1, 1, 1), arm: new THREE.BoxGeometry(.25, .75, .25).translate(0, -.375, 0) };
   const faceMaterial = new THREE.MeshLambertMaterial({ color: 0xf5f5f5 });
   const players = new Map();
   const mobs = new Map();
@@ -203,6 +286,21 @@ window.createBotViewer = async function (container, report, signal, playerLabel 
   atlasTexture.magFilter = atlasTexture.minFilter = THREE.NearestFilter;
   atlasTexture.needsUpdate = true;
   const itemMaterial = new THREE.MeshBasicMaterial({ map: atlasTexture, vertexColors: true, alphaTest: .1 });
+  const spriteTexture = itemImage ? new THREE.Texture(itemImage) : null;
+  if (spriteTexture) { spriteTexture.flipY = false; spriteTexture.magFilter = spriteTexture.minFilter = THREE.NearestFilter; spriteTexture.needsUpdate = true; }
+  const spriteMaterial = spriteTexture ? new THREE.MeshBasicMaterial({ map: spriteTexture, vertexColors: true, alphaTest: .1 }) : null;
+  // First-person hand (P5): its own scene, drawn after the world with a cleared depth buffer so it never sinks into
+  // blocks. The holder follows the camera; `swing` carries vanilla's swing and holds the arm or the item.
+  renderer.autoClear = false;
+  const handScene = new THREE.Scene();
+  handScene.add(new THREE.AmbientLight(0xcccccc), new THREE.DirectionalLight(0xffffff, .5));
+  const hand = { root: new THREE.Group(), swing: new THREE.Group(), pivot: new THREE.Group(), key: null, content: null };
+  hand.pivot.position.set(.56, -.52, -.72); // vanilla's right-hand position in camera space
+  hand.swing.add(hand.pivot);
+  hand.root.add(hand.swing);
+  handScene.add(hand.root);
+  let swings = null;
+  let swingAt = -Infinity;
   const raycaster = new THREE.Raycaster();
   let botFigure = null;
   let botInfo = null;
@@ -393,12 +491,14 @@ window.createBotViewer = async function (container, report, signal, playerLabel 
         box.setIndex(index);
         return box;
       });
-      shape = { geometries, material: itemMaterial, size: ITEM_BLOCK_SIZE };
+      shape = { geometries, material: itemMaterial, size: ITEM_BLOCK_SIZE, kind: 'block' };
+    } else if (spriteMaterial && Object.hasOwn(itemIndex.items, name)) {
+      shape = { geometries: [itemSpriteGeometry(itemIndex.items[name], [itemIndex.width, itemIndex.height], ITEM_SPRITE_SIZE)], material: spriteMaterial, size: ITEM_SPRITE_SIZE, kind: 'sprite' };
     } else {
       const box = new THREE.BoxGeometry(ITEM_FALLBACK_SIZE, ITEM_FALLBACK_SIZE, ITEM_FALLBACK_SIZE);
       box.setAttribute('color', new THREE.Float32BufferAttribute(ITEM_SHADES.flatMap(shade => Array(12).fill(shade)), 3));
       const material = new THREE.MeshBasicMaterial({ color: new THREE.Color().setHSL(nameHue(name), .55, .55), vertexColors: true });
-      shape = { geometries: [box], material, size: ITEM_FALLBACK_SIZE };
+      shape = { geometries: [box], material, size: ITEM_FALLBACK_SIZE, kind: 'cube', own: true };
     }
     itemShapes.set(name, shape);
     return shape;
@@ -423,6 +523,74 @@ window.createBotViewer = async function (container, report, signal, playerLabel 
     item.model.rotation.y = seconds + item.phase;
     item.model.position.y = item.size / 2 + .1 + Math.sin(seconds * 2 + item.phase) * .1;
   };
+  // A held item: the shared item geometry scaled to the size (blocks) its kind gets in `sizes`.
+  const heldItem = (name, sizes) => {
+    const shape = itemShape(name);
+    const group = new THREE.Group();
+    group.add(...shape.geometries.map(box => new THREE.Mesh(box, shape.material)));
+    group.scale.setScalar(sizes[shape.kind] / shape.size);
+    return { group, kind: shape.kind };
+  };
+  // First person, relative to the hand: flat items edge-on toward the screen centre and tilted (vanilla
+  // firstperson_righthand: Y −90°, Z 25°, 0.68), blocks turned 45° at 0.4 blocks.
+  const firstPersonItem = name => {
+    const { group, kind } = heldItem(name, { sprite: .68, block: .4, cube: .4 });
+    if (kind === 'sprite') { group.position.set(.07, .2, .07); group.rotation.set(0, -Math.PI / 2, 25 * DEGREES); }
+    else group.rotation.set(0, Math.PI / 4, 0);
+    return group;
+  };
+  // The bot's right arm reaching from below the screen toward the hand: its skin, Steve, or a plain box without models.
+  const firstPersonArm = skin => {
+    const holder = new THREE.Group();
+    const spec = modelSpec('player', skin);
+    const model = spec ? createModel(spec) : null;
+    const arm = model?.bones.get('rightArm')?.[0];
+    if (arm) {
+      arm.parent.remove(arm);
+      arm.position.set(0, 0, 0);
+      holder.scale.setScalar(spec.definition.scale / 16);
+      holder.add(arm);
+    } else {
+      const box = new THREE.Mesh(geometry.arm, new THREE.MeshLambertMaterial({ color: BOT_COLOR }));
+      holder.userData.material = box.material;
+      holder.add(box);
+    }
+    // Shoulder behind and right of the hand; the arm (hanging along −Y) turned forward, slightly up and inward.
+    holder.position.set(.17, -.12, .67);
+    holder.rotation.set(1.75, .25, 0, 'YXZ');
+    return holder;
+  };
+  // The hand shows the held item, or the arm when the hand is empty (vanilla hides the arm behind an item).
+  const updateHand = () => {
+    const held = botInfo?.held?.name ?? null;
+    const key = held ? 'item|' + held : 'arm|' + (botInfo?.skin?.id ?? '') + '|' + (botInfo?.skin?.slim === true);
+    if (hand.key === key) return;
+    hand.key = key;
+    if (hand.content) { hand.pivot.remove(hand.content); hand.content.userData.material?.dispose(); }
+    hand.content = held ? firstPersonItem(held) : firstPersonArm(botInfo?.skin);
+    hand.pivot.add(hand.content);
+  };
+  // Third person: the held item at the bot model's rightItem bone (pixels; the model root scales them), flat items
+  // pointing forward and up with their face outward. Without a model the placeholder figure holds nothing.
+  const attachHeld = figure => {
+    const name = botInfo?.held?.name ?? null;
+    if (figure.heldName === name) return;
+    figure.held?.parent?.remove(figure.held);
+    figure.held = null; figure.heldName = name;
+    const anchor = figure.entityModel?.bones.get('rightItem')?.[0];
+    if (!name || !anchor) return;
+    const { group, kind } = heldItem(name, { sprite: .55, block: .375, cube: .3 });
+    group.scale.multiplyScalar(16 / figure.entityModel.scale);
+    if (kind === 'sprite') { group.position.set(0, -2, -3); group.rotation.set(-Math.PI / 4, Math.PI / 2, 0); }
+    else { group.position.set(0, -3, -2); group.rotation.set(0, Math.PI / 4, 0); }
+    anchor.add(group);
+    figure.held = group;
+  };
+  // Swing progress 0–1 at `time` (ms), 0 when no swing runs.
+  const swingProgress = time => {
+    const t = (time - swingAt) / 1000 / SWING_SECONDS;
+    return t >= 0 && t < 1 ? t : 0;
+  };
   const clearFigures = () => {
     for (const item of items.values()) removeItem(item);
     items.clear();
@@ -436,7 +604,7 @@ window.createBotViewer = async function (container, report, signal, playerLabel 
   // Damped like the bot camera; jumps over eight blocks snap. Lying figures rest on their back. On a known bed
   // (`target.bed`: head piece mattress top and yaw toward it) the head top reaches the bed's head end and the back lies
   // on the mattress; the server position of a sleeper is not an eye position. Without a bed they lie along their look.
-  const follow = (figure, target, lying, blend, elapsed) => {
+  const follow = (figure, target, lying, blend, elapsed, swing = 0) => {
     const bed = lying ? target.bed : null;
     const yaw = bed ? bed.yaw : target.yaw;
     const feet = bed
@@ -455,7 +623,7 @@ window.createBotViewer = async function (container, report, signal, playerLabel 
     figure.head.rotation.x = lying ? 0 : figure.pitch;
     if (figure.entityModel) {
       const speed = modelSpeed(figure.entityModel, figure.root.position, elapsed);
-      poseEntityModel(figure.entityModel, 0, lying ? 0 : figure.pitch, lying ? 0 : speed, elapsed, !lying && target.sneaking === true);
+      poseEntityModel(figure.entityModel, 0, lying ? 0 : figure.pitch, lying ? 0 : speed, elapsed, !lying && target.sneaking === true, lying ? 0 : swing);
     }
   };
   const dispose = () => {
@@ -469,12 +637,15 @@ window.createBotViewer = async function (container, report, signal, playerLabel 
     clearFigures();
     for (const shared of Object.values(geometry)) shared.dispose();
     faceMaterial.dispose();
+    hand.content?.userData.material?.dispose();
     for (const shape of itemShapes.values()) {
       for (const box of shape.geometries) box.dispose();
-      if (shape.material !== itemMaterial) shape.material.dispose();
+      if (shape.own) shape.material.dispose();
     }
     itemShapes.clear();
     itemMaterial.dispose();
+    spriteMaterial?.dispose();
+    spriteTexture?.dispose();
     for (const layers of modelGeometries.values()) for (const bones of layers) for (const shape of bones.values()) shape.dispose();
     for (const material of modelMaterials.values()) material.dispose();
     for (const texture of modelTextures.values()) texture.dispose();
@@ -524,6 +695,12 @@ window.createBotViewer = async function (container, report, signal, playerLabel 
       botFigure = createFigure(BOT_COLOR, label, modelSpec('player', botInfo.skin));
       botFigure.skin = skin;
     }
+    attachHeld(botFigure);
+    updateHand();
+    // The counter survives dropped volatile packets; every increase starts one swing.
+    const count = Number.isFinite(botInfo.swings) ? botInfo.swings : 0;
+    if (swings !== null && count > swings) swingAt = performance.now();
+    swings = count;
     const seen = new Set();
     for (const player of data.players) {
       if (!player.position) continue;
@@ -622,8 +799,9 @@ window.createBotViewer = async function (container, report, signal, playerLabel 
     if (botFigure) {
       // The bot's own figure would sit inside the bot-view camera, and inside a free camera that starts at the bot's eyes.
       botFigure.root.visible = mode === 'free' && !!pose?.position && viewer.camera.position.distanceToSquared(pose.position) > 2.25;
-      if (pose?.position) follow(botFigure, { ...pose, bed: botInfo?.bed }, botInfo?.sleeping === true, blend, elapsed);
+      if (pose?.position) follow(botFigure, { ...pose, bed: botInfo?.bed }, botInfo?.sleeping === true, blend, elapsed, swingProgress(time));
     }
+    const showHand = mode === 'bot' && !!pose?.position && !!botInfo && botInfo.sleeping !== true;
     if (mode === 'bot' && pose?.position) {
       // Snap teleports; damp normal movement between 10-Hz poses without restarting tweens.
       if (viewer.camera.position.distanceToSquared(pose.position) > 64) home();
@@ -639,8 +817,19 @@ window.createBotViewer = async function (container, report, signal, playerLabel 
       viewer.camera.position.z += (-Math.cos(yaw) * forward - Math.sin(yaw) * right) * step;
       viewer.camera.position.y += (Number(keys.has('KeyE')) - Number(keys.has('KeyQ'))) * step;
     }
-    try { viewer.update(); renderer.render(viewer.scene, viewer.camera); }
-    catch (error) { fail('3D-Rendering fehlgeschlagen: ' + error.message); return; }
+    try {
+      viewer.update();
+      renderer.clear();
+      renderer.render(viewer.scene, viewer.camera);
+      hand.root.visible = showHand;
+      if (showHand) {
+        hand.root.position.copy(viewer.camera.position);
+        hand.root.quaternion.copy(viewer.camera.quaternion);
+        firstPersonSwing(swingProgress(time), hand.swing, hand.pivot, hand.key?.startsWith('arm|') === true);
+        renderer.clearDepth();
+        renderer.render(handScene, viewer.camera);
+      }
+    } catch (error) { fail('3D-Rendering fehlgeschlagen: ' + error.message); return; }
     frame = requestAnimationFrame(animate);
   };
   frame = requestAnimationFrame(animate);

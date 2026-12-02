@@ -8,8 +8,14 @@ import { VIEWER_VERSION, viewerPose } from './viewer-mapping.js'
 import { bundledAssetFiles, type AssetFiles } from './viewer-assets.js'
 import { viewerEntity } from './entities.js'
 
-/** `bed`: the bed block the bot sleeps in; `skin`: the custom skin it connected with (null: Steve). */
-export type ViewerSelf = { name: string; sleeping: boolean; bed?: Position | null; skin?: { id: string; slim: boolean } | null }
+/**
+ * `bed`: the bed block the bot sleeps in; `skin`: the custom skin it connected with (null: Steve); `held`: the item in the
+ * selected hotbar slot (null: empty hand); `swings`: a counter of arm swings, so a dropped volatile packet loses no swing.
+ */
+export type ViewerSelf = {
+  name: string; sleeping: boolean; bed?: Position | null; skin?: { id: string; slim: boolean } | null
+  held?: { name: string; count: number } | null; swings?: number
+}
 
 let BedBlock: any = null
 
@@ -137,7 +143,7 @@ export function createViewerStream (server: HttpServer, world: WorldState, asset
         // dropped while the transport is still writing. Player positions are eye heights like the bot's.
         const me = self()
         socket.volatile.emit('position', { ...viewerPose(world.position, world.yaw, world.pitch), session, status: world.status, coverage: world.coverage(),
-          self: { name: me.name, sleeping: me.sleeping, skin: me.skin ?? null, bed: me.sleeping ? bedPose(world, me.bed) : null },
+          self: { name: me.name, sleeping: me.sleeping, skin: me.skin ?? null, bed: me.sleeping ? bedPose(world, me.bed) : null, held: me.held ?? null, swings: me.swings ?? 0 },
           players: [...world.players].map(([id, player]) => ({ id, name: player.name, ...viewerPose({ ...player.position }, player.yaw ?? 0, player.pitch ?? 0),
             sneaking: player.sneaking === true, sleeping: player.sleeping === true, bed: player.sleeping ? bedPose(world, player.bed) : null })),
           entities: viewerEntities(world), items: viewerItems(world) })

@@ -217,7 +217,8 @@ test('viewer socket streams the bot identity and other players with viewer-space
   world.players.set('21', { name: 'Bob', position: { x: 1, y: 64, z: 1 }, uniqueId: '-6', uuid: 'v', sleeping: true, bed: { x: 9, y: 64, z: 9 } })
   world.entities.set('30', mob('horse', 2, 2, { width: 1.4, height: 1.6 }))
   world.items.set('40', { uniqueId: '-40', name: 'minecraft:wheat_seeds', count: 3, position: { x: 1, y: 64.125, z: 2 } })
-  const bot ={ state: world, username: 'Peter', conditions: { selfSleeping: true }, farm: { status: () => ({}) }, collector: { status: () => ({}) } }
+  world.inventory.setRegistry([{ name: 'minecraft:iron_axe', runtime_id: 6 }]); world.inventory.setContent([{ network_id: 6, count: 1 }])
+  const bot ={ state: world, username: 'Peter', conditions: { selfSleeping: true }, farm: { status: () => ({}) }, collector: { status: () => ({}) }, swings: 2 }
   const web = createWebServer(bot)
   t.after(() => web.close())
   web.server.listen(0, '127.0.0.1'); await once(web.server, 'listening')
@@ -226,7 +227,7 @@ test('viewer socket streams the bot identity and other players with viewer-space
   const [data] = await once(socket, 'position')
   assert.equal(data.session, world.worldSession)
   assert.deepEqual(data.position, world.position)
-  assert.deepEqual(data.self, { name: 'Peter', sleeping: true, skin: null, bed: null }, 'no skin, no known bed')
+  assert.deepEqual(data.self, { name: 'Peter', sleeping: true, skin: null, bed: null, held: { name: 'iron_axe', count: 1 }, swings: 2 }, 'no skin, no known bed; held item of slot 0 and the swing counter')
   assert.deepEqual(data.entities, JSON.parse(JSON.stringify(viewerEntities(world))), 'mobs ride in the same packet')
   assert.equal(data.entities[0].type, 'horse')
   assert.deepEqual(data.items, [{ id: '40', name: 'wheat_seeds', count: 3, position: { x: 1, y: 64.125, z: 2 } }], 'items ride in the same packet')

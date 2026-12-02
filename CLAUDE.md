@@ -69,6 +69,8 @@ Entity models (`viewer-entity-models.ts`) replace boxes and placeholders when th
 - **Builder:** `viewer.js` mirrors X into viewer space, bakes bind poses and box UVs, and poses head, walk swing and sneak per frame.
 - **Stream fields:** players and `self` carry `sneaking`/`sleeping`/`bed` (`applyPlayerMetadata`; `bed` from `bedPose`: yaw and head-piece mattress centre from the live block, so sleepers are laid on the bed instead of the server position). Entities carry `scale`, and sheep also `color`/`sheared`.
 
+First-person hand (P5): `bot.ts` wraps `client.queue` (`observeOutgoing`), so `Inventory.selected` follows the bot's own `mob_equipment` (and the server's `player_hotbar`) and `bot.swings` counts `swingPacket`s (`start_break`, `item_use`, `item_use_on_entity`, `drop`); `self.held`/`self.swings` ride in the `position` packet. The cache adds an item atlas (`buildItemAtlas`: `items.png`/`items.json` with solid-pixel masks, `/viewer/items.*`); `viewer.js` extrudes flat items (`itemSpriteGeometry`, also for drops), draws arm or item in a second render pass with a cleared depth buffer in bot view, and puts the item on the bot model's `rightItem` bone. Test harnesses with a fake renderer need `clear`/`clearDepth`.
+
 Phase plan for mobs, items, models and a first-person hand: `docs/viewer-entities.md`.
 
 **Map performance (`map-performance.ts`).** This module provides `/?measure=1` and `/api/map-performance`, which report Node and cgroup counters.

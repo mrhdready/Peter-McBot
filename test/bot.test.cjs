@@ -376,3 +376,47 @@ test('status exposes only the own player health and air supply and clears them o
   assert.equal(bot.state.snapshot().airSupply, null)
   bot.stop()
 })
+
+test('the bot tracks its held hotbar slot and counts arm swings from its own packets for the viewer hand', () => {
+  const { swingPacket } = require('../dist/bot.js')
+  const { bot, clients } = setup()
+  bot.enqueue('connect'); bot.step()
+  const client = clients[0]
+  client.emit('start_game', { player_position: { x: 0, y: 64, z: 0 }, dimension: 0 })
+  client.emit('spawn')
+  client.emit('item_registry', { itemstates: [{ name: 'minecraft:wheat_seeds', runtime_id: 5 }, { name: 'minecraft:iron_axe', runtime_id: 6 }] })
+  const items = Array(36).fill({ network_id: 0 })
+  items[0] = { network_id: 6, count: 1, has_stack_id: true, stack_id: 1 }
+  items[3] = { network_id: 5, count: 12, has_stack_id: true, stack_id: 2 }
+  client.emit('inventory_content', { window_id: 'inventory', input: items })
+  assert.deepEqual(bot.state.inventory.held(), { name: 'iron_axe', count: 1 }, 'slot 0 is held after spawning')
+  client.queue('mob_equipment', { runtime_entity_id: 10n, item: {}, slot: 3, selected_slot: 3, window_id: 'inventory' })
+  assert.deepEqual(bot.state.inventory.held(), { name: 'wheat_seeds', count: 12 })
+  assert.equal(client.sent.at(-1)[0], 'mob_equipment', 'the hook still sends the packet')
+  client.queue('mob_equipment', { selected_slot: 12, window_id: 'inventory' })
+  client.queue('mob_equipment', { selected_slot: 1, window_id: 'armor' })
+  assert.equal(bot.state.inventory.selected, 3, 'other windows and slots outside the hotbar are ignored')
+  client.emit('player_hotbar', { selected_slot: 0, window_id: 'inventory', select_slot: true })
+  assert.equal(bot.state.inventory.selected, 0, 'the server can change the held slot')
+
+  assert.equal(bot.swings, 0)
+  const breakTick = { block_action: [{ action: 'start_break', position: { x: 1, y: 64, z: 0 }, face: 1 }, { action: 'predict_break' }] }
+  client.queue('player_auth_input', breakTick)
+  client.queue('player_auth_input', { block_action: [{ action: 'stop_break' }] })
+  client.queue('player_auth_input', { block_action: undefined })
+  client.queue('inventory_transaction', { transaction: { transaction_type: 'item_use', transaction_data: { action_type: 'click_block' } } })
+  client.queue('inventory_transaction', { transaction: { transaction_type: 'item_use_on_entity', transaction_data: { action_type: 'interact' } } })
+  client.queue('inventory_transaction', { transaction: { transaction_type: 'normal' } })
+  client.queue('item_stack_request', { requests: [{ request_id: -1, actions: [{ type_id: 'drop', count: 1 }] }] })
+  client.queue('item_stack_request', { requests: [{ request_id: -3, actions: [{ type_id: 'place', count: 1 }] }] })
+  assert.equal(bot.swings, 4, 'break start, block click, entity use and drop swing; the rest does not')
+  assert.equal(swingPacket('player_auth_input', breakTick), true)
+  assert.equal(swingPacket('text', { message: 'hi' }), false)
+  assert.equal(swingPacket('player_auth_input', null), false)
+
+  client.queue('mob_equipment', { selected_slot: 3, window_id: 'inventory' })
+  bot.enqueue('disconnect'); bot.step()
+  assert.equal(bot.state.inventory.selected, 0, 'a reset selects slot 0 again')
+  assert.equal(bot.state.inventory.held(), null)
+  bot.stop()
+})

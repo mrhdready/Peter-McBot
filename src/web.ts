@@ -47,9 +47,11 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
             : request.url === '/viewer/entity-models.json' ? { file: path.join(__dirname, 'ui', 'viewer', 'entity-models.json'), type: 'application/json', gzip: true }
               : request.url === '/viewer/entities.json' && assetFiles().entities ? { file: assetFiles().entities!, type: 'application/json', gzip: false }
                 : entityDir ? { file: path.join(entityDir, entityTexture + '.png'), type: 'image/png', gzip: false }
-                  : null
-    if (request.method === 'GET' && request.url === '/viewer/entities.json' && !viewerAsset) {
-      // Without the Mojang cache there are no entity textures: the viewer keeps its placeholder boxes.
+                  : request.url === '/viewer/items.json' && assetFiles().items ? { file: assetFiles().items!, type: 'application/json', gzip: true }
+                    : request.url === '/viewer/items.png' && assetFiles().itemAtlas ? { file: assetFiles().itemAtlas!, type: 'image/png', gzip: false }
+                      : null
+    if (request.method === 'GET' && (request.url === '/viewer/entities.json' || request.url === '/viewer/items.json') && !viewerAsset) {
+      // Without the Mojang cache there are no entity or item textures: the viewer keeps its placeholder boxes and cubes.
       reply(200, {})
     } else if (request.method === 'GET' && request.url?.split('?')[0] === '/viewer/skin.png') {
       // The skin the bot connected with; the query (?h=<sha256>) only busts the browser cache.
@@ -364,7 +366,7 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
   const closeViewer = createViewerStream(server, bot.state, assetFiles, () => {
     const skin = skins?.activeViewerSkin()
     return { name: bot.username ?? '', sleeping: bot.conditions?.selfSleeping === true, bed: bot.sleep?.status().bed ?? null,
-      skin: skin ? { id: skin.id, slim: skin.slim } : null }
+      skin: skin ? { id: skin.id, slim: skin.slim } : null, held: bot.state.inventory?.held?.() ?? null, swings: bot.swings ?? 0 }
   })
   return {
     server, broadcast,

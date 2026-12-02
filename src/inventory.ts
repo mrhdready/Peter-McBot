@@ -71,6 +71,8 @@ export class Inventory {
   revision = 0
   /** The open chest, if any; its slots follow the stack responses like the bot's own. */
   window: ContainerWindow | null = null
+  /** The hotbar slot the bot holds (0–8): its own last mob_equipment or the server's player_hotbar; 0 after a reset. */
+  selected = 0
 
   /** Network item ID → item name, from the item_registry packet. */
   setRegistry (entries: unknown) {
@@ -131,6 +133,12 @@ export class Inventory {
   /** The raw packet item of a slot, as a click sends it for the held item. */
   heldItem (slot: number) {
     return this.slots[slot]?.raw ?? EMPTY_ITEM
+  }
+
+  /** The item in the selected hotbar slot without the `minecraft:` prefix, null for an empty hand. */
+  held (): InventoryItem | null {
+    const slot = this.slots[this.selected]
+    return slot ? { name: shortName(slot.name), count: slot.count } : null
   }
 
   /** Totals per item name, largest first. */
@@ -241,6 +249,7 @@ export class Inventory {
     this.names.clear()
     this.slots.fill(null)
     this.window = null
+    this.selected = 0
     if (this.known) this.revision++
     this.known = false
   }

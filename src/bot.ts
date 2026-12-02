@@ -40,6 +40,22 @@ function turn (entity: Entity, yaw?: number, headYaw?: number, pitch?: number) {
   if (Number.isFinite(pitch)) entity.pitch = pitch!
 }
 const isInventoryWindow = (id: string | number | undefined) => id === 'inventory' || id === 0
+const isHotbarSlot = (slot: unknown): slot is number => Number.isInteger(slot) && (slot as number) >= 0 && (slot as number) < 9
+
+/**
+ * Whether an outgoing packet swings the bot's arm, like the vanilla client does: starting to break a block
+ * (`block_action` with `start_break`), a block or air click (`item_use`), using or hitting an entity
+ * (`item_use_on_entity`) and dropping items (an `item_stack_request` with a `drop` action).
+ */
+export function swingPacket (name: string, params: unknown) {
+  const packet = params as Record<string, any> | null
+  if (!packet) return false
+  if (name === 'player_auth_input') return Array.isArray(packet.block_action) && packet.block_action.some((entry: { action?: unknown }) => entry?.action === 'start_break')
+  if (name === 'inventory_transaction') return ['item_use', 'item_use_on_entity'].includes(packet.transaction?.transaction_type)
+  if (name === 'item_stack_request') return Array.isArray(packet.requests) && packet.requests.some((request: { actions?: unknown }) =>
+    Array.isArray(request?.actions) && request.actions.some((action: { type_id?: unknown }) => action?.type_id === 'drop'))
+  return false
+}
 type DropJob = { name: string; count: number; toward?: Position; resolve: (dropped: number) => void; reject: (error: Error) => void }
 type DropWindow = { job: DropJob; phase: 'opening' | 'ready' | 'waiting' | 'closing'; since: number; windowId: string | number | null; windowType: unknown }
 /** Why a chest visit ended: the transfer is complete, the source ran out, the target is full, or something interrupted it. */
@@ -96,6 +112,8 @@ export class BotController {
   onChat: (sender: string, message: string) => void = () => {}
   /** Called once when a navigation run ends: arrived, failed, stopped, replaced or lost with the connection. */
   onNavigationEnd: NavigationEnd = () => {}
+  /** Arm swings the bot has sent so far (break, click, entity use, drop); the 3D viewer animates each increase. */
+  swings = 0
 
   get username () { return this.config.username }
 
@@ -357,6 +375,12 @@ export class BotController {
       this.client = client
       client.viewDistance = this.config.radius
       const active = () => this.client === client
+      // Held slot and arm swings for the viewer's hand come from what the bot sends, so no job has to report them.
+      const queue = client.queue.bind(client)
+      client.queue = (name, params) => {
+        if (active()) this.observeOutgoing(name, params)
+        queue(name, params)
+      }
       let initialSpawnPending = true
       let loadingFinished = false
       let selfUniqueId: string | null = null
@@ -549,6 +573,10 @@ export class BotController {
       })
       // Item names arrive once per login; the inventory (window 0) arrives complete after spawning and slot by slot afterwards.
       client.on('item_registry', (packet: { itemstates?: unknown }) => { if (active()) this.state.inventory.setRegistry(packet.itemstates) })
+      // The server may change the held slot itself (e.g. after a pick-block); the bot's own choice comes from mob_equipment.
+      client.on('player_hotbar', (packet: { selected_slot?: number; window_id?: string | number; select_slot?: boolean }) => {
+        if (active() && packet.select_slot !== false && isInventoryWindow(packet.window_id) && isHotbarSlot(packet.selected_slot)) this.state.inventory.selected = packet.selected_slot
+      })
       client.on('inventory_content', (packet: { window_id?: string | number; input?: unknown }) => {
         if (active() && isInventoryWindow(packet.window_id)) { this.state.inventory.setContent(packet.input); this.publishAt = 0 }
         // The opened chest's slots come with the window ID from container_open (54 for a double chest).
@@ -645,6 +673,14 @@ export class BotController {
   }
 
   // Only players announced by add_player are tracked, so other entities' movement is ignored.
+  /** Tracks the held hotbar slot and counts arm swings from the bot's own packets (see `swingPacket`). */
+  private observeOutgoing (name: string, params: unknown) {
+    const slot = (params as { selected_slot?: unknown } | null)?.selected_slot
+    const windowId = (params as { window_id?: string | number } | null)?.window_id
+    if (name === 'mob_equipment' && isInventoryWindow(windowId) && isHotbarSlot(slot)) this.state.inventory.selected = slot
+    if (swingPacket(name, params)) this.swings++
+  }
+
   private movePlayer (runtimeId: bigint | string, position: Position, yaw?: number, pitch?: number) {
     const player = this.state.players.get(String(runtimeId))
     if (!player || !isPosition(position)) return

@@ -7,7 +7,7 @@ const path = require('node:path')
 const { createHash } = require('node:crypto')
 const { deflateRawSync } = require('node:zlib')
 const { PNG } = require('pngjs')
-const { openZip, buildViewerAssets, buildEntityTextures, ViewerAssets, ASSET_VERSION, bundledAssetFiles } = require('../dist/viewer-assets.js')
+const { openZip, buildViewerAssets, buildEntityTextures, buildItemAtlas, ViewerAssets, ASSET_VERSION, bundledAssetFiles } = require('../dist/viewer-assets.js')
 const { createWebServer } = require('../dist/web.js')
 const { WorldState } = require('../dist/state.js')
 
@@ -245,4 +245,65 @@ test('entity routes serve cached textures by key only and an empty list without 
   assert.equal((await fetch(base + '/viewer/entity/creeper.png')).status, 404, 'a key without a texture')
   assert.equal((await fetch(base + '/viewer/entity/client.png')).status, 404, 'only ENTITY_TEXTURES keys')
   assert.equal((await fetch(base + '/viewer/entity/..%2Fmeta.png')).status, 404)
+})
+
+test('item atlas packs flat item textures with solid-pixel masks and leaves block items out', () => {
+  const generated = (texture) => json({ parent: 'minecraft:item/generated', textures: { layer0: texture } })
+  const jar = zip([
+    { name: A + 'items/stick.json', data: json({ model: { type: 'minecraft:model', model: 'minecraft:item/stick' } }) },
+    { name: A + 'models/item/generated.json', data: json({ parent: 'builtin/generated' }) },
+    { name: A + 'models/item/stick.json', data: generated('minecraft:item/stick') },
+    // A diagonal stick: one solid pixel per row.
+    { name: A + 'textures/item/stick.png', data: png(16, 16, (x, y) => x === y ? [120, 80, 40, 255] : [0, 0, 0, 0]) },
+    // A nested select whose model draws a block texture flat (saplings, flowers).
+    { name: A + 'items/oak_sapling.json', data: json({ model: { type: 'minecraft:select', property: 'x', cases: [{ when: 'a', model: { type: 'minecraft:model', model: 'minecraft:item/oak_sapling' } }] } }) },
+    { name: A + 'models/item/oak_sapling.json', data: generated('block/oak_sapling') },
+    { name: A + 'textures/block/oak_sapling.png', data: png(16, 16, [0, 200, 0, 255]) },
+    // Block items use a block model without layer0.
+    { name: A + 'items/stone.json', data: json({ model: { type: 'minecraft:model', model: 'minecraft:block/stone' } }) },
+    { name: A + 'models/block/stone.json', data: json({ parent: 'block/cube_all', textures: { all: 'minecraft:block/stone' } }) },
+    { name: A + 'textures/block/stone.png', data: png(16, 16, [200, 10, 10, 255]) },
+    // Textures without an item definition count by file name; nearly transparent pixels are not solid.
+    { name: A + 'textures/item/apple.png', data: png(16, 16, (x) => [255, 0, 0, x === 0 ? 20 : 255]) },
+    // Animated strip: only the first frame.
+    { name: A + 'textures/item/clock.png', data: png(16, 32, (x, y) => y < 16 ? [0, 255, 0, 255] : [0, 0, 0, 0]) },
+    { name: A + 'textures/item/wide.png', data: png(32, 32, [1, 1, 1, 255]) }
+  ])
+  const { atlas, index, skipped } = buildItemAtlas(openZip(jar))
+  assert.deepEqual(Object.keys(index.items).sort(), ['apple', 'clock', 'oak_sapling', 'stick'])
+  assert.deepEqual(skipped, ['item/wide'], 'textures that are not 16 px wide are reported')
+  assert.deepEqual([index.width, index.height], [512, 16])
+  assert.deepEqual(index.items.apple, [0, 0, '7fff'.repeat(16)])
+  assert.deepEqual(index.items.clock, [16, 0, 'ffff'.repeat(16)])
+  assert.deepEqual(index.items.oak_sapling.slice(0, 2), [32, 0])
+  assert.deepEqual(index.items.stick, [48, 0, Array.from({ length: 16 }, (_, y) => (0x8000 >> y).toString(16).padStart(4, '0')).join('')])
+  const image = PNG.sync.read(atlas)
+  assert.deepEqual([image.width, image.height], [512, 16])
+  const pixel = (x, y) => [...image.data.subarray((y * image.width + x) * 4, (y * image.width + x) * 4 + 4)]
+  assert.deepEqual(pixel(16 + 5, 15), [0, 255, 0, 255], 'the first animation frame')
+  assert.deepEqual(pixel(32, 0), [0, 200, 0, 255], 'the sapling uses its block texture')
+  assert.deepEqual(pixel(48 + 3, 3), [120, 80, 40, 255])
+  assert.deepEqual(pixel(48 + 4, 3), [0, 0, 0, 0])
+  assert.deepEqual(pixel(100, 5), [0, 0, 0, 0], 'unused tiles stay transparent')
+})
+
+test('item routes serve the cached atlas and an empty index without the Mojang cache', { timeout: 15000 }, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'viewer-items-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const assets = new ViewerAssets(root)
+  const web = createWebServer({ state: new WorldState() }, undefined, undefined, undefined, assets)
+  t.after(() => web.close())
+  web.server.listen(0, '127.0.0.1'); await once(web.server, 'listening')
+  const base = `http://127.0.0.1:${web.server.address().port}`
+  assert.deepEqual(await (await fetch(base + '/viewer/items.json')).json(), {}, 'no item textures without the cache')
+  assert.equal((await fetch(base + '/viewer/items.png')).status, 404)
+
+  const data = miniJar()
+  await assets.prepare({ fetch: async () => new Response(data), jar: { url: 'x', sha1: createHash('sha1').update(data).digest('hex'), size: data.length }, log: () => {} })
+  const index = await fetch(base + '/viewer/items.json', { headers: { 'accept-encoding': 'gzip' } })
+  assert.equal(index.headers.get('content-encoding'), 'gzip')
+  assert.deepEqual(await index.json(), { width: 512, height: 16, items: {} })
+  const atlas = await fetch(base + '/viewer/items.png')
+  assert.equal(atlas.headers.get('content-type'), 'image/png')
+  assert.equal(PNG.sync.read(Buffer.from(await atlas.arrayBuffer())).width, 512)
 })

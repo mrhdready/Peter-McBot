@@ -7,6 +7,7 @@ const { EventEmitter } = require('node:events')
 const THREE = require('three')
 
 async function cameraHarness (t, blockStates = {}, entityData = { models: {}, textures: {} }) {
+  let renders = []
   let time = 0
   let nextFrame
   let camera
@@ -54,7 +55,9 @@ async function cameraHarness (t, blockStates = {}, entityData = { models: {}, te
     constructor () { this.domElement = canvas }
     setPixelRatio () {}
     setSize () {}
-    render () {}
+    render (scene) { renders.push(scene) }
+    clear () {}
+    clearDepth () { renders.push('clearDepth') }
     dispose () {}
     forceContextLoss () {}
   }
@@ -71,7 +74,7 @@ async function cameraHarness (t, blockStates = {}, entityData = { models: {}, te
     },
     window, AbortController, performance: { now: () => time },
     document: { createElement: () => ({ getContext: () => ({ measureText: text => ({ width: text.length * 14 }), fillRect () {}, fillText () {} }) }) },
-    fetch: async url => ({ ok: true, json: async () => url.endsWith('entity-models.json') ? { models: entityData.models, woolColors: entityData.woolColors } : url.endsWith('entities.json') ? entityData.textures : blockStates }),
+    fetch: async url => ({ ok: true, json: async () => url.endsWith('items.json') ? entityData.items ?? {} : url.endsWith('entity-models.json') ? { models: entityData.models, woolColors: entityData.woolColors } : url.endsWith('entities.json') ? entityData.textures : blockStates }),
     Image: class { async decode () {} },
     ResizeObserver: class { observe () {} disconnect () {} },
     requestAnimationFrame: callback => { nextFrame = callback; return 1 },
@@ -86,7 +89,8 @@ async function cameraHarness (t, blockStates = {}, entityData = { models: {}, te
   return {
     instance, camera, reports,
     get positionTweens () { return positionTweens },
-    frame (at) { time = at; nextFrame(at) },
+    frame (at) { time = at; renders = []; nextFrame(at) },
+    get renders () { return renders },
     pose (position, yaw = 0, pitch = 0, session = 1) {
       if (session === 1) lastPose = { position, yaw, pitch }
       socket.emit('position', { position, yaw, pitch, session, status: 'spawned', coverage: { radius: 4 } })
@@ -338,6 +342,7 @@ const MODEL_DATA = (() => {
     { name: 'body', parent: 'waist', pivot: [0, 24, 0], cubes: [box([-4, 12, -2], [8, 12, 4], [16, 16])] },
     { name: 'head', parent: 'body', pivot: [0, 24, 0], cubes: [box([-4, 24, -4], [8, 8, 8], [0, 0])] },
     { name: 'rightArm', parent: 'body', pivot: [-5, 22, 0], cubes: [box([-8, 12, -2], [4, 12, 4], [40, 16])] },
+    { name: 'rightItem', parent: 'rightArm', pivot: [-6, 15, 1], cubes: [] },
     { name: 'leftArm', parent: 'body', pivot: [5, 22, 0], cubes: [box([4, 12, -2], [4, 12, 4], [32, 48])] },
     { name: 'rightLeg', parent: 'root', pivot: [-1.9, 12, 0], cubes: [box([-3.9, 0, -2], [4, 12, 4], [0, 16])] },
     { name: 'leftLeg', parent: 'root', pivot: [1.9, 12, 0], cubes: [box([-0.1, 0, -2], [4, 12, 4], [16, 48])] }
@@ -433,5 +438,65 @@ test('sleepers lie on the mattress with the head top at the head end', async t =
   assert.ok(close(player.position.x, 4.5) && close(player.position.z, 2.5 - 1.375) && close(player.position.y, 64 + 9 / 16 + .12), 'feet ' + player.position.toArray())
   const head = new THREE.Vector3(0, 1.8, 0).applyEuler(player.children[0].rotation)
   assert.ok(close(head.x, 0) && close(head.z, 1.8) && close(head.y, 0), 'the head points toward the head piece ' + head.toArray())
+  assert.equal(h.reports.some(([, failed]) => failed), false)
+})
+
+test('the bot view draws the arm or the held item over the world, swings on new swings and the bot model holds the item', async t => {
+  // A stick with two solid pixels side by side in row 8, at tile (16, 0) of a 512x16 item atlas.
+  const mask = Array.from({ length: 16 }, (_, y) => (y === 8 ? 0x0180 : 0).toString(16).padStart(4, '0')).join('')
+  const h = await cameraHarness(t, {}, { ...MODEL_DATA, items: { width: 512, height: 16, items: { stick: [16, 0, mask] } } })
+  const self = (extra = {}) => ({ name: 'Peter', sleeping: false, skin: null, bed: null, held: null, swings: 0, ...extra })
+  h.pose({ x: 0, y: 65.62, z: 10 })
+  h.entities([], self(), 1, [], [{ id: '1', name: 'stick', count: 1, position: { x: 0, y: 64, z: 0 } }])
+  h.frame(16)
+
+  // Dropped flat items are extruded: front, back and the open sides of both pixels (top, bottom and one end each).
+  const [botFigure, drop] = h.figures()
+  const sprite = drop.children[0].children[0]
+  assert.equal(sprite.geometry.index.count, 8 * 6)
+  assert.equal(sprite.material.map.image.src, '/viewer/items.png')
+  assert.deepEqual([...sprite.geometry.attributes.uv.array.slice(0, 2)], [16 / 512, 0], 'the front starts at the tile corner')
+  sprite.geometry.computeBoundingBox()
+  assert.ok(Math.abs(sprite.geometry.boundingBox.max.x - .25) < 1e-9, 'flat drops are half a block wide')
+  assert.equal(h.renders.length, 1, 'the free camera draws no hand')
+
+  // Bot view, empty hand: the arm from the player model, drawn after the world with a cleared depth buffer.
+  h.instance.setMode('bot'); h.frame(32)
+  assert.equal(h.renders.length, 3)
+  assert.equal(h.renders[1], 'clearDepth')
+  const handScene = h.renders[2]
+  assert.ok(bone(handScene, 'rightArm'), 'the empty hand shows the arm')
+  const pivot = bone(handScene, 'rightArm').parent.parent
+  assert.ok(Math.abs(pivot.quaternion.w - 1) < 1e-9, 'no swing at rest')
+
+  // A new swing count starts one swing; the first packet only sets the counter.
+  h.entities([], self({ held: { name: 'stick', count: 1 }, swings: 1 }))
+  h.frame(132)
+  assert.equal(bone(handScene, 'rightArm'), null, 'an item replaces the arm')
+  const held = []
+  handScene.traverse(child => { if (child.isMesh) held.push(child) })
+  assert.equal(held.length, 1)
+  assert.equal(held[0].geometry, sprite.geometry, 'the hand shares the item geometry')
+  assert.ok(pivot.quaternion.w < .99, 'the hand turns during the swing')
+  assert.ok(pivot.parent.position.x < 0, 'and moves toward the centre')
+  const botModel = botFigure.children[0].children[2]
+  assert.ok(bone(botModel, 'rightArm').rotation.x > .5, 'the bot model lifts its arm')
+  const anchor = bone(botModel, 'rightItem')
+  assert.equal(anchor.children.length, 1, 'the bot model holds the item')
+  assert.equal(anchor.children[0].children[0].geometry, sprite.geometry)
+  h.frame(500)
+  assert.ok(Math.abs(pivot.quaternion.w - 1) < 1e-9 && Math.abs(pivot.parent.position.x) < 1e-9, 'the swing ends after 0.3 s')
+  assert.ok(Math.abs(bone(botModel, 'rightArm').rotation.x) < 1e-9)
+
+  h.entities([], self({ held: null, swings: 1 })); h.frame(516)
+  assert.equal(anchor.children.length, 0, 'an empty hand holds nothing')
+  assert.ok(bone(handScene, 'rightArm'), 'and shows the arm again')
+  // The empty arm jabs and turns about the vertical axis instead of tilting forward around the hand like an item.
+  h.entities([], self({ swings: 2 })); h.frame(616)
+  assert.ok(pivot.quaternion.w < .9, 'the arm turns during the swing')
+  assert.ok(Math.abs(pivot.quaternion.x) < .1, 'without the item tilt about X')
+  assert.ok(pivot.parent.position.z < 0, 'and pushes forward')
+  h.entities([], self({ sleeping: true, swings: 2 })); h.frame(632)
+  assert.equal(h.renders.length, 1, 'a sleeping bot has no hand')
   assert.equal(h.reports.some(([, failed]) => failed), false)
 })
