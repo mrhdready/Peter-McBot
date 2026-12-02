@@ -7,7 +7,7 @@ export const FARM_GROUPS = ['field', 'blocks', 'cane', 'cocoa', 'berries'] as co
 export type FarmGroup = typeof FARM_GROUPS[number]
 export type FarmGroups = Record<FarmGroup, boolean>
 export const DEFAULT_FARM_GROUPS: FarmGroups = { field: true, blocks: false, cane: false, cocoa: false, berries: false }
-export const CROP_GROUP: Record<CropKind, FarmGroup> = {
+export const CROP_GROUP: Record<Exclude<CropKind, 'bamboo'>, FarmGroup> = {
   wheat: 'field', carrots: 'field', potatoes: 'field', beetroot: 'field',
   melon_block: 'blocks', pumpkin: 'blocks', reeds: 'cane', cocoa: 'cocoa', sweet_berry_bush: 'berries'
 }

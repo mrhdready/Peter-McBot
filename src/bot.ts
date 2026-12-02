@@ -23,7 +23,7 @@ export interface BotClient extends EventEmitter {
   entityId?: unknown
 }
 /** Who asked for a navigation via chat; navigations from the web UI have none. */
-export type NavigationOrigin = { player: string; label: string; give?: number; chest?: number; farm?: number; collect?: number; cook?: number; breed?: number }
+export type NavigationOrigin = { player: string; label: string; give?: number; chest?: number; farm?: number; lumberjack?: number; collect?: number; cook?: number; breed?: number }
 export type Command = 'connect' | 'disconnect' | 'stop_navigation' | { type: 'navigate'; x: number; z: number; y?: number; origin?: NavigationOrigin }
 export type NavigationEnd = (origin: NavigationOrigin | null, status: string, message: string | null) => void
 export type ClientFactory = (config: Config) => BotClient
@@ -64,6 +64,7 @@ export class BotController {
   readonly state: WorldState
   /** The farming mode; it lives with the bot so the web UI can switch it without chat commands. */
   readonly farm: Farmer
+  readonly lumberjack: Farmer
   readonly inventoryActions: InventoryActions
   readonly collector: Collector
   readonly cook: Cook
@@ -85,6 +86,7 @@ export class BotController {
   private previewJob: { step: () => void; cancel: () => void } | null = null
   private runActive = false
   private runOrigin: NavigationOrigin | null = null
+  private serverWorld: string | null = null
   private chatLines: ChatLine[] = []
   private chatLogRevision = 0
   private drops: DropJob[] = []
@@ -112,7 +114,7 @@ export class BotController {
       get state () { return bot.state }, get navigator () { return bot.navigator }, reach: config.radius * 16,
       now: () => this.now(),
       enqueue: command => this.enqueue(command),
-      activate: () => { this.sleep?.manualWork(); this.collector.off('Farming gestartet'); this.cook.off('Farming gestartet'); this.breeder?.off('Farming gestartet') },
+      activate: () => { this.sleep?.manualWork(); this.lumberjack?.off('Farming gestartet'); this.collector.off('Farming gestartet'); this.cook.off('Farming gestartet'); this.breeder?.off('Farming gestartet') },
       entityId: () => this.client?.entityId,
       useChest: (chest, next) => this.useChest(chest, next),
       cancelChest: () => this.cancelChest(),
@@ -123,10 +125,26 @@ export class BotController {
       },
       publish: () => { this.publishAt = 0 }
     })
+    this.lumberjack = new Farmer({
+      get state () { return bot.state }, get navigator () { return bot.navigator }, reach: config.radius * 16,
+      now: () => this.now(),
+      enqueue: command => this.enqueue(command),
+      activate: () => { this.sleep?.manualWork(); this.farm.off('Holzfäller gestartet'); this.collector.off('Holzfäller gestartet'); this.cook.off('Holzfäller gestartet'); this.breeder?.off('Holzfäller gestartet') },
+      entityId: () => this.client?.entityId,
+      useChest: (chest, next) => this.useChest(chest, next),
+      cancelChest: () => this.cancelChest(),
+      stopNavigation: () => {
+        this.commands = this.commands.filter(command => typeof command !== 'object' || command.origin?.lumberjack === undefined)
+        if (!this.runActive || this.runOrigin?.lumberjack === undefined) return
+        this.navigator.stop()
+        this.settleNavigation()
+      },
+      publish: () => { this.publishAt = 0 }
+    }, 'lumberjack')
     this.collector = new Collector({
       get state () { return bot.state }, get navigator () { return bot.navigator }, reach: config.radius * 16,
       now: () => this.now(), enqueue: command => this.enqueue(command),
-      activate: () => { this.sleep?.manualWork(); this.farm.off('Collector gestartet'); this.cook.off('Collector gestartet'); this.breeder?.off('Collector gestartet'); this.cancelChest() },
+      activate: () => { this.sleep?.manualWork(); this.farm.off('Collector gestartet'); this.lumberjack.off('Collector gestartet'); this.cook.off('Collector gestartet'); this.breeder?.off('Collector gestartet'); this.cancelChest() },
       stopNavigation: () => {
         this.commands = this.commands.filter(command => typeof command !== 'object' || command.origin?.collect === undefined)
         if (!this.runActive || this.runOrigin?.collect === undefined) return
@@ -137,7 +155,7 @@ export class BotController {
     this.cook = new Cook({
       get state () { return bot.state }, get navigator () { return bot.navigator }, reach: config.radius * 16,
       now: () => this.now(), entityId: () => this.client?.entityId, enqueue: command => this.enqueue(command),
-      activate: () => { this.sleep?.manualWork(); this.farm.off('Koch gestartet'); this.collector.off('Koch gestartet'); this.breeder?.off('Koch gestartet'); this.cancelChest() },
+      activate: () => { this.sleep?.manualWork(); this.farm.off('Koch gestartet'); this.lumberjack.off('Koch gestartet'); this.collector.off('Koch gestartet'); this.breeder?.off('Koch gestartet'); this.cancelChest() },
       stopNavigation: () => {
         this.commands = this.commands.filter(command => typeof command !== 'object' || command.origin?.cook === undefined)
         if (!this.runActive || this.runOrigin?.cook === undefined) return
@@ -147,9 +165,9 @@ export class BotController {
     })
     this.breeder = new Breeder({
       get state () { return bot.state }, get navigator () { return bot.navigator }, reach: config.radius * 16,
-      busy: () => this.sleep?.active || this.inventoryActions.status().busy || this.farm.inventoryBusy || this.cook.inventoryBusy || this.chestBusy || this.dropWindow !== null,
+      busy: () => this.sleep?.active || this.inventoryActions.status().busy || this.farm.inventoryBusy || this.lumberjack.inventoryBusy || this.cook.inventoryBusy || this.chestBusy || this.dropWindow !== null,
       now: () => this.now(), entityId: () => this.client?.entityId, enqueue: command => this.enqueue(command),
-      activate: () => { this.sleep?.manualWork(); this.farm.off('Züchter gestartet'); this.collector.off('Züchter gestartet'); this.cook.off('Züchter gestartet'); this.cancelChest() },
+      activate: () => { this.sleep?.manualWork(); this.farm.off('Züchter gestartet'); this.lumberjack.off('Züchter gestartet'); this.collector.off('Züchter gestartet'); this.cook.off('Züchter gestartet'); this.cancelChest() },
       useChest: (chest, next) => this.useChest(chest, next), cancelChest: () => this.cancelChest(),
       stopNavigation: () => {
         this.commands = this.commands.filter(command => typeof command !== 'object' || command.origin?.breed === undefined)
@@ -167,21 +185,22 @@ export class BotController {
         this.runActive = false
         this.navigator.stop()
         this.navigator.restrictTo()
-        this.farm.suspendForSleep(true); this.collector.suspendForSleep(true); this.cook.suspendForSleep(true); this.breeder.suspendForSleep(true)
+        this.farm.suspendForSleep(true); this.lumberjack.suspendForSleep(true); this.collector.suspendForSleep(true); this.cook.suspendForSleep(true); this.breeder.suspendForSleep(true)
       },
       resume: discard => {
-        this.farm.suspendForSleep(false); this.collector.suspendForSleep(false); this.cook.suspendForSleep(false); this.breeder.suspendForSleep(false)
+        this.farm.suspendForSleep(false); this.lumberjack.suspendForSleep(false); this.collector.suspendForSleep(false); this.cook.suspendForSleep(false); this.breeder.suspendForSleep(false)
         const run = this.suspendedRun; this.suspendedRun = null
         if (discard || !run || this.state.status !== 'spawned' || run.session !== this.state.worldSession) return
         if (run.origin?.breed !== undefined && !this.breeder.acceptsNavigation(run.origin.breed)) return
         this.navigator.restrictTo(run.origin?.breed !== undefined ? p => this.breeder.allows(p) : undefined)
+        if (run.origin?.lumberjack !== undefined && !this.lumberjack.acceptsNavigation(run.origin.lumberjack)) return
         if (run.origin?.farm !== undefined && !this.farm.acceptsNavigation(run.origin.farm)) return
         if (run.origin?.cook !== undefined && !this.cook.acceptsNavigation(run.origin.cook)) return
         if (run.origin?.collect !== undefined && !this.collector.acceptsNavigation(run.origin.collect)) return
-        this.navigator.start({ ...run.target, ...((run.origin?.breed !== undefined || run.origin?.farm !== undefined || (run.origin?.cook !== undefined && this.cook.exactNavigation(run.origin.cook))) && run.target.y !== undefined ? { exactY: true } : {}) }, this.now())
+        this.navigator.start({ ...run.target, ...((run.origin?.breed !== undefined || run.origin?.farm !== undefined || run.origin?.lumberjack !== undefined || (run.origin?.cook !== undefined && this.cook.exactNavigation(run.origin.cook))) && run.target.y !== undefined ? { exactY: true } : {}) }, this.now())
         this.runActive = true; this.runOrigin = run.origin
       },
-      busy: () => this.chestBusy || this.farm.inventoryBusy || this.cook.inventoryBusy || this.breeder.inventoryBusy || this.dropWindow !== null
+      busy: () => this.chestBusy || this.farm.inventoryBusy || this.lumberjack.inventoryBusy || this.cook.inventoryBusy || this.breeder.inventoryBusy || this.dropWindow !== null
     })
   }
 
@@ -196,7 +215,7 @@ export class BotController {
       return true
     }
     if (this.commands.length >= 32) return false
-    if (typeof command === 'object' && command.origin?.farm === undefined && command.origin?.collect === undefined && command.origin?.cook === undefined && command.origin?.breed === undefined) this.sleep.manualWork()
+    if (typeof command === 'object' && command.origin?.farm === undefined && command.origin?.lumberjack === undefined && command.origin?.collect === undefined && command.origin?.cook === undefined && command.origin?.breed === undefined) this.sleep.manualWork()
     this.commands.push(command)
     return true
   }
@@ -216,21 +235,23 @@ export class BotController {
         if (command.origin?.breed !== undefined && !this.breeder.acceptsNavigation(command.origin.breed)) continue
         if (command.origin?.cook !== undefined && !this.cook.acceptsNavigation(command.origin.cook)) continue
         if (command.origin?.collect !== undefined && !this.collector.acceptsNavigation(command.origin.collect)) continue
+        if (command.origin?.lumberjack !== undefined && !this.lumberjack.acceptsNavigation(command.origin.lumberjack)) continue
         if (command.origin?.farm !== undefined && !this.farm.acceptsNavigation(command.origin.farm)) continue
         this.previewJob?.cancel()
         // A target from the web UI ends farming; the farmer's own targets keep it running.
-        if (!command.origin) { this.farm.off('UI-Navigation'); this.collector.off('UI-Navigation'); this.cook.off('UI-Navigation'); this.breeder.off('UI-Navigation') }
+        if (!command.origin) { this.farm.off('UI-Navigation'); this.lumberjack.off('UI-Navigation'); this.collector.off('UI-Navigation'); this.cook.off('UI-Navigation'); this.breeder.off('UI-Navigation') }
         if (command.origin?.chest === undefined) this.inventoryActions.cancel()
         this.cancelChest()
         // A new target replaces the running one; report that run as stopped first.
         if (this.runActive) { this.runActive = false; this.endRun(this.runOrigin, 'stopped', 'Neues Ziel gesetzt.') }
         this.navigator.restrictTo(command.origin?.breed !== undefined ? p => this.breeder.allows(p) : undefined)
-        this.navigator.start({ x: command.x, z: command.z, ...(command.y !== undefined ? { y: command.y, ...((command.origin?.breed !== undefined || command.origin?.farm !== undefined || (command.origin?.cook !== undefined && this.cook.exactNavigation(command.origin.cook))) ? { exactY: true } : {}) } : {}) }, this.now())
+        this.navigator.start({ x: command.x, z: command.z, ...(command.y !== undefined ? { y: command.y, ...((command.origin?.breed !== undefined || command.origin?.farm !== undefined || command.origin?.lumberjack !== undefined || (command.origin?.cook !== undefined && this.cook.exactNavigation(command.origin.cook))) ? { exactY: true } : {}) } : {}) }, this.now())
         this.runActive = true; this.runOrigin = command.origin ? { ...command.origin } : null
         this.settleNavigation()
       } else if (command === 'stop_navigation') {
         this.inventoryActions.cancel()
         this.farm.off('Stopp')
+        this.lumberjack.off('Stopp')
         this.collector.off('Stopp')
         this.cook.off('Stopp')
         this.breeder.off('Stopp')
@@ -271,13 +292,13 @@ export class BotController {
           this.navigator.step(send, this.now())
           this.stepDrops(send)
           this.stepChest(send)
-          this.farm.step(send)
+          this.farm.step(send); this.lumberjack.step(send)
           this.collector.step(send)
           this.cook.step(send)
           this.breeder.step(send)
         } else if (this.sleep.preparing) {
           // Finish an already sent chest transfer before changing position; no new jobs start here.
-          this.stepChest(send); this.farm.step(send); this.cook.step(send); this.breeder.step(send)
+          this.stepChest(send); this.farm.step(send); this.lumberjack.step(send); this.cook.step(send); this.breeder.step(send)
         }
         this.state.inventory.expire(this.now())
       }
@@ -349,8 +370,13 @@ export class BotController {
       client.on('error', (error: Error) => { if (active()) this.failed(error.message) })
       client.on('kick', (packet: { message?: string }) => { if (active()) this.failed(packet.message || 'Server kick') })
       client.on('close', () => { if (active()) this.failed('Connection closed') })
-      client.on('start_game', (packet: { entity_id?: bigint | string; player_position: Position; rotation?: { x: number; z: number }; dimension: number | string; block_network_ids_are_hashes?: boolean; current_tick?: bigint }) => {
+      client.on('start_game', (packet: { entity_id?: bigint | string; player_position: Position; rotation?: { x: number; z: number }; dimension: number | string; level_id?: string; world_name?: string; block_network_ids_are_hashes?: boolean; current_tick?: bigint }) => {
         if (!active()) return
+        const world = packet.level_id || packet.world_name
+        if (typeof world === 'string' && world) {
+          if (this.serverWorld !== null && this.serverWorld !== world) this.lumberjack.off('Serverwelt gewechselt')
+          this.serverWorld = world
+        }
         this.conditions.start(packet as { rain_level?: number; lightning_level?: number })
         if (packet.entity_id !== undefined) selfUniqueId = String(packet.entity_id)
         if (typeof packet.block_network_ids_are_hashes === 'boolean') this.state.beginWorld(packet.dimension, packet.block_network_ids_are_hashes)
@@ -538,7 +564,7 @@ export class BotController {
           if (drop && (packet.window_type === 'inventory' || packet.window_type === -1)) {
             drop.windowId = packet.window_id; drop.windowType = packet.window_type
             if (drop.phase === 'opening') drop.phase = 'ready'
-          } else { this.farm.inventoryOpened(packet.window_id, packet.window_type); this.cook.inventoryOpened(packet.window_id, packet.window_type); this.breeder.inventoryOpened(packet.window_id, packet.window_type) }
+          } else { this.farm.inventoryOpened(packet.window_id, packet.window_type); this.lumberjack.inventoryOpened(packet.window_id, packet.window_type); this.cook.inventoryOpened(packet.window_id, packet.window_type); this.breeder.inventoryOpened(packet.window_id, packet.window_type) }
         }
         const job = this.chestJob
         if (!active() || job?.phase !== 'opening' || packet.window_id === undefined) return
@@ -549,6 +575,7 @@ export class BotController {
       client.on('container_close', (packet: { window_id?: string | number }) => {
         if (active() && packet.window_id !== undefined) {
           this.farm.inventoryClosed(packet.window_id)
+          this.lumberjack.inventoryClosed(packet.window_id)
           this.cook.inventoryClosed(packet.window_id)
           this.breeder.inventoryClosed(packet.window_id)
           const drop = this.dropWindow
@@ -667,7 +694,7 @@ export class BotController {
       this.dropWindow = null; window = null
     }
     if (!window) {
-      if (!this.drops.length || this.chestBusy || this.farm.inventoryBusy || this.cook.inventoryBusy || this.breeder.inventoryBusy) return
+      if (!this.drops.length || this.chestBusy || this.farm.inventoryBusy || this.lumberjack.inventoryBusy || this.cook.inventoryBusy || this.breeder.inventoryBusy) return
       const job = this.drops.shift()!
       window = this.dropWindow = { job, phase: 'opening', since: this.now(), windowId: null, windowType: 'inventory' }
       send('interact', { action_id: 'open_inventory', target_entity_id: this.client?.entityId, has_position: false })
@@ -807,6 +834,7 @@ export class BotController {
     if (origin?.breed !== undefined) this.breeder.navigationEnded(origin.breed, status)
     else if (origin?.cook !== undefined) this.cook.navigationEnded(origin.cook, status)
     else if (origin?.collect !== undefined) this.collector.navigationEnded(origin.collect, status)
+    else if (origin?.lumberjack !== undefined) this.lumberjack.navigationEnded(origin.lumberjack, status)
     else if (origin?.farm !== undefined) this.farm.navigationEnded(origin.farm, status)
     else if (origin?.chest !== undefined) this.inventoryActions.navigationEnded(origin.chest, status)
     else this.onNavigationEnd(origin, status, message)
@@ -837,7 +865,7 @@ export class BotController {
   private closeClient () {
     this.inventoryActions.cancel()
     this.sleep.reset(); this.suspendedRun = null; this.conditions.reset()
-    this.farm.suspendForSleep(false); this.collector.suspendForSleep(false); this.cook.suspendForSleep(false); this.breeder.suspendForSleep(false)
+    this.farm.suspendForSleep(false); this.lumberjack.suspendForSleep(false); this.collector.suspendForSleep(false); this.cook.suspendForSleep(false); this.breeder.suspendForSleep(false)
     for (const job of this.deferredChest.splice(0)) job.reject(new Error('Verbindung getrennt.'))
     this.previewJob?.cancel()
     if (this.state.status === 'spawned') this.logChat('event', '', 'Verbindung getrennt')
@@ -848,6 +876,7 @@ export class BotController {
     this.chestJob?.reject(new Error('Verbindung getrennt.'))
     this.chestJob = null
     this.farm.disconnected()
+    this.lumberjack.disconnected()
     this.collector.disconnected()
     this.cook.disconnected()
     this.breeder.disconnected()

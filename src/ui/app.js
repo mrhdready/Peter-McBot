@@ -652,7 +652,7 @@ function renderPlaces () {
 function renderFarmAnchors () {
   const pois = placesEnabled && dimensionNumber(lastDimension) === places.dimension ? places.pois : [];
   const option = (value, label) => { const entry = document.createElement('option'); entry.value = value; entry.textContent = label; return entry; };
-  for (const id of ['farm-anchor', 'collector-anchor', 'cook-anchor']) {
+  for (const id of ['farm-anchor', 'lumberjack-anchor', 'collector-anchor', 'cook-anchor']) {
     const select = byId(id); const chosen = select.value;
     select.replaceChildren(option('', 'Aktuelle Bot-Position'), ...pois.map(poi => option(poi.id, (poiIcons[poi.icon] || '📍') + ' ' + poi.name)));
     select.value = pois.some(poi => poi.id === chosen) ? chosen : '';
@@ -733,6 +733,34 @@ byId('farm-toggle').onclick = async () => {
   } catch (error) { byId('farm-feedback').textContent = (on ? 'Start' : 'Beenden') + ' fehlgeschlagen: ' + error.message; }
   renderFarm();
 };
+let lumberjackState = null;
+let lumberjackPending = false;
+function renderLumberjack () {
+  const job = lumberjackState;
+  if (!job) return;
+  byId('lumberjack-toggle').textContent = job.enabled ? 'Holzfäller beenden' : 'Holzfäller starten';
+  byId('lumberjack-toggle').disabled = lumberjackPending || (!job.enabled && botStatus !== 'spawned');
+  byId('lumberjack-anchor').disabled = job.enabled || lumberjackPending;
+  byId('lumberjack-bamboo').disabled = lumberjackPending;
+  if (!lumberjackPending) byId('lumberjack-bamboo').checked = job.woods?.bamboo ?? true;
+  const until = job.pausedUntil ? ' bis ' + new Date(job.pausedUntil).toLocaleTimeString('de-DE', {hour:'2-digit', minute:'2-digit', second:'2-digit'}) : '';
+  byId('lumberjack-status').textContent = (job.enabled ? job.activity + until + ' – Anker: ' + job.anchor.label + ', Radius ' + job.radius + '.' : 'Holzfäller ist aus.') + (job.lastSummary ? ' Zuletzt: ' + job.lastSummary : '');
+}
+async function lumberjackAction (body) {
+  if (lumberjackPending) return;
+  lumberjackPending = true; renderLumberjack();
+  try {
+    const response = await fetch('/api/lumberjack', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || response.status);
+    lumberjackState = result.lumberjack;
+    byId('lumberjack-feedback').textContent = body.action === 'settings' ? 'Auswahl gespeichert. Begonnene Ernten werden abgeschlossen.' : body.action === 'on' ? 'Holzfäller gestartet.' : 'Holzfäller beendet.';
+  } catch (error) { byId('lumberjack-feedback').textContent = error.message; }
+  finally { lumberjackPending = false; renderLumberjack(); }
+}
+byId('lumberjack-bamboo').onchange = event => lumberjackAction({action:'settings', woods:{bamboo:event.target.checked}});
+byId('lumberjack-toggle').onclick = () => lumberjackAction(lumberjackState?.enabled ? {action:'off'} : {action:'on', place:byId('lumberjack-anchor').value || null});
+
 let breederState = null;
 let breederPending = false;
 let breederPreview = null;
@@ -1411,6 +1439,7 @@ events.onmessage = event => {
   byId('world-light').textContent = Number.isFinite(state.environment?.light) ? 'Licht ≈ ' + state.environment.light + '/15' : 'Licht unbekannt';
   if (state.skin) skinState = state.skin;
   renderSkin();
+  if (state.lumberjack) { lumberjackState = state.lumberjack; renderLumberjack(); }
   if (state.farm) { farmState = state.farm; renderFarm(); }
   if (state.cook) { cookState = state.cook; renderCook(); }
   if (state.breeder) { breederState = state.breeder; renderBreeder(); }

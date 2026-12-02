@@ -20,6 +20,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { CHEST_CONTAINER, nextTransfer, playerContainer, shortName, stackSize, type Move, type Inventory, type Slot, type StackResponse, type TransferStep } from './inventory.js'
 import { CHEST_IDS, chestStandSpot } from './chat-commands.js'
 
+import { WoodSettings, type WoodTypes } from './wood-settings.js'
 import { FarmSettings, CROP_GROUP } from './farm-settings.js'
 import { EYE_HEIGHT } from './pathfinder.js'
 
@@ -35,7 +36,7 @@ export const CROPS: Partial<Record<CropKind, string>> = { wheat: 'wheat_seeds', 
 export const RESERVE: Record<string, number> = { wheat_seeds: 64, carrot: 16, potato: 16, beetroot_seeds: 64, cocoa_beans: 64 }
 /** Harvest items that are stored: wheat, beetroot and poisonous potatoes always, the others above their reserve. */
 export const DEPOSIT = ['wheat', 'poisonous_potato', 'wheat_seeds', 'carrot', 'potato', 'beetroot', 'beetroot_seeds', 'sugar_cane', 'melon_slice', 'melon_block', 'pumpkin', 'cocoa_beans', 'sweet_berries']
-const CROP_LABELS: Record<CropKind, string> = { wheat: 'Weizen', carrots: 'Karotten', potatoes: 'Kartoffeln', beetroot: 'Rote Bete', melon_block: 'Melonen', pumpkin: 'Kürbisse', reeds: 'Zuckerrohr', cocoa: 'Kakao', sweet_berry_bush: 'Süßbeeren' }
+const CROP_LABELS: Record<CropKind, string> = { wheat: 'Weizen', carrots: 'Karotten', potatoes: 'Kartoffeln', beetroot: 'Rote Bete', melon_block: 'Melonen', pumpkin: 'Kürbisse', reeds: 'Zuckerrohr', cocoa: 'Kakao', sweet_berry_bush: 'Süßbeeren', bamboo: 'Bambushalme' }
 export const FARM_RADIUS = 24
 const SCAN_MS = 30000
 export const PAUSE_MS = 60000
@@ -75,7 +76,7 @@ export interface FarmHost {
 export type FarmAnchor = { x: number; z: number; y?: number; label: string }
 export type FarmStatus = {
   enabled: boolean; once: boolean; anchor: FarmAnchor | null; radius: number; activity: string
-  pausedUntil: number | null; lastSummary: string | null; groups: import('./farm-settings.js').FarmGroups
+  pausedUntil: number | null; lastSummary: string | null; groups: import('./farm-settings.js').FarmGroups; woods?: WoodTypes
 }
 type Wait = { done: () => boolean; until: number; each?: (send: Send) => void; resolve: (ok: boolean) => void; reject: (error: Error) => void }
 type Tally = { harvested: Record<CropKind, number>; planted: number; unplanted: number }
@@ -126,16 +127,30 @@ export class Farmer {
   private settings = new FarmSettings()
   private returnBlocked = false
 
-  constructor (private host: FarmHost) {}
+  private woodSettings = new WoodSettings()
+  private dimension: number | string | null = null
 
-  loadSettings (file: string) { this.settings = new FarmSettings(file) }
+  // Both jobs share navigation, acknowledged inventory moves, cancellation and chest handling.
+  constructor (private host: FarmHost, private mode: 'farm' | 'lumberjack' = 'farm') {}
+
+  private get label () { return this.mode === 'lumberjack' ? 'Holzfäller' : 'Farming' }
+  private get depositItems () { return this.mode === 'lumberjack' ? ['bamboo'] : DEPOSIT }
+
+  loadSettings (file: string) {
+    if (this.mode === 'lumberjack') this.woodSettings = new WoodSettings(file)
+    else this.settings = new FarmSettings(file)
+  }
 
   configure (groups: unknown) {
-    this.settings.update(groups)
+    if (this.mode === 'lumberjack') this.woodSettings.update(groups)
+    else this.settings.update(groups)
     this.host.publish()
   }
 
-  private selected (kind: CropKind) { return this.settings.groups[CROP_GROUP[kind]] }
+  private selected (kind: CropKind) {
+    if (kind === 'bamboo') return this.mode === 'lumberjack' && this.woodSettings.woods.bamboo
+    return this.mode === 'farm' && this.settings.groups[CROP_GROUP[kind]]
+  }
 
 
   get radius () { return Math.max(0, Math.min(FARM_RADIUS, this.host.reach - 16)) }
@@ -147,7 +162,9 @@ export class Farmer {
     if (this.radius < 1) return 'Der geladene Bereich ist zu klein zum Farmen.'
     const distance = Math.round(Math.hypot(anchor.x - p.x, anchor.z - p.z))
     if (distance > this.host.reach) return `${anchor.label} ist zu weit weg (${distance} Blöcke).`
+    if (![anchor.x, anchor.z, ...(anchor.y === undefined ? [] : [anchor.y])].every(n => Number.isFinite(n) && Math.abs(n) <= 30000000)) return 'Ungültiger Anker.'
     this.cancel()
+    this.dimension = this.host.state.dimension
     this.host.activate?.()
     this.enabled = true; this.once = once; this.anchor = { ...anchor, ...(anchor.y === undefined && Math.floor(anchor.x) === Math.floor(p.x) && Math.floor(anchor.z) === Math.floor(p.z) ? { y: p.y - EYE_HEIGHT } : {}) }
     this.returnBlocked = false
@@ -155,7 +172,7 @@ export class Farmer {
     this.unplanted = []; this.reported.clear()
     this.setActivity('Startet')
     log(`An${once ? ' (ein Durchgang)' : ''}: Anker ${anchor.label} (${fixed(anchor.x)}, ${fixed(anchor.z)}), Radius ${this.radius}.`)
-    this.onReport(`Farming ${once ? 'einmal' : 'an'}: ${anchor.label}, Radius ${this.radius}.`)
+    this.onReport(`${this.label} ${once ? 'einmal' : 'an'}: ${anchor.label}, Radius ${this.radius}.`)
     return null
   }
 
@@ -167,7 +184,7 @@ export class Farmer {
     this.unplanted = []
     this.setActivity('Aus')
     log('Aus' + (reason ? ': ' + reason : '') + '.')
-    this.onReport('Farming aus' + (reason ? ` (${reason})` : '') + '.')
+    this.onReport(this.label + ' aus' + (reason ? ` (${reason})` : '') + '.')
     return true
   }
 
@@ -218,7 +235,7 @@ export class Farmer {
     else if (paused) activity = 'Pausiert (Chat-Befehl)'
     else if (this.host.state.status !== 'spawned') activity = 'Wartet auf Verbindung'
     return { enabled: this.enabled, once: this.once, anchor: this.anchor && { ...this.anchor }, radius: this.radius, activity,
-      pausedUntil: paused ? this.pausedUntil : null, lastSummary: this.lastSummary, groups: { ...this.settings.groups } }
+      pausedUntil: paused ? this.pausedUntil : null, lastSummary: this.lastSummary, groups: { ...this.settings.groups }, ...(this.mode === 'lumberjack' ? { woods: { ...this.woodSettings.woods } } : {}) }
   }
 
   /** One tick while the bot is spawned: starts a round when due and advances the running wait. */
@@ -232,6 +249,7 @@ export class Farmer {
     if (this.sleepPausedAt !== null) return
     if (this.haltNavigation) { this.haltNavigation = false; this.host.stopNavigation() }
     if (!this.enabled) return
+    if (this.mode === 'lumberjack' && this.host.state.dimension !== this.dimension) { this.off('Welt gewechselt'); return }
     const now = this.host.now()
     if (!this.running) {
       if (now < this.pausedUntil || now < this.nextScanAt || !this.host.state.inventory.known || !this.host.state.position) return
@@ -241,14 +259,14 @@ export class Farmer {
         if (error instanceof Cancelled || this.token !== token) return
         const message = error instanceof Error ? error.message : String(error)
         log('Fehler: ' + message)
-        this.problem('error:' + message, 'Farming-Fehler: ' + message)
+        this.problem('error:' + message, this.label + '-Fehler: ' + message)
       }).finally(() => {
         if (this.token !== token) return
         this.pendingReplants.clear()
         this.running = false
         this.nextScanAt = this.host.now() + SCAN_MS
         if (this.once && this.enabled && !this.returnBlocked) this.off('ein Durchgang erledigt')
-        else if (this.enabled) this.setActivity(this.returnBlocked ? 'Anker nicht erreichbar; wartet' : 'Wartet auf reife Pflanzen')
+        else if (this.enabled) this.setActivity(this.returnBlocked ? 'Anker nicht erreichbar; wartet' : this.mode === 'lumberjack' ? (!this.hasFreeSlot() ? 'Pausiert (Inventar voll)' : 'Wartet auf Bambus') : 'Wartet auf reife Pflanzen')
       })
     }
     const wait = this.wait
@@ -308,7 +326,7 @@ export class Farmer {
   private async walk (x: number, z: number, label: string, y?: number): Promise<string> {
     const token = ++this.navToken
     this.navEnd = null
-    if (!this.host.enqueue({ type: 'navigate', x, z, ...(y === undefined ? {} : { y }), origin: { player: '', label, farm: token } })) return 'busy'
+    if (!this.host.enqueue({ type: 'navigate', x, z, ...(y === undefined ? {} : { y }), origin: { player: '', label, [this.mode]: token } })) return 'busy'
     await this.ticks(130000, () => this.navEnd !== null)
     if (this.navEnd === null) this.host.stopNavigation()
     return this.navEnd ?? 'timeout'
@@ -322,9 +340,9 @@ export class Farmer {
     if (Math.floor(p.x) === Math.floor(anchor.x) && Math.floor(p.z) === Math.floor(anchor.z) &&
       Math.abs(p.y - EYE_HEIGHT - anchor.y!) < .15) { this.returnBlocked = false; return true }
     this.setActivity('Kehrt zum Anker zurück')
-    this.returnBlocked = (await this.walk(Math.floor(anchor.x), Math.floor(anchor.z), 'Farm-Anker', anchor.y)) !== 'arrived'
+    this.returnBlocked = (await this.walk(Math.floor(anchor.x), Math.floor(anchor.z), this.label + '-Anker', anchor.y)) !== 'arrived'
     if (!this.returnBlocked && anchor.y === undefined) anchor.y = this.host.state.position!.y - EYE_HEIGHT
-    if (this.returnBlocked) this.problem('anchor', `Ich komme nicht zum Farm-Anker ${anchor.label}.`)
+    if (this.returnBlocked) this.problem('anchor', `Ich komme nicht zum ${this.label}-Anker ${anchor.label}.`)
     else this.reported.delete('anchor')
     return !this.returnBlocked
   }
@@ -354,7 +372,8 @@ export class Farmer {
       }
     }
     this.reported.delete('full')
-    this.setActivity('Sucht reife Pflanzen')
+    if (this.mode === 'lumberjack') await this.collectBamboo()
+    this.setActivity(this.mode === 'lumberjack' ? 'Sucht Bambus' : 'Sucht reife Pflanzen')
     const centre = { x: anchor.x, y: here().y, z: anchor.z }
     const crops = await this.external(state.ripeCrops(centre, this.radius, undefined, FARM_CROPS.filter(kind => this.selected(kind)))).catch((error: unknown) => {
       if (error instanceof WorldError) { log('Suche nicht möglich: ' + error.message); return [] }
@@ -364,6 +383,8 @@ export class Farmer {
     let remaining: Spot[] = crops
     while (remaining.length) {
       if (!this.hasFreeSlot()) break
+      remaining = remaining.filter(crop => this.selected(crop.kind))
+      if (!remaining.length) break
       const choice = this.standFor(remaining)
       remaining = remaining.filter(crop => !choice.members.includes(crop))
       if (!choice.stand) { log(`Kein Standplatz für (${choice.members[0].x}, ${choice.members[0].y}, ${choice.members[0].z}).`); continue }
@@ -373,8 +394,8 @@ export class Farmer {
     if (this.unplanted.length) await this.fetchSeeds(tally)
     if (this.surplus() > DEPOSIT_THRESHOLD || !this.hasFreeSlot()) await this.deposit()
     if (harvested) {
-      const parts = FARM_CROPS.filter(kind => tally.harvested[kind]).map(kind => `${tally.harvested[kind]} ${CROP_LABELS[kind]}`)
-      const summary = `${parts.join(', ')} geerntet, ${tally.planted} neu gepflanzt` + (this.unplanted.length ? `, ${this.unplanted.length} Stelle(n) ohne Saatgut` : '') + '.'
+      const parts = FARM_CROPS.filter(kind => tally.harvested[kind]).map(kind => `${tally.harvested[kind]} ${kind === 'bamboo' && tally.harvested[kind] === 1 ? 'Bambushalm' : CROP_LABELS[kind]}`)
+      const summary = `${parts.join(', ')} geerntet` + (this.mode === 'lumberjack' ? '' : `, ${tally.planted} neu gepflanzt`) + (this.unplanted.length ? `, ${this.unplanted.length} Stelle(n) ohne Saatgut` : '') + '.'
       this.lastSummary = summary
       log('Runde: ' + summary)
       this.onReport(summary)
@@ -399,6 +420,14 @@ export class Farmer {
       if (!(await this.harvest(crop, centre))) { this.pendingReplants.delete(pendingKey); continue }
       harvested.push(crop)
       tally.harvested[crop.kind]++
+      if (crop.kind === 'bamboo') {
+        // Let the cascade settle, then collect before breaking another stalk with a nearly full inventory.
+        await this.ticks(2000, () => false, send => this.host.navigator.lookAt(send, centre))
+        await this.collectBamboo()
+        harvested.pop()
+        if (!this.hasFreeSlot()) break
+        this.setActivity('Erntet')
+      }
       if (crop.kind === 'cocoa') {
         await this.collect(stand, crop)
         await this.plantAll([crop], tally)
@@ -425,13 +454,19 @@ export class Farmer {
       })
     } else {
       const action = (name: string) => ({ action: name, position: { x: crop.x, y: crop.y, z: crop.z }, face: 1 })
-      const duration = crop.kind === 'melon_block' || crop.kind === 'pumpkin' ? 1600 : crop.kind === 'cocoa' ? 350 : 0
+      const duration = crop.kind === 'melon_block' || crop.kind === 'pumpkin' ? 1600 : crop.kind === 'cocoa' ? 350 : crop.kind === 'bamboo' ? 1500 : 0
       if (duration) {
         if (await this.holdEmpty(centre) === null) return false
-        await this.act(send => this.host.navigator.lookAt(send, centre, { flags: ['block_action'], fields: { block_action: [action('start_break')] } }))
-        await this.ticks(duration, () => state.cropAt(crop.x, crop.y, crop.z)?.kind !== crop.kind,
+        if (crop.kind === 'bamboo' && !state.harvestable(crop.x, crop.y, crop.z)) return false
+        const valid = () => crop.kind !== 'bamboo' || state.harvestable(crop.x, crop.y, crop.z)
+        await this.act(send => this.host.navigator.lookAt(send, centre, { flags: ['block_action'], fields: { block_action: [action(valid() ? 'start_break' : 'abort_break')] } }))
+        await this.ticks(duration, () => !valid() || state.cropAt(crop.x, crop.y, crop.z)?.kind !== crop.kind,
           send => this.host.navigator.lookAt(send, centre, { flags: ['block_action'], fields: { block_action: [action('continue_break')] } }))
-        await this.act(send => this.host.navigator.lookAt(send, centre, { flags: ['block_action'], fields: { block_action: [action('predict_break')] } }))
+        if (crop.kind === 'bamboo' && !state.harvestable(crop.x, crop.y, crop.z)) {
+          await this.act(send => this.host.navigator.lookAt(send, centre, { flags: ['block_action'], fields: { block_action: [action('abort_break')] } }))
+          return false
+        }
+        await this.act(send => this.host.navigator.lookAt(send, centre, { flags: ['block_action'], fields: { block_action: [action(valid() ? 'predict_break' : 'abort_break')] } }))
       } else {
         await this.act(send => this.host.navigator.lookAt(send, centre, { flags: ['block_action'], fields: { block_action: [action('start_break'), action('predict_break')] } }))
       }
@@ -500,6 +535,39 @@ export class Farmer {
       return inventory.slotList()[from] === null ? from : -1
     }
     return -1
+  }
+
+  // Bamboo bases obstruct their column, so collect from safe neighbouring positions as well.
+  private async collectBamboo () {
+    const state = this.host.state
+    const anchor = this.anchor!
+    const skipped = new Set<string>()
+    for (let attempt = 0; attempt < 256 && this.hasFreeSlot(); attempt++) {
+      const drop = nearestDrop(state, (id, item) => !skipped.has(id) && shortName(item.name) === 'bamboo' &&
+        Math.hypot(item.position.x - anchor.x, item.position.z - anchor.z) <= this.radius)
+      if (!drop) return
+      this.setActivity('Sammelt Bambus ein')
+      const [id, item] = drop
+      const column = dropColumn(item)
+      const p = state.position!
+      const spots: Stand[] = []
+      for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
+        const x = column.x + dx; const z = column.z + dz
+        if (Math.hypot(x + .5 - anchor.x, z + .5 - anchor.z) > this.radius) continue
+        for (const feetY of [Math.floor(item.position.y), Math.floor(item.position.y) - .5, Math.floor(item.position.y) - 1]) {
+          if (state.canStandAt(x + .5, z + .5, feetY)) spots.push({ x, z, feetY })
+        }
+      }
+      spots.sort((a, b) => Math.hypot(a.x + .5 - p.x, a.z + .5 - p.z, a.feetY + EYE_HEIGHT - p.y) -
+        Math.hypot(b.x + .5 - p.x, b.z + .5 - p.z, b.feetY + EYE_HEIGHT - p.y))
+      let arrived = false
+      for (const spot of spots) {
+        if (await this.goTo(spot, 'Bambus-Drop')) { arrived = true; break }
+      }
+      if (arrived) await this.ticks(PICKUP_MS, () => state.items.get(id)?.uniqueId !== item.uniqueId,
+        send => this.host.navigator.lookAt(send, state.items.get(id)?.position ?? item.position))
+      if (state.items.get(id)?.uniqueId === item.uniqueId) skipped.add(id)
+    }
   }
 
   // Walks onto the columns of drops around the standing place until they are picked up (at most PICKUP_WALKS walks).
@@ -622,7 +690,7 @@ export class Farmer {
 
   /** Harvest items above the reserve (wheat, beetroot and poisonous potatoes count fully). */
   private surplus (slots = this.host.state.inventory.slotList()) {
-    return DEPOSIT.reduce((sum, name) => sum + Math.max(0, this.count(slots, name) - (RESERVE[name] ?? 0)), 0)
+    return this.depositItems.reduce((sum, name) => sum + Math.max(0, this.count(slots, name) - (RESERVE[name] ?? 0)), 0)
   }
 
   private count (slots: (Slot | null)[], name: string) {
@@ -636,7 +704,7 @@ export class Farmer {
     this.setActivity('Lagert ein')
     const planner: ChestPlanner = (inventory: Inventory, window) => {
       const own = inventory.slotList()
-      for (const name of DEPOSIT) {
+      for (const name of this.depositItems) {
         const excess = this.count(own, name) - (RESERVE[name] ?? 0)
         if (excess <= 0) continue
         const full = own.find(slot => slot && shortName(slot.name) === name)!.name
@@ -645,7 +713,7 @@ export class Farmer {
       return { stop: 'done' } as TransferStep
     }
     const result = await this.visitChests(planner)
-    if (result === null) return this.problem('nochest', 'Keine erreichbare Kiste im Farmbereich zum Einlagern.')
+    if (result === null) return this.problem('nochest', `Keine erreichbare Kiste im ${this.label}-Bereich zum Einlagern.`)
     log(`${result} Gegenstände eingelagert.`)
     this.reported.delete('nochest')
   }

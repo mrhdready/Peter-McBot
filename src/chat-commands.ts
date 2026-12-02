@@ -33,6 +33,7 @@ export class ChatCommands {
     this.prefix = new RegExp('^\\s*@?' + escape(name).replace(/ /g, '\\s+') + '(?:\\s*[,:])?(?:\\s+(.*))?$', 'is')
     bot.onChat = (sender, message) => { void this.handle(sender, message) }
     bot.onNavigationEnd = (origin, status, message) => this.navigationEnded(origin, status, message)
+    bot.lumberjack.onReport = text => this.say(text)
     bot.farm.onReport = text => this.say(text)
     bot.collector.onReport = text => this.say(text)
     bot.cook.onReport = text => this.say(text)
@@ -53,13 +54,13 @@ export class ChatCommands {
       switch (word.toLowerCase()) {
         case 'hallo': case 'hi': case 'hey': return this.say(`Hallo ${sender}!`)
         // Commands that move the bot or use a chest pause farming; it resumes a minute after the last one.
-        case 'go': this.bot.farm.pause(); this.bot.collector.pause(); this.bot.cook.pause(); this.bot.breeder.pause(); return await this.go(sender, argument)
-        case 'come': this.bot.farm.pause(); this.bot.collector.pause(); this.bot.cook.pause(); this.bot.breeder.pause(); return this.come(sender)
+        case 'go': this.bot.farm.pause(); this.bot.lumberjack.pause(); this.bot.collector.pause(); this.bot.cook.pause(); this.bot.breeder.pause(); return await this.go(sender, argument)
+        case 'come': this.bot.farm.pause(); this.bot.lumberjack.pause(); this.bot.collector.pause(); this.bot.cook.pause(); this.bot.breeder.pause(); return this.come(sender)
         case 'find': return await this.find(sender, argument)
         case 'inventory': case 'inv': return this.inventory()
-        case 'give': this.bot.farm.pause(); this.bot.collector.pause(); this.bot.cook.pause(); this.bot.breeder.pause(); return this.give(sender, rest)
-        case 'put': this.bot.farm.pause(); this.bot.collector.pause(); this.bot.cook.pause(); this.bot.breeder.pause(); return await this.put(sender, rest)
-        case 'get': this.bot.farm.pause(); this.bot.collector.pause(); this.bot.cook.pause(); this.bot.breeder.pause(); return await this.get(sender, rest)
+        case 'give': this.bot.farm.pause(); this.bot.lumberjack.pause(); this.bot.collector.pause(); this.bot.cook.pause(); this.bot.breeder.pause(); return this.give(sender, rest)
+        case 'put': this.bot.farm.pause(); this.bot.lumberjack.pause(); this.bot.collector.pause(); this.bot.cook.pause(); this.bot.breeder.pause(); return await this.put(sender, rest)
+        case 'get': this.bot.farm.pause(); this.bot.lumberjack.pause(); this.bot.collector.pause(); this.bot.cook.pause(); this.bot.breeder.pause(); return await this.get(sender, rest)
         case 'farming': case 'farm': return await this.farming(sender, rest)
         case 'collect': return this.collect(rest)
         case 'cook': case 'koch': return await this.cooking(rest)
@@ -319,6 +320,7 @@ export class ChatCommands {
     if (this.bot.breeder.off('Stopp')) { this.bot.enqueue('stop_navigation'); return }
     if (this.bot.cook.off('Stopp')) { this.bot.enqueue('stop_navigation'); return }
     if (this.bot.collector.off('Stopp')) { this.bot.enqueue('stop_navigation'); return }
+    if (this.bot.lumberjack.off('Stopp')) { this.bot.enqueue('stop_navigation'); return }
     if (this.bot.farm.off('Stopp')) { this.bot.enqueue('stop_navigation'); return }
     // A put/get run ends via its navigation or chest callbacks, which report what was moved.
     if (this.bot.inventoryActions.status().busy) { this.bot.enqueue('stop_navigation'); return }

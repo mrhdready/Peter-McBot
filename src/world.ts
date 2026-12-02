@@ -28,7 +28,7 @@ export class WorldError extends Error {
 
 /** Crops the farming mode harvests; each has only the `growth` state (0..7, ripe at 7) in minecraft-data 1.26.60. */
 export const CROP_KINDS = ['wheat', 'carrots', 'potatoes', 'beetroot'] as const
-export const FARM_CROPS = [...CROP_KINDS, 'melon_block', 'pumpkin', 'reeds', 'cocoa', 'sweet_berry_bush'] as const
+export const FARM_CROPS = [...CROP_KINDS, 'melon_block', 'pumpkin', 'reeds', 'cocoa', 'sweet_berry_bush', 'bamboo'] as const
 export type CropKind = typeof FARM_CROPS[number]
 export type Crop = { kind: CropKind; growth: number; direction?: number }
 export const RIPE_GROWTH = 7
@@ -495,6 +495,11 @@ export class ChunkWorld {
   /** Preserve cane bases and stems; block fruit requires an adjacent mature matching stem. */
   harvestable (x: number, y: number, z: number, crop = this.cropAt(x, y, z)): boolean {
     if (!crop) return false
+    if (crop.kind === 'bamboo') {
+      // Only the second block: unknown ground must never be mistaken for the base's support.
+      const support = this.blockNameAt(x, y - 2, z)
+      return this.blockNameAt(x, y - 1, z) === 'minecraft:bamboo' && support !== null && support !== 'minecraft:bamboo'
+    }
     if (crop.kind === 'reeds') return this.blockNameAt(x, y - 1, z) === 'minecraft:reeds'
     if (crop.kind === 'cocoa') return crop.growth === 2
     // The Bedrock palette reserves 0..7, but vanilla berry bushes use stages 0..3.

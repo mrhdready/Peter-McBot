@@ -115,6 +115,43 @@ test('POST /api/farm validates the request, switches farming and the snapshot ca
   assert.equal((await off.json()).farm.enabled, false)
 })
 
+test('lumberjack API validates saved wood switches, starts around the bot, publishes status and stops', async t => {
+  const {EventEmitter} = require('node:events')
+  const client = Object.assign(new EventEmitter(), {entityId:10n,queue () {},close () {}})
+  const bot = new BotController(readConfig({BEDROCK_HOST:'localhost'}), () => client)
+  const web = createWebServer(bot)
+  t.after(() => {bot.stop();web.close()})
+  web.server.listen(0,'127.0.0.1')
+  await once(web.server,'listening')
+  const base = `http://127.0.0.1:${web.server.address().port}`
+  const post = (body, headers = {'Content-Type':'application/json'}) => fetch(base+'/api/lumberjack',{method:'POST',headers,body:JSON.stringify(body)})
+  assert.equal((await post({action:'on'},{})).status,415)
+  assert.equal((await post({action:'on'},{'Content-Type':'application/json',Origin:'https://foreign.example'})).status,403)
+  for (const body of [null, [], {action:'once'}, {action:'settings',woods:{bamboo:'yes'}}, {action:'settings',woods:{bamboo:true,oak:false}}]) assert.equal((await post(body)).status,400)
+  assert.equal((await post({action:'on'})).status,409)
+  const selected = await post({action:'settings',woods:{bamboo:false}})
+  assert.equal(selected.status,202)
+  assert.deepEqual((await selected.json()).lumberjack.woods,{bamboo:false})
+  bot.enqueue('connect');bot.step()
+  client.emit('start_game',{player_position:{x:.5,y:72.62,z:.5},dimension:0})
+  client.emit('spawn')
+  assert.equal((await post({action:'on',place:'missing'})).status,409)
+  bot.farm.start({x:.5,z:.5,label:'Farm'})
+  const started = (await (await post({action:'on'})).json()).lumberjack
+  assert.equal(started.enabled,true)
+  assert.equal(started.radius,24)
+  assert.deepEqual(started.anchor,{x:.5,z:.5,y:71,label:'Bot-Position'})
+  assert.equal(bot.farm.status().enabled,false)
+  const abort = new AbortController()
+  t.after(() => abort.abort())
+  const reader = (await fetch(base+'/api/events',{signal:abort.signal})).body.getReader()
+  const state = JSON.parse(new TextDecoder().decode((await reader.read()).value).replace(/^data: /,''))
+  await reader.cancel()
+  assert.equal(state.lumberjack.enabled,true)
+  assert.deepEqual(state.lumberjack.woods,{bamboo:false})
+  assert.equal((await (await post({action:'off'})).json()).lumberjack.enabled,false)
+})
+
 test('HTTP block search returns bounded nearest world coordinates from known data', { timeout: 10000 }, async t => {
   const bot = new BotController(readConfig({ BEDROCK_HOST: 'localhost' }), () => { throw new Error('unused') })
   const web = createWebServer(bot)
@@ -222,6 +259,10 @@ test('map markers select underground hits, survive map refresh and discard obsol
           path:[{x:state.position.x,y:68,z:state.position.z},{x:target.x+.5,y:68,z:target.z+.5}]})}
       }
       if (url === '/api/farm' && JSON.parse(options.body).action === 'settings') return {ok:true,json:async()=>({farm:{...state.farm,groups:JSON.parse(options.body).groups}})}
+      if (url === '/api/lumberjack') {
+        const body = JSON.parse(options.body)
+        return {ok:true,json:async()=>({lumberjack:{...state.lumberjack,...(body.action === 'settings' ? {woods:body.woods} : {enabled:body.action === 'on'})}})}
+      }
       if (url === '/api/breeder') {
         const body=JSON.parse(options.body)
         if(body.action==='inspect')return {ok:true,json:async()=>({preview:{id:'pen-preview',anchor:{x:.5,y:68,z:.5,dimension:0},columns:[[0,0],[1,0]],cows:6,counted:4}})}
@@ -370,6 +411,21 @@ test('map markers select underground hits, survive map refresh and discard obsol
   await byId('farm-toggle').onclick()
   assert.deepEqual(JSON.parse(requests.at(-1).options.body), { action: 'on', place: null })
   delete state.farm
+
+  state.lumberjack = {enabled:true,anchor:{x:0,z:0,label:'Bambus'},radius:24,activity:'Erntet',woods:{bamboo:true}};
+  events.onmessage({data:JSON.stringify(state)})
+  assert.equal(byId('lumberjack-toggle').textContent,'Holzfäller beenden')
+  assert.equal(byId('lumberjack-bamboo').checked,true)
+  assert.equal(byId('lumberjack-anchor').disabled,true)
+  byId('lumberjack-bamboo').checked = false
+  await byId('lumberjack-bamboo').onchange({target:byId('lumberjack-bamboo')})
+  assert.deepEqual(JSON.parse(requests.at(-1).options.body),{action:'settings',woods:{bamboo:false}})
+  await byId('lumberjack-toggle').onclick()
+  assert.deepEqual(JSON.parse(requests.at(-1).options.body),{action:'off'})
+  byId('lumberjack-anchor').value = 'bamboo-place'
+  await byId('lumberjack-toggle').onclick()
+  assert.deepEqual(JSON.parse(requests.at(-1).options.body),{action:'on',place:'bamboo-place'})
+  delete state.lumberjack
   state.roster = []
   state.players = []
   await publish()

@@ -138,6 +138,17 @@
 <p id="farm-status" role="status">Farming ist aus.</p>
 <p id="farm-feedback" role="status"></p>
 </details>
+<details class="panel" id="lumberjack-panel" open>
+<summary><h2>Holzfäller</h2></summary>
+<div class="skin-fields"><label for="lumberjack-anchor">Anker</label><select id="lumberjack-anchor"><option value="" selected>Aktuelle Bot-Position</option></select></div>
+<fieldset class="farm-groups"><legend>Holzarten</legend>
+<label class="farm-switch"><span>Bambus <small>Zweiten Block abbauen, Basis erhalten</small></span><input id="lumberjack-bamboo" type="checkbox" role="switch" checked><span class="switch-track" aria-hidden="true"></span></label>
+</fieldset>
+<p class="hint">Erntet Bambus ab zwei Blöcken Höhe im Radius von 24 Blöcken, sammelt Drops und lagert Bambus in Kisten ein.</p>
+<div class="actions"><button id="lumberjack-toggle" class="primary" type="button">Holzfäller starten</button></div>
+<p id="lumberjack-status" role="status">Holzfäller ist aus.</p>
+<p id="lumberjack-feedback" role="status"></p>
+</details>
 <details class="panel" id="breeder-panel" open>
 <summary>Züchter</summary>
 <p>Bot ins Gehege stellen, Bereich prüfen und bestätigen. Zäune, Stallwände und geschlossene Tore bilden gemeinsam die Grenze.</p>
@@ -205,6 +216,7 @@
 <h3>Farm</h3>
 <p>„Farming starten“ erntet reifen Weizen, Karotten, Kartoffeln und Rote Bete im Umkreis von bis zu 24 Blöcken um den Anker, sammelt die Drops ein und pflanzt dieselbe Frucht neu. Etwa alle 30 Sekunden sucht der Bot erneut. Was über dem Vorrat (64 Weizensamen, 64 Rote-Bete-Samen, 16 Karotten, 16 Kartoffeln) liegt, kommt in die nächste Kiste im Bereich; Weizen, Rote Bete und giftige Kartoffeln immer. Chat-Befehle wie „go“ oder „come“ pausieren das Farmen für eine Minute, eine Navigation aus der Oberfläche und „Stopp“ beenden es. Im Chat: „Peter farming on [Wegpunkt]“, „farming once“, „farming off“, „farming“ (Status).</p>
 <h3>Collector</h3>
+<p>„Holzfäller starten“ erntet Bambus ab zwei Blöcken Höhe mit leerer Hand. Nur der zweite Block wird abgebaut; die Basis bleibt zum Nachwachsen stehen. Der Bot sammelt die Drops, lagert Bambus wie der Farmer in Kisten ein und kehrt zum Anker zurück. Nach 30 Sekunden beginnt die nächste Suche. Ohne Kistenplatz und bei vollem Inventar wartet er, ohne Items wegzuwerfen. Die Holzarten-Auswahl bleibt gespeichert; nach Programmneustart ist der Job aus. Reconnect in dieselbe Welt setzt ihn fort. Andere Jobs, UI-Navigation und Stopp beenden ihn; Schlaf und Chat-Aufträge pausieren ihn.</p>
 <p>„Koch starten“ nutzt ein vorhandenes brennendes Lagerfeuer oder Seelenlagerfeuer beim gewählten Anker. Bis zu vier Lebensmittel garen gleichzeitig; fremde Belegung bleibt erhalten. Fertige Lebensmittel rund um dieses Feuer werden eingesammelt, auch fremde. Ohne weitere garbare Zutaten und bei leerem Feuer endet der Job mit Meldung. Bei vollem Inventar, fehlendem erreichbarem Feuer oder ausbleibenden Belegungsdaten stoppt er ebenfalls. Bereits aufgelegtes Essen bleibt bei einem Abbruch liegen. Chat-Aufträge pausieren für 60 Sekunden; Schlaf pausiert, Reconnect setzt fort, UI-Navigation und Stopp beenden den Job. Nach Prozessneustart bleibt der Koch aus. Im Chat: „Peter cook on [Wegpunkt]“, „cook off“, „cook“ (Status), alternativ „koch“.</p>
 <p>„Collector starten“ sammelt alle oder exakt die gewählte Item-ID im horizontalen Farmradius um den Anker. „wheat“ und „minecraft:wheat“ gelten gleich. Es gibt keine Höhengrenze; nur sichere bekannte Wege werden benutzt. Nach der Runde kehrt der Bot zum Anker zurück und wartet auf neue Drops. Unerreichbare Drops werden nach 30 Sekunden erneut versucht. Bei vollem Inventar wartet er am Anker, ohne automatisch einzulagern. Farmer, Collector und Koch schließen sich aus. Chat-Aufträge pausieren den Collector für eine Minute; UI-Navigation und Stopp beenden ihn. Im Chat: „Peter collect“, „collect wheat“, „collect off“. Nach Reconnect geht es weiter, nach Prozessneustart bleibt er aus.</p>
 <h3>Umgebungssuche</h3>

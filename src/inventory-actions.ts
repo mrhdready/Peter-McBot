@@ -68,7 +68,7 @@ export class InventoryActions {
     this.busy = true; this.action = action; this.item = item; this.requested = count; this.moved = 0
     this.activity = action === 'give' ? 'Übergabe an Spieler läuft …' : action === 'drop' ? 'Abwerfen läuft …' : 'Suche nahe Kisten …'
     this.lastSummary = ''
-    this.bot.sleep.manualWork(); this.bot.farm.pause(); this.bot.collector.pause(); this.bot.cook.pause(); this.bot.breeder.pause()
+    this.bot.sleep.manualWork(); this.bot.farm.pause(); this.bot.lumberjack.pause(); this.bot.collector.pause(); this.bot.cook.pause(); this.bot.breeder.pause()
   }
 
   beginGive (item: string, count: number | null) { this.begin('give', item, count) }
