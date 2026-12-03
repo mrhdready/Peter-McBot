@@ -78,6 +78,21 @@ const archiveEnabled = false;
 // The "Navigation" view colours the same map canvas with the persistent navigation raster and draws the walked trail.
 const navEnabled = false;
 const navCache = new Map();
+// Automatically detected places (chests, beds …) of one dimension, refreshed with the map tiles.
+let worldPois = {dimension:null, hash:null, pois:[]};
+const worldPoiIcons = {storage:'📦', bed:'🛏️', crafting:'🛠️', cooking:'🔥', magic:'✨'};
+const worldPoiNames = {storage:'Lager', bed:'Bett', crafting:'Werkbank', cooking:'Kochstelle', magic:'Verzauberung/Brauen'};
+// Detected places can be hidden so that many chests do not cover drops; the choice is remembered per browser.
+let showWorldPois = true;
+try { showWorldPois = localStorage.getItem('mc-bot.map-world-pois') !== 'false'; } catch { /* Storage may be blocked; show them. */ }
+byId('map-world-pois').hidden = !navEnabled;
+byId('map-world-pois').ariaPressed = String(showWorldPois);
+byId('map-world-pois').onclick = () => {
+  showWorldPois = !showWorldPois;
+  byId('map-world-pois').ariaPressed = String(showWorldPois);
+  try { localStorage.setItem('mc-bot.map-world-pois', String(showWorldPois)); } catch { /* Keep the current page usable without storage. */ }
+  if (currentMap) updatePins(currentMap);
+};
 if (!navEnabled) byId('world-view-nav').hidden = true;
 // Saved places, navigation history and map pins.
 const placesEnabled = false;
@@ -530,6 +545,9 @@ function pinSpecs (map) {
   if (placesEnabled && places.dimension === mapDimension) {
     for (const poi of places.pois) specs.push({key:'poi:' + poi.id, kind:'poi', x:poi.x + .5, z:poi.z + .5, poi});
   }
+  if (showWorldPois && worldPois.dimension === mapDimension) {
+    for (const poi of worldPois.pois) specs.push({key:'world:' + poi.x + ':' + poi.y + ':' + poi.z, kind:'world', x:poi.x + .5, z:poi.z + .5, world:poi});
+  }
   // One hit pin per X/Z column; hits below each other are chosen via #map-hit-options.
   if (live && searchTab === 'blocks' && searchResult && searchResult.coverage.session === map.coverage.session) {
     const columns = new Map();
@@ -572,6 +590,10 @@ function createPin (spec) {
     return element;
   }
   if (spec.kind === 'hit') { element.textContent = '⛏️'; return element; }
+  if (spec.kind === 'world') {
+    element.className = 'pin pin-center pin-world'; element.textContent = worldPoiIcons[spec.world.kind] || '❔';
+    return element;
+  }
   element.className = spec.kind === 'bot' ? 'pin pin-center' : 'pin pin-pushpin';
   element.textContent = spec.kind === 'bot' ? '🤖' : '📌';
   return element;
@@ -610,6 +632,11 @@ function overlayText (spec) {
     return (poiIcons[spec.poi.icon] || '📍') + ' ' + spec.poi.name + '\nX: ' + spec.poi.x + ', Z: ' + spec.poi.z + (distance ? '\n' + distance : '') + '\n' + hint;
   }
   if (spec.kind === 'item') return '📦 ' + itemText(spec.item) + '\n' + hint;
+  if (spec.kind === 'world') {
+    const poi = spec.world;
+    return (worldPoiIcons[poi.kind] || '❔') + ' ' + (worldPoiNames[poi.kind] || poi.kind) + ' (automatisch erkannt)\nX: ' + poi.x + ', Y: ' + poi.y + ', Z: ' + poi.z +
+      (botPosition && mapDimension === dimensionNumber(lastDimension) ? '\n' + Math.round(Math.hypot(spec.x - botPosition.x, spec.z - botPosition.z)) + ' Blöcke vom Bot entfernt' : '') + '\n' + hint;
+  }
   if (spec.kind === 'bot') {
     return '🤖 Bot\nX: ' + botPosition.x.toFixed(1) + ', Y: ' + botPosition.y.toFixed(1) + ', Z: ' + botPosition.z.toFixed(1) + '\n' + byId('nav-status').textContent;
   }
@@ -649,7 +676,7 @@ function pinAt (clientX, clientY) {
   let best = null; let bestDistance = 20;
   for (const pin of pins.values()) {
     const x = bounds.left + (pin.spec.x - currentMap.x) * scale;
-    const z = bounds.top + (pin.spec.z - currentMap.z) * scale - (pin.spec.kind === 'bot' || pin.spec.kind === 'player' || pin.spec.kind === 'hit' || pin.spec.kind === 'item' ? 0 : 14);
+    const z = bounds.top + (pin.spec.z - currentMap.z) * scale - (pin.spec.kind === 'bot' || pin.spec.kind === 'player' || pin.spec.kind === 'hit' || pin.spec.kind === 'item' || pin.spec.kind === 'world' ? 0 : 14);
     const distance = Math.hypot(clientX - x, clientY - z);
     // Strictly nearer only: on a tie the earlier pin wins, so a place beats the target or bot on the same cell.
     if (distance < bestDistance) { best = pin; bestDistance = distance; }
@@ -1233,7 +1260,7 @@ function applyPointer () {
     const pin = pinAt(event.clientX, event.clientY);
     if (pin) { if (overlayPin !== pin.key) showOverlay(pin.key); }
     else if (overlayPin && lastPointerType !== 'touch') hideOverlay();
-    canvas.style.cursor = pin?.spec.kind === 'poi' || pin?.spec.kind === 'hit' ? 'pointer' : '';
+    canvas.style.cursor = pin?.spec.kind === 'poi' || pin?.spec.kind === 'hit' || pin?.spec.kind === 'world' ? 'pointer' : '';
   }
 }
 canvas.onpointermove = event => {
@@ -1265,7 +1292,7 @@ canvas.onclick = event => {
     if (pin && overlayPin !== pin.key) { showOverlay(pin.key); return; }
     hideOverlay();
     if (pin) { activatePin(pin); return; }
-  } else if (pin?.spec.kind === 'poi' || pin?.spec.kind === 'hit' || pin?.spec.kind === 'item') { activatePin(pin); return; }
+  } else if (pin?.spec.kind === 'poi' || pin?.spec.kind === 'hit' || pin?.spec.kind === 'item' || pin?.spec.kind === 'world') { activatePin(pin); return; }
   const bounds = canvas.getBoundingClientRect();
   selectMapTarget((event.clientX - bounds.left) / bounds.width * currentMap.width, (event.clientY - bounds.top) / bounds.height * currentMap.height);
 };
@@ -1333,6 +1360,17 @@ async function loadTiles (controller) {
     for (const page of pages) {
       manifest.tiles.push(...page.tiles.filter(tile => !tile.empty));
       if (page.error) manifest.error = page.error;
+    }
+  }
+  if (navEnabled) {
+    const params = new URLSearchParams({dimension});
+    const same = worldPois.dimension === dimension && worldPois.hash;
+    const response = await fetch('/api/world/pois?' + params, {signal:controller.signal, headers:same ? {'If-None-Match':'"' + worldPois.hash + '"'} : {}});
+    if (response.status !== 304) {
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error);
+      if (mapRequest !== controller) return;
+      worldPois = {dimension, hash:data.hash, pois:data.pois};
     }
   }
   const visibleTiles = new Map((currentMap?.tiles || []).map(tile => [tile.dimension + ':' + tile.x + ':' + tile.z,tile]));

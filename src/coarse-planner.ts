@@ -65,6 +65,8 @@ export class CoarsePlanner {
   private failure: unknown = null
   private targetChecked = false
   private readonly started: number
+  // Summed step costs of the found path (same units as the live planner's COST_*), set when `step` returns it.
+  cost: number | null = null
 
   constructor (private source: CoarseSource, private dimension: number, private start: TrailNode, private target: Target,
     private blocked: ReadonlySet<string>, now: number) {
@@ -164,6 +166,7 @@ export class CoarsePlanner {
       this.closed.add(id)
       if (this.closed.size > COARSE_MAX_NODES) throw new Error(`Suchlimit der Grobplanung erreicht (${COARSE_MAX_NODES} Knoten).`)
       if (this.reachedTarget(node)) {
+        this.cost = node.g
         const path: TrailNode[] = [{ x: node.x, y: node.y, z: node.z }]
         let cursor: TrailNode = node
         while (this.parents.has(coarseKey(cursor))) { cursor = this.parents.get(coarseKey(cursor))!; path.push({ x: cursor.x, y: cursor.y, z: cursor.z }) }

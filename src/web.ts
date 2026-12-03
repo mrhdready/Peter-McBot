@@ -1,7 +1,9 @@
 import { createServer, type ServerResponse } from 'node:http'
 import type { BotController, Command } from './bot.js'
 import { itemFilter } from './item-collection.js'
-import { WorldError, dimensionId } from './world.js'
+import { POI_KINDS, RESOURCE_GROUPS, WorldError, dimensionId } from './world.js'
+import { CoarsePlanner } from './coarse-planner.js'
+import { EYE_HEIGHT } from './pathfinder.js'
 import { MapArchive } from './map-archive.js'
 import type { NavArchive } from './nav-archive.js'
 import { POI_ICONS, type PlaceStore } from './places.js'
@@ -14,11 +16,35 @@ import { bundledAssetFiles, type ViewerAssets } from './viewer-assets.js'
 import { ENTITY_TEXTURES } from './viewer-entity-models.js'
 import path from 'node:path'
 
+const WORLD_LIMIT = 30000000
+// Largest radius (blocks) of a resource query: at most 17 × 17 chunk files.
+const RESOURCE_RADIUS = 128
+// Integer query parameter: undefined when absent, null when invalid.
+function integer (query: URLSearchParams, key: string, limit = WORLD_LIMIT) {
+  const raw = query.get(key)
+  if (raw === null) return undefined
+  const value = Number(raw)
+  return raw.trim() && Number.isInteger(value) && Math.abs(value) <= limit ? value : null
+}
+// Feet height (fractions allowed): undefined when absent, null when invalid.
+function feet (query: URLSearchParams, key: string) {
+  const raw = query.get(key)
+  if (raw === null) return undefined
+  const value = Number(raw)
+  return raw.trim() && Number.isFinite(value) && value >= -64 && value <= 321 ? value : null
+}
+function queryDimension (query: URLSearchParams) {
+  const dimension = Number(query.get('dimension'))
+  return query.get('dimension')?.trim() && [0, 1, 2].includes(dimension) ? dimension : null
+}
+
 // Optional place store (POIs, navigation history); its revision rides along in SSE.
 export function createWebServer (bot: BotController, archive?: MapArchive, places?: PlaceStore, skins?: SkinStore, viewerAssets?: ViewerAssets, nav?: NavArchive) {
   const assetFiles = () => viewerAssets?.files() ?? bundledAssetFiles()
   const streams = new Set<ServerResponse>()
   let mapClients = 0
+  // One coarse reach estimate at a time; it runs in short slices between ticks.
+  let reaching = false
   let metrics: ReturnType<typeof mapRuntimeMetrics> | null = null
   let metricsAt = 0
   const snapshot = () => JSON.stringify({ ...bot.state.snapshot(), environment: bot.environment(), sleep: bot.sleep.status(), chatRevision: bot.chatRevision, inventoryRevision: bot.state.inventory.revision, inventoryAction: bot.inventoryActions.status(), farm: bot.farm.status(), lumberjack: bot.lumberjack.status(), collector: bot.collector.status(), cook: bot.cook.status(), breeder: bot.breeder.status(), ...(places ? { placesRevision: places.revision } : {}), ...(skins ? { skin: skins.status() } : {}) })
@@ -121,6 +147,85 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
         if (request.headers['if-none-match'] === etag) { response.writeHead(304); response.end(); return }
         reply(200, { ...tile, session })
       }).catch(() => reply(500, { error: 'Navigation archive failed' }))
+    } else if (request.method === 'GET' && request.url?.split('?')[0] === '/api/world/pois') {
+      if (!nav) return reply(404, { error: 'Navigation archive is unavailable' })
+      if (request.url.length > 512) return reply(400, { error: 'Query is too long' })
+      const query = new URL(request.url, 'http://localhost').searchParams
+      const dimension = queryDimension(query)
+      if (dimension === null) return reply(400, { error: 'Invalid dimension' })
+      const x = integer(query, 'x'); const z = integer(query, 'z'); const radius = integer(query, 'radius'); const limit = integer(query, 'limit', 1000)
+      const kind = query.get('kind')
+      if ([x, z, radius, limit].includes(null) || (x === undefined) !== (z === undefined) || (radius !== undefined && (x === undefined || radius! < 1)) ||
+        (limit !== undefined && limit! < 1) || (kind !== null && !POI_KINDS.some(([name]) => name === kind))) return reply(400, { error: 'Invalid place query' })
+      // Without filters the whole list is served with an ETag (the map revalidates it); filtered answers are computed per request.
+      const filtered = [...query.keys()].some(key => key !== 'dimension')
+      void nav.pois(dimension).then(({ pois, hash }) => {
+        if (!filtered) {
+          const etag = '"' + hash + '"'
+          response.setHeader('ETag', etag)
+          if (request.headers['if-none-match'] === etag) { response.writeHead(304); response.end(); return }
+          return reply(200, { dimension, hash, pois: pois.map(([kind, x, y, z]) => ({ kind, x, y, z })) })
+        }
+        let list: Array<{ kind: string; x: number; y: number; z: number; distance?: number }> = pois
+          .filter(p => kind === null || p[0] === kind).map(([kind, x, y, z]) => ({ kind, x, y, z }))
+        if (x !== undefined && z !== undefined) {
+          for (const p of list) p.distance = Math.round(Math.hypot(p.x - x!, p.z - z!) * 10) / 10
+          list = list.filter(p => radius === undefined || p.distance! <= radius!).sort((a, b) => a.distance! - b.distance!)
+        }
+        reply(200, { dimension, total: list.length, pois: limit === undefined ? list : list.slice(0, limit!) })
+      }).catch(() => reply(500, { error: 'Navigation archive failed' }))
+    } else if (request.method === 'GET' && request.url?.split('?')[0] === '/api/world/resources') {
+      if (!nav) return reply(404, { error: 'Navigation archive is unavailable' })
+      if (request.url.length > 512) return reply(400, { error: 'Query is too long' })
+      const query = new URL(request.url, 'http://localhost').searchParams
+      const dimension = queryDimension(query)
+      const x = integer(query, 'x'); const z = integer(query, 'z'); const given = integer(query, 'radius', RESOURCE_RADIUS)
+      const radius = given === undefined ? 64 : given
+      if (dimension === null || x == null || z == null || radius === null || radius < 1) return reply(400, { error: 'Invalid resource query' })
+      // All chunks overlapping the square x ± radius, z ± radius.
+      const minX = Math.floor((x - radius) / 16); const maxX = Math.floor((x + radius) / 16)
+      const minZ = Math.floor((z - radius) / 16); const maxZ = Math.floor((z + radius) / 16)
+      void nav.resources(dimension, minX, minZ, maxX, maxZ).then(chunks => {
+        const totals = Object.fromEntries(RESOURCE_GROUPS.map(([group]) => [group, 0]))
+        for (const chunk of chunks) for (const group in totals) totals[group] += chunk.resources[group]
+        const times = chunks.map(chunk => chunk.observedAt).filter((t): t is number => t !== null)
+        reply(200, {
+          dimension, x, z, radius, chunks: (maxX - minX + 1) * (maxZ - minZ + 1), observed: chunks.length,
+          oldestObservedAt: times.length ? Math.min(...times) : null, newestObservedAt: times.length ? Math.max(...times) : null,
+          totals, perChunk: chunks
+        })
+      }).catch(() => reply(500, { error: 'Navigation archive failed' }))
+    } else if (request.method === 'GET' && request.url?.split('?')[0] === '/api/world/reach') {
+      if (!nav) return reply(404, { error: 'Navigation archive is unavailable' })
+      if (request.url.length > 512) return reply(400, { error: 'Query is too long' })
+      const query = new URL(request.url, 'http://localhost').searchParams
+      const dimension = queryDimension(query)
+      const x = integer(query, 'x'); const z = integer(query, 'z'); const y = feet(query, 'y')
+      const fromX = integer(query, 'fromX'); const fromY = feet(query, 'fromY'); const fromZ = integer(query, 'fromZ')
+      const from = [fromX, fromY, fromZ]
+      if (dimension === null || x == null || z == null || y === null || from.includes(null) ||
+        !(from.every(v => v === undefined) || from.every(v => v !== undefined))) return reply(400, { error: 'Invalid reach query' })
+      const p = bot.state.position
+      let start: { x: number; y: number; z: number }
+      if (fromX !== undefined) start = { x: fromX!, y: fromY!, z: fromZ! }
+      else if (p && bot.state.status === 'spawned' && dimensionId(bot.state.dimension) === dimension) {
+        start = { x: Math.floor(p.x), y: Math.round((p.y - EYE_HEIGHT) * 16) / 16, z: Math.floor(p.z) }
+      } else return reply(400, { error: 'No start: the bot is not in this dimension; give fromX, fromY and fromZ' })
+      if (reaching) return reply(429, { error: 'Another reach estimate is running' })
+      reaching = true
+      let closed = false
+      response.once('close', () => { closed = true })
+      const planner = new CoarsePlanner(nav, dimension, start, { x, z, ...(y === undefined ? {} : { y }) }, new Set(), Date.now())
+      const straight = Math.round(Math.hypot(x - start.x, z - start.z))
+      void (async () => {
+        while (!closed) {
+          const path = planner.step(Date.now())
+          if (path) return reply(200, { dimension, from: start, to: path.at(-1), reachable: true, cost: Math.round(planner.cost! * 10) / 10, steps: path.length - 1, straight })
+          // Search slices are short (≈ 4 ms); yielding keeps the bot tick and other requests running.
+          await new Promise(resolve => setImmediate(resolve))
+        }
+      })().catch(error => reply(200, { dimension, from: start, to: { x, z }, reachable: false, straight, reason: error instanceof Error ? error.message : String(error) }))
+        .finally(() => { reaching = false })
     } else if (request.method === 'GET' && request.url?.split('?')[0] === '/api/blocks') {
       if (request.url.length > 512) return reply(400, { error: 'Query is too long' })
       const query = new URL(request.url, 'http://localhost').searchParams

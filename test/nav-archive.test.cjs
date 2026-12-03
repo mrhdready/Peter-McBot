@@ -194,7 +194,7 @@ test('browser "Navigation" view loads navigation tiles, describes cells and reus
   const { base } = await server(t)
   const page = await fetch(base).then(r => r.text())
   const elements = new Map(); const frames = []; const requests = []
-  let events; let now = 10000; let navPaints = 0; let strokes = 0
+  let events; let now = 10000; let navPaints = 0; let strokes = 0; let poiRequests = 0
   const navHash = 'n1'
   function element (id) {
     const context = new Proxy({}, { get (target, key) {
@@ -229,6 +229,11 @@ test('browser "Navigation" view loads navigation tiles, describes cells and reus
         const cells = Array(256).fill(null); cells[0] = [NAV_WALK, 64]; cells[1] = [NAV_WATER, 63]
         return { ok: true, status: 200, json: async () => ({ dimension: 0, x: 0, z: 0, cells, trail: [[0, 64, 0, [[1, 0, 0]]]], hash: navHash, session: 0 }) }
       }
+      if (url.startsWith('/api/world/pois?')) {
+        poiRequests++
+        if (options.headers['If-None-Match'] === '"p1"') return { status: 304 }
+        return { ok: true, status: 200, json: async () => ({ dimension: 0, hash: 'p1', pois: [{ kind: 'storage', x: 20, y: 64, z: 20 }] }) }
+      }
       return { ok: true, json: async () => ({ blockIds: [] }) }
     } })
   vm.runInContext(page.match(/<script>([\s\S]*?)<\/script>/)[1], browser)
@@ -238,6 +243,15 @@ test('browser "Navigation" view loads navigation tiles, describes cells and reus
   await publish()
   assert.equal(byId('world-view-nav').hidden, false)
   assert.ok(!requests.some(url => url.startsWith('/api/nav/tile?')), 'The block map does not load navigation tiles')
+  const worldPin = () => byId('map-pins').children.find(pin => pin.className === 'pin pin-center pin-world')
+  assert.equal(worldPin()?.textContent, '📦', 'Detected places are pinned on the block map too')
+  assert.equal(poiRequests, 1)
+  assert.equal(byId('map-world-pois').hidden, false)
+  byId('map-world-pois').onclick()
+  assert.equal(byId('map-world-pois').ariaPressed, 'false')
+  assert.equal(worldPin(), undefined, 'The switch hides detected places so drops stay visible')
+  byId('map-world-pois').onclick()
+  assert.equal(worldPin()?.textContent, '📦')
   byId('world-view').value = 'nav'; await byId('world-view').onchange(); await settle(); await settle()
   assert.equal(byId('legend-nav-walk').hidden, false)
   assert.equal(byId('legend-historic').hidden, true)
@@ -257,8 +271,140 @@ test('browser "Navigation" view loads navigation tiles, describes cells and reus
   now += 6000; await publish(); await settle()
   assert.equal(navPaints, painted, 'Unchanged navigation tiles are not rasterized again')
   assert.equal(navRequests(), count, 'Unchanged fingerprints need no request')
+  assert.ok(poiRequests >= 2 && worldPin(), 'Places are revalidated with their fingerprint and stay pinned after a 304')
+  map.onpointermove({ clientX: at(20), clientY: at(20) }); frames.shift()()
+  assert.equal(byId('map-pin-overlay').hidden, false)
+  assert.match(byId('map-pin-overlay').textContent, /Lager \(automatisch erkannt\)\nX: 20, Y: 64, Z: 20/)
   byId('world-view').value = 'map'; await byId('world-view').onchange(); await settle(); await settle()
   assert.equal(byId('legend-nav-walk').hidden, true)
   map.onpointermove({ clientX: at(2), clientY: at(0) }); frames.shift()()
   assert.match(byId('map-info').textContent, /minecraft:stone/, 'Back on the block map')
+})
+
+test('complete columns yield detected places and resource counts; unknown sections yield none', async t => {
+  const world = new WorldState(4)
+  t.after(() => world.resetWorld())
+  world.beginWorld('overworld', true)
+  world.position = { x: .5, y: 70, z: .5 }
+  world.setCenter(world.position)
+  await waitFor(() => world.coverage().ready)
+  const id = name => {
+    assert.ok(registry.blocksByName[name], 'Block exists: ' + name)
+    return registry.blocksByName[name].defaultState
+  }
+  const column = { x: 1, z: 0, sections: new Map(), attempts: new Map(), requests: new Map() }
+  for (let sy = -4; sy <= 19; sy++) column.sections.set(sy, { data: new Uint32Array(8192).fill(id('air')) })
+  const put = (x, y, z, name, layer = 0) => { column.sections.get(Math.floor(y / 16)).data[layer * 4096 + (x << 8) | ((y & 15) << 4) | z] = id(name) }
+  put(1, 64, 1, 'chest'); put(2, 64, 1, 'chest') // double chest
+  put(3, 64, 3, 'bed'); put(3, 64, 4, 'bed') // both bed halves
+  put(5, 70, 5, 'chest') // a second chest further up
+  put(6, 64, 6, 'lit_furnace'); put(7, 64, 7, 'crafting_table'); put(8, 64, 8, 'brewing_stand')
+  for (let x = 0; x < 3; x++) { put(x, 63, 10, 'farmland'); put(x, 64, 10, 'wheat') }
+  put(10, 64, 10, 'oak_log'); put(10, 65, 10, 'oak_log')
+  put(12, 63, 12, 'water'); put(13, 63, 12, 'seagrass'); put(13, 63, 12, 'water', 1)
+  put(14, 64, 14, 'reeds'); put(15, 64, 15, 'bamboo')
+  const features = world.columnFeatures(column)
+  assert.deepEqual(features.pois, [
+    ['storage', 17, 64, 1], ['bed', 19, 64, 3], ['storage', 21, 70, 5], ['cooking', 22, 64, 6], ['crafting', 23, 64, 7], ['magic', 24, 64, 8]
+  ])
+  assert.deepEqual(features.resources, { farmland: 3, crops: 3, logs: 2, bamboo: 1, sugar_cane: 1, water: 2 })
+  column.sections.delete(-4)
+  assert.equal(world.columnFeatures(column), null, 'A missing section anywhere in the column leaves places and resources unknown')
+})
+
+test('places are kept in one index per dimension, replaced by complete observations and served with ETags', async t => {
+  const root = await directory(t)
+  const archive = new NavArchive(root, 'server', 'world', () => 5000)
+  const resources = { farmland: 3, crops: 3, logs: 0, bamboo: 0, sugar_cane: 0, water: 7 }
+  archive.observe({ ...raster(0, 0, 0, null), pois: [['storage', 1, 64, 1], ['bed', 3, 64, 3]], resources }, () => null)
+  archive.observe({ ...raster(-1, 0, 0, null), pois: [['cooking', -5, 64, 2]], resources: { ...resources, water: 0 } }, () => null)
+  await archive.flush()
+  const restarted = new NavArchive(root, 'server', 'world')
+  assert.deepEqual((await restarted.pois(0)).pois, [['cooking', -5, 64, 2], ['storage', 1, 64, 1], ['bed', 3, 64, 3]])
+  assert.deepEqual((await restarted.pois(1)).pois, [])
+  const chunk = await restarted.chunk(0, 0, 0)
+  assert.deepEqual(chunk.resources, resources)
+  assert.equal(chunk.observedAt, 5000, 'Resources count as an observation even without raster cells')
+  // Unknown observations keep the places; a complete one replaces them, so removed blocks disappear.
+  restarted.observe({ ...raster(0, 0, 0, null), pois: null, resources: null }, () => null)
+  restarted.observe({ ...raster(-1, 0, 0, null), pois: [], resources }, () => null)
+  await restarted.flush()
+  const reread = new NavArchive(root, 'server', 'world')
+  assert.deepEqual((await reread.pois(0)).pois, [['storage', 1, 64, 1], ['bed', 3, 64, 3]])
+  assert.deepEqual((await reread.chunk(0, -1, 0)).resources, resources)
+  // Chunk files from before resources were recorded still load.
+  const folder = (await readdir(root))[0]
+  const old = path.join(root, folder, '0', 'nav', '5,5.json')
+  await writeFile(old, JSON.stringify({ dimension: 0, x: 5, z: 5, observedAt: null, cells: Array(256).fill(null), trail: [] }), 'utf8')
+  assert.equal((await reread.chunk(0, 5, 5)).resources, null)
+  // An unreadable index is reported and never overwritten.
+  const index = path.join(root, folder, '0', 'nav', 'pois.json')
+  await writeFile(index, '{"dimension":0,"chunks":{"0,0":[["storage",99,64,1]]}}', 'utf8')
+  const broken = new NavArchive(root, 'server', 'world')
+  broken.observe({ ...raster(0, 0, 0, null), pois: [], resources }, () => null)
+  await assert.rejects(broken.flush(), /Invalid places index/)
+  assert.match(await readFile(index, 'utf8'), /99/)
+})
+
+test('/api/world/pois lists detected places of a dimension with a fingerprint', async t => {
+  const { base, nav } = await server(t)
+  nav.observe({ ...raster(0, 0, 0, null), pois: [['storage', 1, 64, 1]], resources: null }, () => null)
+  const url = base + '/api/world/pois?dimension=0'
+  const first = await fetch(url)
+  const data = await first.json()
+  assert.deepEqual(data.pois, [{ kind: 'storage', x: 1, y: 64, z: 1 }])
+  assert.equal(first.headers.get('etag'), '"' + data.hash + '"')
+  assert.equal((await fetch(url, { headers: { 'If-None-Match': first.headers.get('etag') } })).status, 304)
+  nav.observe({ ...raster(0, 0, 0, null), pois: [], resources: null }, () => null)
+  const emptied = await fetch(url, { headers: { 'If-None-Match': first.headers.get('etag') } })
+  assert.equal(emptied.status, 200)
+  assert.deepEqual((await emptied.json()).pois, [])
+  for (const query of ['', 'dimension=', 'dimension=3']) assert.equal((await fetch(base + '/api/world/pois?' + query)).status, 400)
+  const { base: plain } = await server(t, false)
+  assert.equal((await fetch(plain + '/api/world/pois?dimension=0')).status, 404)
+})
+
+test('world API: places near a point, resources around it and coarse reach estimates', async t => {
+  const { base, nav } = await server(t)
+  const resources = (farmland, water) => ({ farmland, crops: 0, logs: 0, bamboo: 0, sugar_cane: 0, water })
+  nav.observe({ ...raster(0, 0, 0, null), pois: [['storage', 3, 64, 4], ['bed', 10, 64, 0]], resources: resources(5, 1) }, () => null)
+  nav.observe({ ...raster(-1, 0, 0, null), pois: [['storage', -2, 64, 0]], resources: resources(2, 0) }, () => null)
+  nav.observe({ ...raster(5, 5, 0, null), pois: [], resources: resources(100, 100) }, () => null)
+  nav.observe(raster(1, 0), () => null); nav.observe(raster(2, 0), () => null)
+  const json = async query => { const response = await fetch(base + query); return { status: response.status, etag: response.headers.get('etag'), body: await response.json() } }
+
+  const near = await json('/api/world/pois?dimension=0&x=0&z=0&radius=6&kind=storage')
+  assert.equal(near.etag, null, 'Filtered answers carry no ETag')
+  assert.deepEqual(near.body, { dimension: 0, total: 2, pois: [{ kind: 'storage', x: -2, y: 64, z: 0, distance: 2 }, { kind: 'storage', x: 3, y: 64, z: 4, distance: 5 }] })
+  assert.deepEqual((await json('/api/world/pois?dimension=0&x=0&z=0&limit=1')).body, { dimension: 0, total: 3, pois: [{ kind: 'storage', x: -2, y: 64, z: 0, distance: 2 }] })
+  for (const query of ['x=0', 'radius=5', 'x=0&z=0&radius=0', 'kind=chest', 'limit=0', 'limit=1001', 'x=0.5&z=0']) {
+    assert.equal((await json('/api/world/pois?dimension=0&' + query)).status, 400, query)
+  }
+
+  const around = await json('/api/world/resources?dimension=0&x=8&z=8&radius=16')
+  assert.equal(around.status, 200)
+  assert.equal(around.body.chunks, 9)
+  assert.equal(around.body.observed, 2, 'Only completely observed chunks count; chunk 5,5 is outside')
+  assert.deepEqual(around.body.totals, resources(7, 1))
+  assert.equal(typeof around.body.oldestObservedAt, 'number')
+  assert.deepEqual(around.body.perChunk.map(c => [c.x, c.z]), [[-1, 0], [0, 0]])
+  assert.equal((await json('/api/world/resources?dimension=0&x=8&z=8')).body.radius, 64)
+  assert.equal((await json('/api/world/resources?dimension=5&x=0&z=0')).status, 400)
+  for (const query of ['x=0', 'x=0&z=0&radius=129', 'x=0&z=0&radius=0']) {
+    assert.equal((await json('/api/world/resources?dimension=0&' + query)).status, 400, query)
+  }
+
+  const reach = await json('/api/world/reach?dimension=0&x=40&z=0&fromX=0&fromY=64&fromZ=0')
+  assert.equal(reach.body.reachable, true)
+  assert.deepEqual(reach.body.to, { x: 40, y: 64, z: 0 })
+  assert.equal(reach.body.straight, 40)
+  assert.ok(reach.body.steps >= 40 && reach.body.cost >= reach.body.steps, 'Cost uses the planner step costs')
+  const unknown = await json('/api/world/reach?dimension=0&x=200&z=0&fromX=0&fromY=64&fromZ=0')
+  assert.equal(unknown.status, 200)
+  assert.equal(unknown.body.reachable, false)
+  assert.match(unknown.body.reason, /unbekannt/)
+  assert.equal((await json('/api/world/reach?dimension=0&x=40&z=0')).status, 400, 'Without a spawned bot a start is required')
+  for (const query of ['x=40&z=0&fromX=0&fromZ=0', 'x=40&fromX=0&fromY=64&fromZ=0', 'x=40&z=0&y=999&fromX=0&fromY=64&fromZ=0']) {
+    assert.equal((await json('/api/world/reach?dimension=0&' + query)).status, 400, query)
+  }
 })

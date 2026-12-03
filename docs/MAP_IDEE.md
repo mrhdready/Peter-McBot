@@ -93,5 +93,11 @@ Nur lesend, z. B.:
    - Ein gescheiterter Abschnitt sperrt die betroffenen Grobpfad-Knoten nur für diese Navigation. Dauerhaft entfernt werden Trassenknoten weiterhin nur, wenn Live-Daten sie als nicht stehbar zeigen; so löscht z. B. ein Spieler in einer Tür keine Trasse.
    - Am Ende jedes Abschnitts, für den noch kein Folgeabschnitt vorausgeplant werden konnte, bremst der Bot und wartet bis zu 10 s auf Chunks.
    - Die Vorschau (`/api/preview`) plant weiterhin nur innerhalb der geladenen Chunks.
-4. Automatische Orte und Ressourcen
-5. Lesende Welt-API
+4. Automatische Orte und Ressourcen – umgesetzt (`columnFeatures` in `world.ts`, nur vollständig bekannte Spalten). Festlegungen:
+   - Orte liegen je Dimension in einem Index `<dimension>/nav/pois.json` (Chunk → Liste `[art, x, y, z]`), damit Karte und spätere Welt-API sie ohne Laden aller Chunk-Dateien lesen. Arten: `storage`, `bed`, `crafting`, `cooking`, `magic`. Benachbarte Blöcke derselben Art (Bett-Hälften, Doppeltruhen) sind ein Eintrag.
+   - Ressourcen stehen als `resources` (Gruppe → Anzahl) in der Chunk-Datei; Wasser zählt auch Wasser in wassergeflutenen Blöcken. Ältere Dateien ohne Feld laden mit `null`.
+   - `GET /api/world/pois?dimension=N` (ETag) liefert die Orte schon jetzt für die UI; Filter wie `near` folgen in Phase 5.
+5. Lesende Welt-API – umgesetzt. Statt `near=…` nehmen alle Endpunkte `dimension` und Blockkoordinaten `x`/`z`:
+   - `GET /api/world/pois?dimension&x&z[&radius][&kind][&limit]`: Orte nach Abstand sortiert, mit `distance` und `total`. Ohne Filter die ganze Liste mit ETag (für die Karte).
+   - `GET /api/world/resources?dimension&x&z[&radius]`: Radius standardmäßig 64, höchstens 128 Blöcke. Alle Chunks, die das Quadrat x ± radius, z ± radius berühren. Ausgegeben werden `chunks` (Anzahl im Bereich), `observed` (vollständig beobachtet), `totals`, `perChunk` mit `observedAt` sowie ältester und neuester Zeitpunkt.
+   - `GET /api/world/reach?dimension&x&z[&y][&fromX&fromY&fromZ]`: Start ist der Bot, wenn er in dieser Dimension gespawnt ist, sonst muss ein Start angegeben werden. Der Grobplaner läuft in Zeitscheiben, immer nur eine Schätzung gleichzeitig (sonst 429). Antwort: `reachable`, `cost` (Einheiten der `COST_*`), `steps`, `straight` (Luftlinie) oder `reason`.

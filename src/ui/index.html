@@ -25,7 +25,7 @@
 <canvas id="map" width="144" height="144" tabindex="0" aria-label="Draufsicht der Umgebung, Nord oben. Klick oder Enter wählt das Ziel." aria-describedby="map-info" hidden>Die Umgebungskarte benötigt Canvas. Blockkoordinaten sind auch über die Blocksuche verfügbar.</canvas>
 <!-- Pins and their overlay lie above the canvas. -->
 <div id="map-pins" aria-label="Markierungen"></div><div id="map-pin-overlay" class="pin-overlay above" role="tooltip" hidden></div>
-<div id="map-controls" class="overlay controls" hidden><button id="map-home" type="button">Zum Bot</button><button id="map-zoom-in" type="button" aria-label="Karte vergrößern">+</button><button id="map-zoom-out" type="button" aria-label="Karte verkleinern">−</button><label for="map-dimension" class="visually-hidden">Dimension</label><select id="map-dimension"><option value="0">Oberwelt</option><option value="1">Nether</option><option value="2">Ende</option></select></div>
+<div id="map-controls" class="overlay controls" hidden><button id="map-home" type="button">Zum Bot</button><button id="map-zoom-in" type="button" aria-label="Karte vergrößern">+</button><button id="map-zoom-out" type="button" aria-label="Karte verkleinern">−</button><button id="map-world-pois" type="button" aria-pressed="true" title="Automatisch erkannte Orte (Kisten, Betten …) ein- oder ausblenden" hidden>Orte</button><label for="map-dimension" class="visually-hidden">Dimension</label><select id="map-dimension"><option value="0">Oberwelt</option><option value="1">Nether</option><option value="2">Ende</option></select></div>
 <ul class="overlay legend" aria-label="Legende">
 <li><span class="legend-pin" aria-hidden="true">🤖</span>Bot</li>
 <li><span class="legend-pin" aria-hidden="true">📌</span>Ziel</li>

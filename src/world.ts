@@ -19,7 +19,30 @@ export type SurfaceTile = { x: number; z: number; dimension: number; cells: Arra
 // Navigation raster cell per block column: [flags, feet height of the highest standable surface], null while unknown.
 // Flags 0 means known but not passable (for example the ground under a tree trunk).
 export type NavCell = [number, number] | null
-export type NavTile = { x: number; z: number; dimension: number; cells: NavCell[] }
+// pois and resources are null while any section of the column is unknown.
+export type NavTile = { x: number; z: number; dimension: number; cells: NavCell[]; pois: Poi[] | null; resources: Resources | null }
+// Automatically detected function block: kind, block x, y, z. Neighbouring blocks of one kind (bed halves, double chests) are one entry.
+export type PoiKind = 'storage' | 'bed' | 'crafting' | 'cooking' | 'magic'
+export type Poi = [PoiKind, number, number, number]
+export const POI_KINDS: Array<[PoiKind, RegExp]> = [
+  ['storage', /^(?:chest|trapped_chest|barrel|ender_chest|(?:.+_)?copper_chest)$/],
+  ['bed', /^bed$/],
+  ['crafting', /^(?:crafting_table|smithing_table|(?:chipped_|damaged_)?anvil|stonecutter_block|loom|cartography_table|fletching_table|grindstone)$/],
+  ['cooking', /^(?:(?:lit_)?(?:furnace|blast_furnace|smoker)|(?:soul_)?campfire)$/],
+  ['magic', /^(?:enchanting_table|brewing_stand)$/]
+]
+// Block counts per chunk; water also counts the water of waterlogged blocks.
+export const RESOURCE_GROUPS: Array<[string, RegExp]> = [
+  ['farmland', /^farmland$/],
+  ['crops', /^(?:wheat|carrots|potatoes|beetroot)$/],
+  ['logs', /^(?:.*_log|log2?|crimson_stem|warped_stem)$/],
+  ['bamboo', /^bamboo$/],
+  ['sugar_cane', /^reeds$/],
+  ['water', /^(?:flowing_)?water$/]
+]
+export type Resources = Record<string, number>
+const RESOURCE_BASE = 16
+const WATER_CODE = RESOURCE_BASE + RESOURCE_GROUPS.findIndex(([group]) => group === 'water')
 export const NAV_WALK = 1
 export const NAV_WATER = 2
 export const NAV_HAZARD = 4
@@ -57,6 +80,7 @@ export class ChunkWorld {
   // Receives the navigation raster of a changed column together with its surface tile.
   onNavTile: ((tile: NavTile) => void) | null = null
   private dirtySurface = new Set<WorldColumn>()
+  private featureCache: { names: string[]; codes: Uint8Array } | null = null
   private surfaceCache = new WeakMap<object, { names: string[]; sections: Array<[number, Section]>; cells: Array<SurfaceCell | null> }>()
   readonly chunks = new Map<string, WorldColumn>()
   worldError: string | null = null
@@ -404,7 +428,48 @@ export class ChunkWorld {
   private flushSurfaceColumn (column: WorldColumn) {
     if (!this.dirtySurface.delete(column) || (!this.onSurfaceTile && !this.onNavTile) || this.worldDimension === null) return
     this.onSurfaceTile?.({ x: column.x, z: column.z, dimension: this.worldDimension, cells: this.surfaceCells(column) })
-    this.onNavTile?.({ x: column.x, z: column.z, dimension: this.worldDimension, cells: this.navCells(column) })
+    if (this.onNavTile) {
+      const features = this.columnFeatures(column)
+      this.onNavTile({ x: column.x, z: column.z, dimension: this.worldDimension, cells: this.navCells(column), pois: features?.pois ?? null, resources: features?.resources ?? null })
+    }
+  }
+
+  // Feature code per block state: 1.. POI kind (index + 1), RESOURCE_BASE.. resource group, 0 nothing.
+  private featureCodes (): Uint8Array {
+    if (this.featureCache?.names === this.stateNames) return this.featureCache.codes
+    const codes = new Uint8Array(this.stateNames.length)
+    this.stateNames.forEach((full, id) => {
+      const name = full.replace(/^minecraft:/, '')
+      const poi = POI_KINDS.findIndex(([, pattern]) => pattern.test(name))
+      const group = RESOURCE_GROUPS.findIndex(([, pattern]) => pattern.test(name))
+      codes[id] = poi >= 0 ? poi + 1 : group >= 0 ? RESOURCE_BASE + group : 0
+    })
+    this.featureCache = { names: this.stateNames, codes }
+    return codes
+  }
+
+  /** Function blocks and resource counts of a column; null unless every section of the column is known. */
+  private columnFeatures (column: Pick<WorldColumn, 'x' | 'z' | 'sections'>): { pois: Poi[]; resources: Resources } | null {
+    if (!this.blocks) return null
+    for (let sy = this.minY; sy <= this.maxY; sy++) if (!column.sections.has(sy)) return null
+    const codes = this.featureCodes()
+    const pois: Poi[] = []; const counts = RESOURCE_GROUPS.map(() => 0)
+    for (const [sy, section] of column.sections) {
+      if (!section.data) continue
+      for (let i = 0; i < section.data.length; i++) {
+        const code = codes[section.data[i]]
+        if (!code) continue
+        // Layer 1 only holds the water of waterlogged blocks.
+        if (i >= 4096) { if (code === WATER_CODE) counts[code - RESOURCE_BASE]++; continue }
+        if (code >= RESOURCE_BASE) { counts[code - RESOURCE_BASE]++; continue }
+        const kind = POI_KINDS[code - 1][0]
+        const x = column.x * 16 + (i >> 8); const y = sy * 16 + ((i >> 4) & 15); const z = column.z * 16 + (i & 15)
+        if (pois.some(p => p[0] === kind && p[2] === y && Math.abs(p[1] - x) <= 1 && Math.abs(p[3] - z) <= 1)) continue
+        pois.push([kind, x, y, z])
+      }
+    }
+    pois.sort((a, b) => a[1] - b[1] || a[2] - b[2] || a[3] - b[3])
+    return { pois, resources: Object.fromEntries(RESOURCE_GROUPS.map(([group], i) => [group, counts[i]])) }
   }
 
   /**

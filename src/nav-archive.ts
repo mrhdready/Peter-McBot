@@ -1,15 +1,21 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import type { NavCell, NavTile } from './world.js'
+import { POI_KINDS, RESOURCE_GROUPS, type NavCell, type NavTile, type Poi, type Resources } from './world.js'
 
 export type TrailNode = { x: number; y: number; z: number }
 // Offset to a neighbouring trail node: dx/dz in -1..1, dy in -1..1 (1/16 steps).
 export type TrailLink = [number, number, number]
 // A trail node in its chunk file: block x, feet y, block z and its links.
 export type TrailEntry = [number, number, number, TrailLink[]]
-export type NavChunk = { dimension: number; x: number; z: number; observedAt: number | null; cells: NavCell[]; trail: TrailEntry[] }
+export type NavChunk = {
+  dimension: number; x: number; z: number; observedAt: number | null; cells: NavCell[]; trail: TrailEntry[];
+  // Block counts per resource group from the last complete live observation; null before that.
+  resources: Resources | null
+}
 type Entry = { chunk: NavChunk; dirty: boolean }
+// Detected places of one dimension, by chunk "x,z"; a complete live observation replaces the chunk's list.
+type PoiIndex = { dimension: number; chunks: Record<string, Poi[]> }
 
 const fingerprint = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const sameCell = (a: NavCell, b: NavCell) => a === b || Boolean(a && b && a[0] === b[0] && a[1] === b[1])
@@ -17,6 +23,10 @@ const chunkOf = (n: TrailNode) => ({ x: Math.floor(n.x / 16), z: Math.floor(n.z 
 const isFeet = (y: unknown) => typeof y === 'number' && Number.isFinite(y) && y >= -64 && y <= 321
 // A rewritten observedAt alone is persisted at most once a minute.
 const OBSERVED_PRECISION = 60000
+const isPoi = (p: unknown, x: number, z: number) => Array.isArray(p) && p.length === 4 && POI_KINDS.some(([kind]) => kind === p[0]) &&
+  [p[1], p[2], p[3]].every(Number.isInteger) && Math.floor(p[1] / 16) === x && Math.floor(p[3] / 16) === z
+const isResources = (r: unknown) => r === null || (typeof r === 'object' && !Array.isArray(r) &&
+  RESOURCE_GROUPS.every(([group]) => Number.isInteger((r as Resources)[group]) && (r as Resources)[group] >= 0))
 
 /**
  * Follows the bot's standable positions and reports each step between two neighbouring nodes as a trail edge.
@@ -44,6 +54,7 @@ export class TrailRecorder {
  */
 export class NavArchive {
   private cache = new Map<string, Entry>()
+  private poiIndex = new Map<number, { index: PoiIndex; dirty: boolean }>()
   private queue: Promise<void> = Promise.resolve()
   private queued = 0
   private directory: string
@@ -74,10 +85,20 @@ export class NavArchive {
       tile.cells.forEach((cell, i) => {
         if (cell && !sameCell(chunk.cells[i], cell)) { chunk.cells[i] = [cell[0], cell[1]]; changed = true }
       })
-      if (tile.cells.some(Boolean)) {
+      if (tile.cells.some(Boolean) || tile.resources) {
         const now = this.now()
         if (chunk.observedAt === null || now - chunk.observedAt >= OBSERVED_PRECISION) changed = true
         chunk.observedAt = now
+      }
+      if (tile.resources && JSON.stringify(chunk.resources) !== JSON.stringify(tile.resources)) { chunk.resources = { ...tile.resources }; changed = true }
+      if (tile.pois) {
+        const pois = await this.loadPois(tile.dimension)
+        const key = tile.x + ',' + tile.z
+        if (JSON.stringify(pois.index.chunks[key] ?? []) !== JSON.stringify(tile.pois)) {
+          if (tile.pois.length) pois.index.chunks[key] = tile.pois.map(p => [...p] as Poi)
+          else delete pois.index.chunks[key]
+          pois.dirty = true
+        }
       }
       const removed = chunk.trail.filter(([x, y, z]) => standable(x, y, z) === false)
       if (removed.length) {
@@ -125,9 +146,11 @@ export class NavArchive {
     const key = this.key(dimension, x, z)
     let entry = this.cache.get(key)
     if (!entry) {
-      let chunk: NavChunk = { dimension, x, z, observedAt: null, cells: Array(256).fill(null), trail: [] }
+      let chunk: NavChunk = { dimension, x, z, observedAt: null, cells: Array(256).fill(null), trail: [], resources: null }
       try {
         const data = JSON.parse(await readFile(this.filename(key), 'utf8')) as NavChunk
+        // Files from before resources were recorded have none.
+        data.resources ??= null
         if (data.dimension !== dimension || data.x !== x || data.z !== z ||
           !(data.observedAt === null || Number.isFinite(data.observedAt)) ||
           !Array.isArray(data.cells) || data.cells.length !== 256 ||
@@ -136,7 +159,7 @@ export class NavArchive {
           !data.trail.every(n => Array.isArray(n) && n.length === 4 && Number.isInteger(n[0]) && isFeet(n[1]) && Number.isInteger(n[2]) &&
             Math.floor(n[0] / 16) === x && Math.floor(n[2] / 16) === z && Array.isArray(n[3]) &&
             n[3].every(l => Array.isArray(l) && l.length === 3 && Number.isInteger(l[0]) && Math.abs(l[0]) <= 1 && Number.isInteger(l[2]) && Math.abs(l[2]) <= 1 &&
-              typeof l[1] === 'number' && Math.abs(l[1]) <= 1))) throw new Error('Invalid navigation chunk: ' + key)
+              typeof l[1] === 'number' && Math.abs(l[1]) <= 1)) || !isResources(data.resources)) throw new Error('Invalid navigation chunk: ' + key)
         chunk = data
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
@@ -147,12 +170,33 @@ export class NavArchive {
     return entry
   }
 
-  private async save (key: string, entry: Entry) {
+  private async loadPois (dimension: number) {
+    let entry = this.poiIndex.get(dimension)
+    if (entry) return entry
+    const key = `${dimension}/nav/pois`
+    let index: PoiIndex = { dimension, chunks: {} }
+    try {
+      const data = JSON.parse(await readFile(this.filename(key), 'utf8')) as PoiIndex
+      if (data.dimension !== dimension || typeof data.chunks !== 'object' || data.chunks === null || Array.isArray(data.chunks) ||
+        !Object.entries(data.chunks).every(([chunk, list]) => {
+          const match = /^(-?\d+),(-?\d+)$/.exec(chunk)
+          return match && Array.isArray(list) && list.every(p => isPoi(p, Number(match[1]), Number(match[2])))
+        })) throw new Error('Invalid places index: ' + key)
+      index = data
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
+    entry = { index, dirty: false }
+    this.poiIndex.set(dimension, entry)
+    return entry
+  }
+
+  private async save (key: string, entry: { dirty: boolean }, data: unknown) {
     if (!entry.dirty) return
     const filename = this.filename(key)
     await mkdir(path.dirname(filename), { recursive: true })
     const temporary = filename + '.' + randomUUID() + '.tmp'
-    await writeFile(temporary, JSON.stringify(entry.chunk), 'utf8')
+    await writeFile(temporary, JSON.stringify(data), 'utf8')
     await rename(temporary, filename)
     entry.dirty = false
   }
@@ -160,7 +204,8 @@ export class NavArchive {
   /** Writes all changed chunks and keeps at most 128 in memory. Throws when an operation or write failed. */
   async flush (): Promise<void> {
     this.run(async () => {
-      for (const [key, entry] of this.cache) await this.save(key, entry)
+      for (const [key, entry] of this.cache) await this.save(key, entry, entry.chunk)
+      for (const [dimension, entry] of this.poiIndex) await this.save(`${dimension}/nav/pois`, entry, entry.index)
       for (const [key, entry] of this.cache) {
         if (this.cache.size <= 128) break
         if (!entry.dirty) this.cache.delete(key)
@@ -175,6 +220,34 @@ export class NavArchive {
   async tile (dimension: number, x: number, z: number): Promise<NavChunk & { hash: string }> {
     const chunk = await this.chunk(dimension, x, z)
     return { ...chunk, hash: fingerprint([chunk.cells, chunk.trail]) }
+  }
+
+  /** All detected places of a dimension, sorted by chunk, with a fingerprint for ETags. */
+  async pois (dimension: number): Promise<{ pois: Poi[]; hash: string }> {
+    let result = null as Poi[] | null
+    this.run(async () => {
+      const chunks = (await this.loadPois(dimension)).index.chunks
+      result = Object.keys(chunks).sort().flatMap(key => structuredClone(chunks[key]))
+    })
+    await this.queue
+    if (!result) throw new Error(this.error ?? 'Places index unavailable')
+    return { pois: result, hash: fingerprint(result) }
+  }
+
+  /** Resource counts of the chunks in a rectangle (chunk coordinates, inclusive) that have been observed completely. */
+  async resources (dimension: number, minX: number, minZ: number, maxX: number, maxZ: number) {
+    let result = null as Array<{ x: number; z: number; observedAt: number | null; resources: Resources }> | null
+    this.run(async () => {
+      const list: NonNullable<typeof result> = []
+      for (let x = minX; x <= maxX; x++) for (let z = minZ; z <= maxZ; z++) {
+        const chunk = (await this.load(dimension, x, z)).chunk
+        if (chunk.resources) list.push({ x, z, observedAt: chunk.observedAt, resources: { ...chunk.resources } })
+      }
+      result = list
+    })
+    await this.queue
+    if (!result) throw new Error(this.error ?? 'Navigation chunks unavailable')
+    return result
   }
 
   /** The stored knowledge of one chunk (a copy), empty when nothing is known. */

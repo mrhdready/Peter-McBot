@@ -52,6 +52,7 @@ input { min-width: 0; width: 100%; }
 .controls { top: .5rem; right: .5rem; display: flex; gap: .3rem; padding: .3rem; }
 .controls[hidden] { display: none; }
 .controls button, .controls select { padding: .3rem .6rem; }
+.controls button[aria-pressed="false"] { opacity: .6; text-decoration: line-through; }
 .legend { bottom: .5rem; left: .5rem; list-style: none; padding: .35rem .55rem; font-size: .75rem; pointer-events: none;
   display: grid; grid-template-columns: repeat(2, auto); gap: .1rem .8rem; }
 .legend i { display: inline-block; width: .75rem; height: .75rem; margin-right: .35rem; vertical-align: -.1rem; border-radius: 2px; border: 1px solid rgb(255 255 255 / .3); }
@@ -149,6 +150,7 @@ details.panel[open] > summary { margin-bottom: .6rem; }
 [role="tabpanel"][hidden] { display: none; }
 [role="tab"][aria-selected="true"] { border-color: var(--accent); color: var(--accent); }
 .pin-item { font-size: 1.1rem; border-radius: 50%; }
+.pin-world { font-size: 1rem; opacity: .9; }
 .pin-item.selected { background: rgb(17 24 39 / .8); box-shadow: 0 0 0 2px #fff; }
 .farm-groups { border: 0; padding: 0; margin: 1rem 0; min-width: 0; }
 .farm-groups legend { font-weight: 600; margin-bottom: .5rem; }
