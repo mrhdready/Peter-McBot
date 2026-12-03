@@ -15,7 +15,11 @@ const config = readConfig({ BEDROCK_HOST: 'localhost', BOT_NAME: 'Peter Bot' })
 class Client extends EventEmitter {
   entityId = 10n
   sent = []
-  queue (name, params) { this.sent.push([name, params]) }
+  openInventory = true
+  queue (name, params) {
+    this.sent.push([name, params])
+    if (this.openInventory && name === 'interact' && params.action_id === 'open_inventory') this.emit('container_open', {window_id:0,window_type:'inventory'})
+  }
   close () { this.emit('close') }
 }
 
@@ -91,7 +95,7 @@ test('the bot name prefix is case-insensitive, allows @ and a separator, and mus
   await command('ich sag Peter Bot hallo')
   await command('Peter Bot tanz')
   await command('Peter Bot')
-  assert.deepEqual(said(), ['Hallo Alex!', 'Hallo Alex!', 'Befehle: hallo, go <Wegpunkt>, come, find <Block>, inventory, give <Item> [Anzahl], put <Item>|all [Anzahl], get <Item> [Anzahl], farming on|once|off [Wegpunkt], stop', 'Befehle: hallo, go <Wegpunkt>, come, find <Block>, inventory, give <Item> [Anzahl], put <Item>|all [Anzahl], get <Item> [Anzahl], farming on|once|off [Wegpunkt], stop'])
+  assert.deepEqual(said(), ['Hallo Alex!', 'Hallo Alex!', 'Befehle: hallo, go <Wegpunkt>, come, find <Block>, inventory, give <Item> [Anzahl], put <Item>|all [Anzahl], get <Item> [Anzahl], farming on|once|off [Wegpunkt], collect [<Item>|off], cook on|off [Wegpunkt], stop', 'Befehle: hallo, go <Wegpunkt>, come, find <Block>, inventory, give <Item> [Anzahl], put <Item>|all [Anzahl], get <Item> [Anzahl], farming on|once|off [Wegpunkt], collect [<Item>|off], cook on|off [Wegpunkt], stop'])
 })
 
 test('a player gets one command per 2 s; other players are not throttled', async t => {
@@ -105,7 +109,7 @@ test('a player gets one command per 2 s; other players are not throttled', async
 })
 
 test('go resolves waypoints exactly, then by unique prefix, and checks the reach', async t => {
-  const { bot, places, said, command } = setup(t)
+  const { bot, places, said, command, advance } = setup(t)
   await places.add({ name: 'Haus', icon: 'home', x: 3, z: 0, dimension: 0 })
   await places.add({ name: 'Hausboot', icon: 'home', x: 5, z: 0, dimension: 0 })
   await places.add({ name: 'Mine Nord', icon: 'mine', x: 0, z: -4, dimension: 0 })
@@ -119,6 +123,11 @@ test('go resolves waypoints exactly, then by unique prefix, and checks the reach
   assert.deepEqual(said(), ['Wohin? go <Wegpunkt>', 'Mehrdeutig: Haus, Hausboot', 'Wegpunkt "nether" kenne ich nicht.', 'Ferne ist zu weit weg (500 Blöcke).', 'Unterwegs zu Mine Nord (5 Blöcke).'])
   await command('Peter Bot go haus')
   assert.equal(said().at(-1), 'Unterwegs zu Haus (3 Blöcke).')
+  // With persistent navigation knowledge, go also accepts places beyond the loaded radius; come keeps its limit.
+  bot.coarseSource = { async chunk () { throw new Error('unused') } }
+  advance(2000)
+  await command('Peter Bot go ferne')
+  assert.equal(said().at(-1), 'Unterwegs zu Ferne (500 Blöcke).')
 })
 
 test('a chat navigation via come reports replacement, stop and failure; web navigations stay silent', async t => {
@@ -246,7 +255,7 @@ test('inventory packets fill the item totals; drops send one request per item, a
   const request = sent[1].requests[0]
   assert.ok(request.request_id < 0)
   assert.deepEqual(request.actions.map(action => [action.type_id, action.count, action.source.slot_type.container_id, action.source.slot, action.source.stack_id, action.randomly]),
-    [['drop', 64, 'hotbar', 0, 7, false], ['drop', 2, 'inventory', 12, 8, false]])
+    [['drop', 64, 'hotbar', 0, 7, false], ['drop', 2, 'hotbar_and_inventory', 12, 8, false]])
   confirm(client, request, [['hotbar', 0, 0, 0], ['inventory', 12, 3, 11]])
   assert.equal(await done, 66)
   assert.ok(inventory.revision > revision)
@@ -346,6 +355,9 @@ function chestSetup (t, chests, ownItems) {
     requests.push(action)
     assert.equal(action.type_id, 'place')
     const side = container => container === 'container' ? open.slots : own
+    for (const ref of [action.source, action.destination]) {
+      if (ref.slot_type.container_id !== 'container' && ref.slot >= 9) assert.equal(ref.slot_type.container_id, 'hotbar_and_inventory')
+    }
     const from = side(action.source.slot_type.container_id); const to = side(action.destination.slot_type.container_id)
     const source = from[action.source.slot]; const target = to[action.destination.slot]
     assert.ok(source && source.stack === action.source.stack_id && action.count <= source.count, 'Source slot and stack ID match the server')
@@ -403,7 +415,7 @@ test('put clicks the nearest chest, sends an input tick after the click, fills p
   assert.equal(clicks.length, 1)
   assert.equal(clicks[0].next, 'player_auth_input', 'The server handles the click only with a following input packet')
   assert.deepEqual(requests.map(action => [action.source.slot_type.container_id, action.source.slot, action.destination.slot_type.container_id, action.destination.slot, action.count]),
-    [['hotbar', 0, 'container', 0, 4], ['hotbar', 0, 'container', 2, 60], ['inventory', 9, 'container', 2, 4], ['inventory', 9, 'container', 3, 6]])
+    [['hotbar', 0, 'container', 0, 4], ['hotbar', 0, 'container', 2, 60], ['hotbar_and_inventory', 9, 'container', 2, 4], ['hotbar_and_inventory', 9, 'container', 3, 6]])
   assert.equal(last(), '74 dirt in 1 Kiste abgelegt.')
   assert.equal(closes(), 1)
   assert.deepEqual(bot.state.inventory.items(), [{ name: 'minecraft:torch', count: 3 }])
@@ -449,6 +461,44 @@ test('get resolves the item by prefix in the chest, collects from the next chest
   await command('Peter Bot get oak_log')
   await ticks(60, () => !bot.chestBusy && last() === 'Nichts geholt.')
   assert.deepEqual(said().slice(-2), ['Mein Inventar ist voll.', 'Nichts geholt.'])
+})
+
+for (const mode of ['chat', 'ui']) {
+  for (const query of ['wheat', 'minecraft:wheat']) {
+    test(`get ${query} via ${mode} skips seeds and fetches wheat from the next chest`, async t => {
+      const seeds = chestAt(1, 0, 27, { 0: slotItem(300, 64, 60) })
+      const wheat = chestAt(-1, 0, 27, { 0: slotItem(300, 64, 61), 1: slotItem(301, 40, 62) })
+      const { bot, client, command, ticks, clicks, requests } = chestSetup(t, [seeds, wheat], {})
+      client.emit('item_registry', { itemstates: [{ name: 'minecraft:wheat_seeds', runtime_id: 300 }, { name: 'minecraft:wheat', runtime_id: 301 }] })
+      if (mode === 'chat') await command(`Peter Bot get ${query} 30`)
+      else bot.inventoryActions.execute('get', query, 30)
+      await ticks(60, () => !bot.inventoryActions.status().busy)
+      assert.equal(bot.inventoryActions.status().lastSummary, '30 wheat aus 2 Kisten geholt.')
+      assert.deepEqual(clicks.map(click => click.x), [1, -1])
+      assert.equal(requests.length, 1)
+      assert.equal(requests[0].source.slot, 1)
+      assert.deepEqual(bot.state.inventory.items(), [{ name: 'minecraft:wheat', count: 30 }])
+      assert.equal(seeds.slots[0].count, 64)
+      assert.equal(wheat.slots[0].count, 64)
+      assert.equal(wheat.slots[1].count, 10)
+    })
+  }
+}
+
+test('get wheat leaves seeds untouched when no chest contains wheat', async t => {
+  const seeds = chestAt(1, 0, 27, { 0: slotItem(300, 64, 60) })
+  const { bot, client, command, ticks, last, requests } = chestSetup(t, [seeds], {})
+  client.emit('item_registry', { itemstates: [{ name: 'minecraft:wheat_seeds', runtime_id: 300 }, { name: 'minecraft:wheat', runtime_id: 301 }] })
+  await command('Peter Bot get wheat 30')
+  await ticks(60, () => !bot.inventoryActions.status().busy)
+  assert.equal(last(), 'Kein wheat gefunden (1 Kiste durchsucht).')
+  assert.equal(requests.length, 0)
+  assert.deepEqual(bot.state.inventory.items(), [])
+  assert.equal(seeds.slots[0].count, 64)
+  await command('Peter Bot get wheat_seeds 30')
+  await ticks(60, () => !bot.inventoryActions.status().busy)
+  assert.equal(last(), '30 wheat_seeds aus 1 Kiste geholt.')
+  assert.deepEqual(bot.state.inventory.items(), [{ name: 'minecraft:wheat_seeds', count: 30 }])
 })
 
 test('a chest that does not open is skipped; stop during the transfer closes the chest and reports the partial amount', async t => {
@@ -515,4 +565,230 @@ test('farming on/once/off and status via chat; places as anchor, reach check, st
   assert.equal(bot.farm.status().once, true)
   await command('Peter Bot farming off', 'Bea')
   assert.equal(said().at(-1), 'Farming aus.')
+})
+
+
+test('collect starts all or one exact item, replaces the anchor/filter, pauses for manual commands and stops', async t => {
+  const { bot, command, said } = setup(t)
+  await command('Peter Bot collect')
+  assert.equal(bot.collector.status().enabled, true)
+  assert.equal(bot.collector.status().item, null)
+  bot.state.position = { x: 2.5, y: 72.62, z: .5 }
+  await command('Peter Bot collect minecraft:wheat')
+  assert.equal(bot.collector.status().item, 'wheat')
+  assert.equal(bot.collector.status().anchor.x, 2.5)
+  await command('Peter Bot collect <bad>')
+  assert.match(said().at(-1), /Ungültige Item-ID/)
+  assert.equal(bot.collector.status().item, 'wheat')
+  await command('Peter Bot come')
+  assert.match(bot.collector.status().activity, /Pausiert/)
+  await command('Peter Bot collect off')
+  assert.equal(bot.collector.status().enabled, false)
+  await command('Peter Bot collect')
+  await command('Peter Bot stop')
+  assert.equal(bot.collector.status().enabled, false)
+})
+
+test('UI inventory actions reuse chest transfers, lock concurrent chat commands and report partial server totals', async t => {
+  const chest = chestAt(1, 0, 27)
+  const {bot,command,ticks,said} = chestSetup(t,[chest],{0:slotItem(3,5,1),1:slotItem(50,2,2)})
+  bot.inventoryActions.execute('put','minecraft:dirt',10)
+  assert.equal(bot.inventoryActions.status().busy,true)
+  assert.throws(()=>bot.inventoryActions.execute('drop','minecraft:torch',1),/bereits/)
+  await command('Peter Bot get torch 1')
+  assert.equal(said().at(-1),'Es läuft bereits eine Inventaraktion.')
+  await command('Peter Bot give dirt 1')
+  assert.equal(said().at(-1),'Es läuft bereits eine Inventaraktion.')
+  const before = said().length
+  await ticks(60,()=>!bot.inventoryActions.status().busy)
+  assert.equal(bot.inventoryActions.status().moved,5)
+  assert.equal(bot.inventoryActions.status().lastSummary,'Ich hatte nur 5 dirt, in 1 Kiste abgelegt.')
+  assert.equal(said().length,before,'UI progress stays in the UI, not public chat')
+  bot.inventoryActions.execute('get','minecraft:dirt',null)
+  await ticks(60,()=>!bot.inventoryActions.status().busy)
+  assert.equal(bot.inventoryActions.status().moved,5)
+  assert.deepEqual(bot.state.inventory.items(),[{name:'minecraft:dirt',count:5},{name:'minecraft:torch',count:2}])
+})
+
+test('local drops keep position and facing, wait for server confirmation, and report partial amounts', async t => {
+  const {bot,client,advance} = setup(t)
+  client.emit('item_registry',{itemstates:registry})
+  client.emit('inventory_content',{window_id:'inventory',input:[stack(3,5,1),stack(50,2,2)]})
+  bot.navigator.face((name,packet)=>client.queue(name,packet),{x:-4,y:72.62,z:.5})
+  const position = {...bot.state.position}; const yaw = bot.state.yaw
+  bot.inventoryActions.execute('drop','minecraft:dirt',10)
+  bot.enqueue({type:'navigate',x:5,z:0})
+  advance(50)
+  assert.deepEqual(bot.state.position,position)
+  assert.equal(bot.state.yaw,yaw)
+  assert.equal(bot.inventoryActions.status().busy,true)
+  assert.equal(bot.inventoryActions.status().moved,0)
+  const request = lastRequest(client)
+  assert.deepEqual(request.actions.map(action=>action.count),[5])
+  confirm(client,request,[['hotbar',0,0,0]])
+  await settle()
+  assert.equal(bot.inventoryActions.status().busy,false)
+  assert.equal(bot.inventoryActions.status().moved,5)
+  assert.equal(bot.inventoryActions.status().lastSummary,'Nur 5 von 10 dirt abgeworfen.')
+  assert.deepEqual(bot.state.inventory.items(),[{name:'minecraft:torch',count:2}])
+  bot.inventoryActions.execute('drop','minecraft:torch',null)
+  bot.enqueue('stop_navigation'); advance(50); await settle()
+  assert.equal(lastRequest(client),request,'Stop discards a queued drop before it reaches the server')
+  assert.equal(bot.inventoryActions.status().busy,false)
+  assert.match(bot.inventoryActions.status().lastSummary,/Gestoppt/)
+  bot.inventoryActions.execute('drop','minecraft:torch',null)
+  advance(50)
+  assert.deepEqual(lastRequest(client).actions.map(action=>action.count),[2])
+  confirm(client,lastRequest(client),[['hotbar',1,0,0]])
+  await settle()
+  assert.equal(bot.inventoryActions.status().moved,2)
+  assert.deepEqual(bot.state.inventory.items(),[])
+})
+
+test('drop rejection and disconnect release the inventory lock without claiming transferred items', async t => {
+  const {bot,client,advance} = setup(t)
+  client.emit('item_registry',{itemstates:registry})
+  client.emit('inventory_content',{window_id:'inventory',input:[stack(3,5,1)]})
+  bot.inventoryActions.execute('drop','minecraft:dirt',1)
+  advance(50)
+  client.emit('item_stack_response',{responses:[{status:'error',request_id:lastRequest(client).request_id}]})
+  await settle()
+  assert.equal(bot.inventoryActions.status().busy,false)
+  assert.equal(bot.inventoryActions.status().moved,0)
+  assert.match(bot.inventoryActions.status().lastSummary,/abgelehnt/)
+  bot.inventoryActions.execute('drop','minecraft:dirt',1)
+  bot.enqueue('disconnect'); advance(50); await settle()
+  assert.equal(bot.inventoryActions.status().busy,false)
+  assert.match(bot.inventoryActions.status().lastSummary,/getrennt/)
+})
+
+test('stopping a UI chest transfer closes it and preserves the confirmed partial amount', async t => {
+  const {bot,ticks,requests,closes} = chestSetup(t,[chestAt(1,0,27)],{0:slotItem(3,64,1),1:slotItem(3,64,2)})
+  bot.inventoryActions.execute('put','minecraft:dirt',null)
+  await settle()
+  await ticks(40,()=>requests.length>0)
+  bot.enqueue('stop_navigation')
+  await ticks(20,()=>!bot.inventoryActions.status().busy)
+  assert.equal(requests.length,1)
+  assert.equal(closes(),1)
+  assert.equal(bot.inventoryActions.status().moved,64)
+  assert.match(bot.inventoryActions.status().lastSummary,/Abgebrochen.*64 dirt/)
+})
+
+test('a cancelled chest search cannot overwrite the next action when its stale result arrives', async t => {
+  const {bot,client,advance} = setup(t)
+  client.emit('item_registry',{itemstates:registry})
+  client.emit('inventory_content',{window_id:'inventory',input:[stack(3,5,1)]})
+  const searches = []
+  bot.state.searchBlocks = (...args)=>new Promise(resolve=>searches.push({resolve,signal:args[3]}))
+  bot.inventoryActions.execute('get','minecraft:dirt',1)
+  bot.enqueue('stop_navigation'); advance(50)
+  assert.equal(searches[0].signal.aborted,true)
+  bot.inventoryActions.execute('get','minecraft:torch',1)
+  searches[0].resolve({hits:[{x:1,y:71,z:0}],outcome:'found'})
+  await settle()
+  assert.equal(bot.chestBusy,false)
+  assert.equal(bot.inventoryActions.status().item,'torch')
+  assert.equal(bot.inventoryActions.status().busy,true)
+  searches[1].resolve({hits:[],outcome:'unknown'})
+  await settle()
+  assert.equal(bot.inventoryActions.status().busy,false)
+  assert.match(bot.inventoryActions.status().lastSummary,/nicht vollständig geladen/)
+})
+
+
+test('give holds the same inventory lock during navigation and releases it on stop', async t => {
+  const {bot,client,command,advance} = setup(t)
+  client.emit('item_registry',{itemstates:registry})
+  client.emit('inventory_content',{window_id:'inventory',input:[stack(3,5,1)]})
+  bot.state.players.set('7',{name:'Alex',position:{x:6.5,y:72.62,z:.5},uniqueId:'7',uuid:'u'})
+  await command('Peter Bot give dirt 1')
+  assert.equal(bot.inventoryActions.status().busy,true)
+  assert.throws(()=>bot.inventoryActions.execute('put','minecraft:dirt',1),/bereits/)
+  advance(50)
+  bot.enqueue('stop_navigation'); advance(50)
+  assert.equal(bot.inventoryActions.status().busy,false)
+  assert.match(bot.inventoryActions.status().lastSummary,/Übergabe.*abgebrochen/)
+})
+
+test('drops wait for the acknowledged inventory screen and use refreshed stack IDs after a chest visit', async t => {
+  const {bot,client,advance} = setup(t)
+  client.openInventory = false
+  client.emit('item_registry',{itemstates:[{name:'minecraft:feather',runtime_id:288}]})
+  const content = Array(36).fill({network_id:0,count:0})
+  content[9] = stack(288,3,7)
+  client.emit('inventory_content',{window_id:'inventory',input:content})
+  const done = bot.dropItems('minecraft:feather',3)
+  advance(50)
+  assert.equal(client.sent.filter(([name,packet])=>name==='interact'&&packet.action_id==='open_inventory').length,1)
+  assert.equal(lastRequest(client),undefined,'No drop may be sent while the server inventory screen is closed')
+  client.emit('container_open',{window_id:2,window_type:'container'})
+  advance(50)
+  assert.equal(lastRequest(client),undefined,'A chest acknowledgement is not an inventory acknowledgement')
+  client.emit('container_open',{window_id:0,window_type:'inventory'})
+  content[9] = stack(288,3,91)
+  client.emit('inventory_content',{window_id:'inventory',input:content})
+  advance(50)
+  const request = lastRequest(client)
+  assert.deepEqual(request.actions.map(action=>[action.source.slot_type.container_id,action.source.slot,action.source.stack_id,action.count]),[['hotbar_and_inventory',9,91,3]])
+  confirm(client,request,[['hotbar_and_inventory',9,0,0]])
+  assert.equal(await done,3)
+  advance(50)
+  assert.ok(client.sent.some(([name,packet])=>name==='container_close'&&packet.window_id===0))
+  assert.deepEqual(bot.state.inventory.items(),[])
+})
+
+test('stop during inventory opening prevents a delayed acknowledgement from dropping items', async t => {
+  const {bot,client,advance} = setup(t)
+  client.openInventory = false
+  client.emit('item_registry',{itemstates:registry})
+  client.emit('inventory_content',{window_id:'inventory',input:[stack(3,3,1)]})
+  const stopped = assert.rejects(bot.dropItems('minecraft:dirt',1),/Gestoppt/)
+  advance(50)
+  bot.enqueue('stop_navigation'); advance(50)
+  await stopped
+  client.emit('container_open',{window_id:0,window_type:'inventory'})
+  advance(50)
+  assert.equal(lastRequest(client),undefined)
+  assert.ok(client.sent.some(([name,packet])=>name==='container_close'&&packet.window_id===0))
+  assert.equal(bot.state.inventory.items()[0].count,3)
+})
+
+test('unacknowledged inventory opening times out without a drop and a new request can open again', async t => {
+  const {bot,client,advance} = setup(t)
+  client.openInventory = false
+  client.emit('item_registry',{itemstates:registry})
+  client.emit('inventory_content',{window_id:'inventory',input:[stack(3,3,1)]})
+  const timedOut = assert.rejects(bot.dropItems('minecraft:dirt',1),/Inventarfenster nicht geöffnet/)
+  advance(50); advance(3000)
+  await timedOut
+  assert.equal(lastRequest(client),undefined)
+  client.openInventory = true
+  const next = bot.dropItems('minecraft:dirt',1)
+  advance(50)
+  const request = lastRequest(client)
+  client.emit('item_stack_response',{responses:[{status:49,request_id:request.request_id}]})
+  await assert.rejects(next,/Status 49: Quellslot oder Stack-ID ungültig/)
+  assert.equal(bot.state.inventory.items()[0].count,3)
+  advance(50)
+  assert.ok(client.sent.some(([name])=>name==='container_close'))
+})
+
+
+test('cook and koch support status, named anchors, manual pause and stop', async t => {
+  const {bot,command,said,places} = setup(t)
+  await places.add({name:'Küche',x:3,z:2,dimension:0,icon:'home'})
+  await command('Peter Bot cook on Küche')
+  assert.equal(bot.cook.status().enabled, true)
+  assert.equal(bot.cook.status().anchor.label, 'Küche')
+  await command('Peter Bot cook')
+  assert.match(said().at(-1), /Koch:/)
+  await command('Peter Bot come')
+  assert.match(bot.cook.status().activity, /Pausiert/)
+  await command('Peter Bot koch off')
+  assert.equal(bot.cook.status().enabled, false)
+  await command('Peter Bot koch on')
+  assert.equal(bot.cook.status().anchor.label, 'meiner Position')
+  await command('Peter Bot stop')
+  assert.equal(bot.cook.status().enabled, false)
 })

@@ -11,34 +11,88 @@ const flush = () => new Promise(resolve => setImmediate(resolve))
 const item = (networkId, count, stackId) => ({ network_id: networkId, count, metadata: 0, has_stack_id: true, stack_id: stackId, block_runtime_id: 0, extra: { has_nbt: false, can_place_on: [], can_destroy: [] } })
 
 // A bot on a flat floor (y=70, feet at 71) with stubbed crops. The fake server breaks a ripe crop on stop_break (and drops
-// the queued items), hands drops to the bot when an input packet stands on their column, and grows wheat after a top-face click.
-function setup (t, { inventory = [item(300, 5, 11)] } = {}) {
+// the queued items), hands drops to the bot when an input packet stands on their column, and plants the held seed after a top-face click.
+function setup (t, { inventory = [item(300, 5, 11)], openInventory = true, moveStatus = 'ok' } = {}) {
   let time = 1000
+  const serverSlots = Array.from({ length: 36 }, (_, i) => inventory[i] ?? { network_id: 0 })
   const crops = new Map()
+  const blocks = new Map()
   const drops = []
   const pickups = []
   let bot
+  let inventoryOpen = false
   class FarmClient extends EventEmitter {
     entityId = 10n
     sent = []
+    acknowledgeInventory (windowType = 'inventory') {
+      inventoryOpen = true
+      this.emit('container_open', { window_id: 0, window_type: windowType })
+    }
     queue (name, params) {
       this.sent.push([name, params])
+      if (name === 'interact' && params.action_id === 'open_inventory' && openInventory) queueMicrotask(() => {
+        this.acknowledgeInventory()
+      })
+      if (name === 'container_close') {
+        inventoryOpen = false
+        this.emit('container_close', { window_id: params.window_id })
+      }
+      if (name === 'item_stack_request') queueMicrotask(() => {
+        const request = params.requests[0]
+        const action = request.actions[0]
+        assert.ok(inventoryOpen, 'BDS requires an acknowledged inventory screen before moving stacks')
+        if (moveStatus !== 'ok') {
+          this.emit('item_stack_response', { responses: [{ status: moveStatus, request_id: request.request_id }] })
+          return
+        }
+        for (const ref of [action.source, action.destination]) {
+          assert.equal(ref.slot_type.container_id, ref.slot < 9 ? 'hotbar' : 'hotbar_and_inventory')
+          assert.equal(ref.stack_id, serverSlots[ref.slot].stack_id ?? 0)
+        }
+        const from = action.source.slot; const to = action.destination.slot
+        if (action.type_id === 'swap') [serverSlots[from], serverSlots[to]] = [serverSlots[to], serverSlots[from]]
+        else {
+          assert.equal(action.type_id, 'place')
+          assert.equal(action.count, serverSlots[from].count)
+          serverSlots[to] = { ...serverSlots[from], count: (serverSlots[to].count ?? 0) + action.count, stack_id: 1000 + to }
+          serverSlots[from] = { network_id: 0 }
+        }
+        this.emit('item_stack_response', { responses: [{ status: 'ok', request_id: request.request_id, containers: [{
+          slot_type: { container_id: 'hotbar_and_inventory' },
+          slots: [from, to].map(slot => ({ slot, count: serverSlots[slot].count ?? 0, item_stack_id: serverSlots[slot].stack_id ?? 0 }))
+        }] }] })
+      })
       if (name === 'player_auth_input') {
         for (const action of params.block_action ?? []) {
           const p = action.position
-          if (action.action === 'stop_break' && crops.get(key(p.x, p.y, p.z))?.growth === 7) {
+          if (action.action === 'stop_break' && crops.has(key(p.x, p.y, p.z))) {
+            if (crops.get(key(p.x, p.y, p.z)).kind === 'bamboo') {
+              for (let y = p.y + 1; crops.get(key(p.x, y, p.z))?.kind === 'bamboo'; y++) crops.delete(key(p.x, y, p.z))
+            }
             crops.delete(key(p.x, p.y, p.z))
             for (const drop of drops.splice(0)) this.emit('add_item_entity', drop)
+            this.emit('harvest', p)
           }
         }
         for (const [id, entity] of bot.state.items) {
-          if (Math.floor(entity.position.x) !== Math.floor(params.position.x) || Math.floor(entity.position.z) !== Math.floor(params.position.z)) continue
+          const bamboo = entity.name === 'minecraft:bamboo'
+          if (bamboo ? Math.abs(entity.position.x - params.position.x) > 1.1 || Math.abs(entity.position.z - params.position.z) > 1.1
+            : Math.floor(entity.position.x) !== Math.floor(params.position.x) || Math.floor(entity.position.z) !== Math.floor(params.position.z)) continue
           pickups.push(id)
           this.emit('take_item_entity', { runtime_entity_id: BigInt(id), target: 10n })
         }
       }
       const data = name === 'inventory_transaction' ? params.transaction.transaction_data : null
-      if (data?.action_type === 'click_block' && data.face === 1) crops.set(key(data.block_position.x, data.block_position.y + 1, data.block_position.z), { kind: 'wheat', growth: 0 })
+      if (data?.action_type === 'click_block') {
+        const at = data.block_position
+        const bush = crops.get(key(at.x, at.y, at.z))
+        if (bush?.kind === 'sweet_berry_bush') bush.growth = 1
+        if (data.held_item.network_id === 305 && data.face !== 1) {
+          const [dx, dz, direction] = {2:[0,-1,0], 3:[0,1,2], 4:[-1,0,3], 5:[1,0,1]}[data.face]
+          crops.set(key(at.x + dx, at.y, at.z + dz), {kind:'cocoa', growth:0, direction})
+        }
+      }
+      if (data?.action_type === 'click_block' && data.face === 1) crops.set(key(data.block_position.x, data.block_position.y + 1, data.block_position.z), { kind: data.held_item.network_id === 303 ? 'beetroot' : 'wheat', growth: 0 })
     }
     close () { this.emit('close') }
   }
@@ -47,20 +101,20 @@ function setup (t, { inventory = [item(300, 5, 11)] } = {}) {
   t.after(() => bot.stop())
   bot.enqueue('connect'); bot.step()
   const client = clients[0]
-  client.emit('start_game', { player_position: { x: .5, y: 72.62, z: .5 }, dimension: 0 })
+  client.emit('start_game', { player_position: { x: .5, y: 72.62, z: .5 }, dimension: 0, level_id:'test-world' })
   client.emit('spawn')
-  client.emit('item_registry', { itemstates: [{ name: 'minecraft:wheat_seeds', runtime_id: 300 }, { name: 'minecraft:wheat', runtime_id: 301 }, { name: 'minecraft:dirt', runtime_id: 302 }] })
+  client.emit('item_registry', { itemstates: [{ name: 'minecraft:wheat_seeds', runtime_id: 300 }, { name: 'minecraft:wheat', runtime_id: 301 }, { name: 'minecraft:dirt', runtime_id: 302 }, { name: 'minecraft:beetroot_seeds', runtime_id: 303 }, { name: 'minecraft:beetroot', runtime_id: 304 }, { name: 'minecraft:cocoa_beans', runtime_id: 305 }, { name: 'minecraft:bamboo', runtime_id: 306 }] })
   client.emit('inventory_content', { window_id: 'inventory', input: Array.from({ length: 36 }, (_, i) => inventory[i] ?? { network_id: 0 }) })
   bot.state.terrain = new Terrain((x, y, z) => Math.abs(x) < 10 && Math.abs(z) < 10 ? { boxes: y === 70 ? [[0, 0, 0, 1, 1, 1]] : [], support: y === 70 } : null)
   bot.state.planningTerrain = bot.state.terrain
   bot.state.chunks.set('0:0', { x: 0, z: 0, sections: new Map(), attempts: new Map(), requests: new Map() })
   bot.state.cropAt = (x, y, z) => crops.get(key(x, y, z)) ?? null
-  bot.state.blockNameAt = (x, y, z) => crops.has(key(x, y, z)) ? 'minecraft:wheat' : y === 70 ? 'minecraft:farmland' : 'minecraft:air'
+  bot.state.blockNameAt = (x, y, z) => blocks.get(key(x, y, z)) ?? (crops.has(key(x, y, z)) ? 'minecraft:' + crops.get(key(x, y, z)).kind : y === 70 ? 'minecraft:farmland' : 'minecraft:air')
   bot.state.blockRuntimeIdAt = () => 1
   let scans = 0
-  bot.state.ripeCrops = async () => {
+  bot.state.ripeCrops = async (anchor, radius, signal, kinds) => {
     scans++
-    return [...crops].filter(([, crop]) => crop.growth === 7).map(([at, crop]) => { const [x, y, z] = at.split(':').map(Number); return { x, y, z, kind: crop.kind } })
+    return [...crops].filter(([at, crop]) => (!kinds || kinds.includes(crop.kind)) && bot.state.harvestable(...at.split(':').map(Number), crop)).map(([at, crop]) => { const [x, y, z] = at.split(':').map(Number); return { x, y, z, kind: crop.kind, ...(crop.direction === undefined ? {} : {direction:crop.direction}) } })
   }
   const reports = []
   bot.farm.onReport = text => reports.push(text)
@@ -70,7 +124,7 @@ function setup (t, { inventory = [item(300, 5, 11)] } = {}) {
     return done()
   }
   const blockActions = () => client.sent.filter(([name, params]) => name === 'player_auth_input' && params.block_action).map(([, params]) => params.block_action.map(action => action.action))
-  return { bot, client, clients, crops, drops, pickups, reports, run, blockActions, scans: () => scans, now: () => time }
+  return { bot, client, clients, crops, blocks, drops, pickups, reports, run, blockActions, scans: () => scans, now: () => time }
 }
 
 test('one round harvests a 3×3 cluster with block actions, collects the drop, replants after abort_break and reports once', async t => {
@@ -153,10 +207,480 @@ test('a disconnect ends the running action but keeps farming on; it continues af
   // Reconnect: the retry creates a new client; the round starts again once the inventory is known.
   assert.ok(await run(() => clients.length === 2, 100))
   const client = clients[1]
-  client.emit('start_game', { player_position: { x: .5, y: 72.62, z: .5 }, dimension: 0 })
+  client.emit('start_game', { player_position: { x: .5, y: 72.62, z: .5 }, dimension: 0, level_id:'test-world' })
   client.emit('spawn')
   client.emit('item_registry', { itemstates: [{ name: 'minecraft:wheat_seeds', runtime_id: 300 }] })
   client.emit('inventory_content', { window_id: 'inventory', input: Array.from({ length: 36 }, (_, i) => i === 0 ? item(300, 5, 11) : { network_id: 0 }) })
   crops.clear()
   assert.ok(await run(() => scans() === 2, 20), 'Farming resumes after the spawn without waiting for the scan interval')
+})
+
+test('beetroot is replanted with its seeds and counts only seeds above 64 plus all fruit as surplus', async t => {
+  const { bot, client, crops, reports, run } = setup(t, { inventory: [item(303, 64, 11), item(303, 1, 12), item(304, 8, 13)] })
+  crops.set(key(1, 71, 1), { kind: 'beetroot', growth: 7 })
+  crops.set(key(2, 71, 1), { kind: 'beetroot', growth: 3 })
+  bot.farm.start({ x: .5, z: .5, label: 'Bot' }, true)
+  assert.ok(await run(() => !bot.farm.status().enabled))
+  assert.deepEqual(crops.get(key(1, 71, 1)), { kind: 'beetroot', growth: 0 })
+  assert.deepEqual(crops.get(key(2, 71, 1)), { kind: 'beetroot', growth: 3 })
+  assert.ok(reports.includes('1 Rote Bete geerntet, 1 neu gepflanzt.'))
+  const click = client.sent.find(([name]) => name === 'inventory_transaction')[1].transaction.transaction_data
+  assert.equal(click.held_item.network_id, 303)
+  const { RESERVE, DEPOSIT } = require('../dist/farming.js')
+  assert.equal(RESERVE.beetroot_seeds, 64)
+  assert.equal(RESERVE.beetroot, undefined)
+  assert.ok(DEPOSIT.includes('beetroot_seeds'))
+  assert.ok(DEPOSIT.includes('beetroot'))
+  assert.equal(bot.farm.surplus(), 9, 'Eight fruit and one seed above the reserve may be stored')
+})
+
+
+test('sugar cane harvesting preserves the base and returns to the anchor after the round', async t => {
+  const {bot, crops, run} = setup(t)
+  for (const y of [71, 72, 73]) crops.set(key(3, y, 0), {kind:'reeds', growth:0})
+  bot.farm.configure({field:false, blocks:false, cane:true, cocoa:false, berries:false})
+  bot.farm.start({x:.5, z:.5, label:'Basis'}, true)
+  assert.ok(await run(() => !bot.farm.status().enabled))
+  assert.deepEqual(crops.get(key(3, 71, 0)), {kind:'reeds', growth:0})
+  assert.equal(crops.has(key(3, 72, 0)), false)
+  assert.equal(crops.has(key(3, 73, 0)), false)
+  assert.equal(Math.floor(bot.state.position.x), 0)
+  assert.equal(Math.floor(bot.state.position.z), 0)
+  assert.ok(Math.abs(bot.state.position.y - 72.62) < .08)
+  assert.equal(bot.farm.status().lastSummary, '2 Zuckerrohr geerntet, 0 neu gepflanzt.')
+})
+
+test('only enabled groups are harvested; disabling a group completes the started harvest and replant', async t => {
+  const {bot, client, crops, run} = setup(t)
+  crops.set(key(0,71,1), {kind:'wheat', growth:7})
+  crops.set(key(1,71,1), {kind:'wheat', growth:7})
+  crops.set(key(2,72,1), {kind:'reeds', growth:0})
+  crops.set(key(2,71,1), {kind:'reeds', growth:0})
+  client.once('harvest', () => bot.farm.configure({field:false, blocks:false, cane:false, cocoa:false, berries:false}))
+  bot.farm.start({x:.5,z:.5,label:'Basis'}, true)
+  assert.ok(await run(() => !bot.farm.status().enabled))
+  assert.equal(crops.get(key(0,71,1)).growth, 0, 'The started harvest is replanted')
+  assert.equal(crops.get(key(1,71,1)).growth, 7, 'The next target is left alone')
+  assert.ok(crops.has(key(2,72,1)), 'Disabled cane is untouched')
+})
+
+test('ripe berries are picked by interaction without breaking or planting the bush', async t => {
+  const {bot, crops, client, run, blockActions} = setup(t)
+  crops.set(key(1,71,0), {kind:'sweet_berry_bush', growth:3})
+  crops.set(key(2,71,0), {kind:'sweet_berry_bush', growth:2})
+  bot.farm.configure({field:false, blocks:false, cane:false, cocoa:false, berries:true})
+  bot.farm.start({x:.5,z:.5,label:'Basis'}, true)
+  assert.ok(await run(() => !bot.farm.status().enabled))
+  assert.equal(crops.get(key(1,71,0)).growth, 1)
+  assert.equal(crops.get(key(2,71,0)).growth, 2)
+  assert.deepEqual(blockActions(), [])
+  const clicks = client.sent.filter(([name]) => name === 'inventory_transaction')
+  assert.equal(clicks.length, 1)
+  assert.equal(clicks[0][1].transaction.transaction_data.held_item.network_id, 0)
+})
+
+test('cocoa uses a reachable floor below the pod and replants on the original log face in all orientations', async t => {
+  const offsets = [[0,1],[-1,0],[0,-1],[1,0]]
+  for (let direction = 0; direction < 4; direction++) {
+    const {bot, crops, blocks, client, run} = setup(t, {inventory:[item(305,64,19)]})
+    const [dx,dz] = offsets[direction]
+    crops.set(key(2,74,2), {kind:'cocoa', growth:2, direction})
+    blocks.set(key(2+dx,74,2+dz), 'minecraft:jungle_log')
+    crops.set(key(5,79,5), {kind:'cocoa', growth:2, direction})
+    blocks.set(key(5+dx,79,5+dz), 'minecraft:jungle_log')
+    bot.farm.configure({field:false, blocks:false, cane:false, cocoa:true, berries:false})
+    bot.farm.start({x:.5,z:.5,label:'Basis'}, true)
+    assert.ok(await run(() => !bot.farm.status().enabled))
+    assert.deepEqual(crops.get(key(2,74,2)), {kind:'cocoa',growth:0,direction})
+    assert.equal(crops.get(key(5,79,5)).growth, 2, 'Too high above the floor remains untouched')
+    const click = client.sent.find(([name]) => name === 'inventory_transaction')[1].transaction.transaction_data
+    assert.deepEqual(click.block_position, {x:2+dx,y:74,z:2+dz})
+    assert.equal(click.face, [2,5,3,4][direction])
+    const inputs = client.sent.filter(([name, p]) => name === 'player_auth_input' && p.block_action?.some(a => a.action === 'start_break'))
+    assert.ok(inputs.every(([,p]) => Math.abs(p.position.y - 72.62) < .08), 'Harvest from floor level')
+  }
+})
+
+test('cocoa at head height is replanted from beside the pod after collecting its drops', async t => {
+  const { bot, crops, blocks, drops, pickups, client, run } = setup(t, { inventory: [item(305, 64, 19)] })
+  crops.set(key(1, 72, 0), { kind: 'cocoa', growth: 2, direction: 0 })
+  blocks.set(key(1, 72, 1), 'minecraft:jungle_log')
+  drops.push({ runtime_entity_id: 50n, entity_id_self: 51n, item: { network_id: 305, count: 1 }, position: { x: 1.5, y: 71.2, z: .5 } })
+  bot.farm.configure({ field: false, blocks: false, cane: false, cocoa: true, berries: false })
+  bot.farm.start({ x: .5, z: .5, label: 'Basis' }, true)
+  assert.ok(await run(() => !bot.farm.status().enabled))
+  assert.deepEqual(pickups, ['50'])
+  assert.equal(crops.get(key(1, 72, 0)).growth, 0)
+  const click = client.sent.find(([name]) => name === 'inventory_transaction')[1].transaction.transaction_data
+  assert.ok(Math.floor(click.player_pos.x) !== 1 || Math.floor(click.player_pos.z) !== 0,
+    'Leave the drop column before planting cocoa into the head space')
+})
+
+test('cocoa on different trunk faces requires walking around the tree before harvesting and replanting', async t => {
+  const { bot, crops, blocks, client, run } = setup(t, { inventory: [item(305, 64, 19)] })
+  const pods = [[2, 1, 0], [1, 2, 3], [2, 3, 2], [3, 2, 1]]
+  for (const [x, z, direction] of pods) crops.set(key(x, 72, z), { kind: 'cocoa', growth: 2, direction })
+  for (let y = 71; y <= 75; y++) blocks.set(key(2, y, 2), 'minecraft:jungle_log')
+  bot.state.terrain = new Terrain((x, y, z) => Math.abs(x) < 10 && Math.abs(z) < 10
+    ? { boxes: y === 70 || (x === 2 && z === 2 && y >= 71 && y <= 75) ? [[0, 0, 0, 1, 1, 1]] : [], support: y === 70 || (x === 2 && z === 2 && y >= 71 && y <= 75) } : null)
+  bot.state.planningTerrain = bot.state.terrain
+  bot.farm.configure({ field: false, blocks: false, cane: false, cocoa: true, berries: false })
+  bot.farm.start({ x: .5, z: .5, label: 'Basis' }, true)
+  assert.ok(await run(() => !bot.farm.status().enabled))
+  for (const [x, z, direction] of pods) assert.deepEqual(crops.get(key(x, 72, z)), { kind: 'cocoa', growth: 0, direction })
+  const actions = client.sent.filter(([name, p]) => name === 'player_auth_input' && p.block_action?.some(a => a.action === 'start_break'))
+  assert.equal(actions.length, 4)
+  for (const [, packet] of actions) {
+    const pod = packet.block_action[0].position
+    const direction = pods.find(([x, z]) => x === pod.x && z === pod.z)[2]
+    const [dx, dz] = [[0, 1], [-1, 0], [0, -1], [1, 0]][direction]
+    assert.ok((packet.position.x - pod.x - .5) * dx + (packet.position.z - pod.z - .5) * dz <= .08,
+      'Harvest from the exposed side of each pod, without reaching through the trunk')
+  }
+})
+
+test('blocked anchor return stays visible and retries; manual navigation cancels farming', async t => {
+  const {bot, run, now} = setup(t)
+  bot.farm.start({x:.5,y:75,z:.5,label:'Oben'})
+  assert.ok(await run(() => bot.farm.status().activity === 'Anker nicht erreichbar; wartet'))
+  const first = now()
+  await run(() => now() - first >= 31000)
+  assert.equal(bot.farm.status().enabled, true)
+  assert.equal(bot.farm.status().activity, 'Anker nicht erreichbar; wartet')
+  bot.enqueue({type:'navigate', x:2, z:0}); bot.step()
+  assert.equal(bot.farm.status().enabled, false)
+  await run(() => bot.state.navigation.status === 'arrived')
+  assert.equal(bot.state.navigation.target.x, 2)
+})
+
+
+test('block fruit uses sustained breaking; stems, decoration and unripe crops stay untouched', async t => {
+  const {bot,client,crops,run} = setup(t)
+  crops.set(key(1,71,0),{kind:'melon_block',growth:-1})
+  crops.set(key(2,71,0),{kind:'pumpkin',growth:-1})
+  crops.set(key(3,71,0),{kind:'pumpkin',growth:-1})
+  crops.set(key(0,71,0),{kind:'melon_stem',growth:7})
+  const original = bot.state.harvestable.bind(bot.state)
+  bot.state.harvestable = (x,y,z,crop = bot.state.cropAt(x,y,z)) => crop?.kind === 'melon_block' ? x===1 : crop?.kind === 'pumpkin' ? x===2 : original(x,y,z,crop)
+  bot.farm.configure({field:false,blocks:true,cane:false,cocoa:false,berries:false})
+  bot.farm.start({x:.5,z:.5,label:'Basis'},true)
+  assert.ok(await run(() => !bot.farm.status().enabled))
+  assert.equal(crops.has(key(1,71,0)),false)
+  assert.equal(crops.has(key(2,71,0)),false)
+  assert.ok(crops.has(key(3,71,0)))
+  assert.ok(crops.has(key(0,71,0)))
+  const actions = client.sent.flatMap(([name,p]) => name === 'player_auth_input' ? p.block_action ?? [] : [])
+  assert.equal(actions.filter(a=>a.action==='start_break').length,2)
+  assert.ok(actions.filter(a=>a.action==='continue_break').length>=60)
+  assert.equal(client.sent.filter(([name])=>name==='inventory_transaction').length,0)
+  const serializer = require('bedrock-protocol/src/transforms/serializer').createSerializer('1.26.60')
+  for (const [name,params] of client.sent.filter(([name])=>name==='player_auth_input' || name==='mob_equipment')) {
+    assert.ok(serializer.createPacketBuffer({name,params}).length>0,'Sustained break packets serialize')
+  }
+})
+
+
+test('farming swaps seeds from slot 35 into a full hotbar and preserves both items', async t => {
+  const inventory = Array.from({ length: 9 }, (_, i) => item(302, 64, i + 1))
+  inventory[35] = item(300, 5, 99)
+  const { bot, client, crops, reports, run } = setup(t, { inventory })
+  crops.set(key(1, 71, 1), { kind: 'wheat', growth: 7 })
+  bot.farm.start({ x: .5, z: .5, label: 'Bot' }, true)
+  assert.ok(await run(() => !bot.farm.status().enabled))
+  assert.ok(reports.includes('1 Weizen geerntet, 1 neu gepflanzt.'))
+  const swap = client.sent.find(([name]) => name === 'item_stack_request')[1].requests[0].actions[0]
+  assert.equal(swap.type_id, 'swap')
+  assert.equal(swap.source.slot, 35)
+  assert.equal(bot.state.inventory.packetItem(0).network_id, 300)
+  assert.equal(bot.state.inventory.packetItem(35).network_id, 302)
+  assert.deepEqual(bot.state.inventory.items(), [{ name: 'minecraft:dirt', count: 576 }, { name: 'minecraft:wheat_seeds', count: 5 }])
+})
+
+test('empty hand moves a full hotbar stack into main inventory before harvesting berries', async t => {
+  const inventory = Array.from({ length: 9 }, (_, i) => item(302, 64, i + 1))
+  const { bot, client, crops, run } = setup(t, { inventory })
+  crops.set(key(1, 71, 1), { kind: 'sweet_berry_bush', growth: 3 })
+  bot.farm.configure({field:false, blocks:false, cane:false, cocoa:false, berries:true})
+  bot.farm.start({ x: .5, z: .5, label: 'Bot' }, true)
+  assert.ok(await run(() => !bot.farm.status().enabled))
+  assert.equal(crops.get(key(1, 71, 1)).growth, 1)
+  assert.equal(bot.state.inventory.slotList()[0], null)
+  assert.equal(bot.state.inventory.packetItem(9).network_id, 302)
+  const equipment = client.sent.find(([name]) => name === 'mob_equipment')[1]
+  assert.equal(equipment.item.network_id, 0)
+  assert.equal(equipment.selected_slot, 0)
+})
+
+test('empty hand can merge matching stacks when all inventory slots are occupied', async t => {
+  const inventory = Array.from({ length: 36 }, (_, i) => item(302, 64, i + 1))
+  inventory[0] = item(302, 1, 1)
+  inventory[35] = item(302, 63, 36)
+  const { bot, crops, run } = setup(t, { inventory })
+  crops.set(key(1, 71, 1), { kind: 'sweet_berry_bush', growth: 3 })
+  bot.farm.configure({field:false, blocks:false, cane:false, cocoa:false, berries:true})
+  bot.farm.round = () => bot.farm.holdEmpty({ x: 1.5, y: 71.5, z: 1.5 })
+  bot.farm.start({ x: .5, z: .5, label: 'Bot' }, true)
+  assert.ok(await run(() => !bot.farm.status().enabled))
+  assert.equal(bot.state.inventory.slotList()[0], null)
+  assert.equal(bot.state.inventory.slotList()[35].count, 64)
+})
+
+test('empty hand reports a full inventory without discarding items', async t => {
+  const inventory = Array.from({ length: 36 }, (_, i) => item(302, 64, i + 1))
+  const { bot, client, crops, reports, run } = setup(t, { inventory })
+  crops.set(key(1, 71, 1), { kind: 'sweet_berry_bush', growth: 3 })
+  bot.farm.configure({field:false, blocks:false, cane:false, cocoa:false, berries:true})
+  bot.farm.round = () => bot.farm.holdEmpty({ x: 1.5, y: 71.5, z: 1.5 })
+  bot.farm.start({ x: .5, z: .5, label: 'Bot' }, true)
+  assert.ok(await run(() => !bot.farm.status().enabled))
+  assert.equal(crops.get(key(1, 71, 1)).growth, 3)
+  assert.ok(reports.some(report => report.includes('Kein Platz zum Freiräumen')))
+  assert.equal(client.sent.some(([name]) => name === 'item_stack_request'), false)
+  assert.equal(bot.state.inventory.items()[0].count, 2304)
+})
+
+
+test('hotbar relocation waits for container_open and closes inventory before equipping', async t => {
+  const inventory = Array.from({ length: 9 }, (_, i) => item(302, 64, i + 1))
+  const { bot, client, crops, run } = setup(t, { inventory, openInventory: false })
+  crops.set(key(1, 71, 0), { kind: 'sweet_berry_bush', growth: 3 })
+  bot.farm.configure({field:false, blocks:false, cane:false, cocoa:false, berries:true})
+  bot.farm.start({x:.5,z:.5,label:'Basis'}, true)
+  assert.ok(await run(() => client.sent.some(([name]) => name === 'interact')))
+  await run(() => false, 10)
+  assert.equal(client.sent.some(([name]) => name === 'item_stack_request'), false)
+  client.acknowledgeInventory(-1)
+  assert.ok(await run(() => !bot.farm.status().enabled))
+  const names = client.sent.map(([name]) => name)
+  assert.ok(names.indexOf('interact') < names.indexOf('item_stack_request'))
+  assert.ok(names.indexOf('item_stack_request') < names.indexOf('container_close'))
+  assert.ok(names.indexOf('container_close') < names.indexOf('mob_equipment'))
+  assert.equal(crops.get(key(1,71,0)).growth, 1)
+})
+
+test('missing inventory acknowledgement sends no move and reports the opening timeout', async t => {
+  const inventory = Array.from({ length: 9 }, (_, i) => item(302, 64, i + 1))
+  const { bot, client, crops, reports, run } = setup(t, { inventory, openInventory: false })
+  crops.set(key(1,71,0), {kind:'sweet_berry_bush',growth:3})
+  bot.farm.configure({field:false,blocks:false,cane:false,cocoa:false,berries:true})
+  bot.farm.start({x:.5,z:.5,label:'Basis'}, true)
+  assert.ok(await run(() => !bot.farm.status().enabled))
+  assert.equal(client.sent.some(([name]) => name === 'item_stack_request'), false)
+  assert.ok(reports.includes('Der Server hat mein Inventarfenster nicht geöffnet.'))
+})
+
+test('cancelling an inventory open closes a late acknowledgement without moving items', async t => {
+  const inventory = Array.from({ length: 9 }, (_, i) => item(302, 64, i + 1))
+  const { bot, client, crops, run } = setup(t, { inventory, openInventory: false })
+  crops.set(key(1,71,0), {kind:'sweet_berry_bush',growth:3})
+  bot.farm.configure({field:false,blocks:false,cane:false,cocoa:false,berries:true})
+  bot.farm.start({x:.5,z:.5,label:'Basis'}, true)
+  assert.ok(await run(() => client.sent.some(([name]) => name === 'interact')))
+  bot.farm.off()
+  await run(() => false, 2)
+  client.emit('container_open', {window_id:0,window_type:'inventory'})
+  await run(() => false, 2)
+  assert.equal(client.sent.filter(([name]) => name === 'container_close').length, 1)
+  assert.equal(client.sent.some(([name]) => name === 'item_stack_request'), false)
+  assert.equal(client.sent.some(([name]) => name === 'mob_equipment'), false)
+})
+
+test('status 50 reports a rejected move and avoids repeating it for every crop in the round', async t => {
+  const inventory = Array.from({ length: 9 }, (_, i) => item(302, 64, i + 1))
+  const { bot, client, crops, reports, run } = setup(t, { inventory, moveStatus: 50 })
+  crops.set(key(1,71,0), {kind:'sweet_berry_bush',growth:3})
+  crops.set(key(0,71,1), {kind:'sweet_berry_bush',growth:3})
+  bot.farm.configure({field:false,blocks:false,cane:false,cocoa:false,berries:true})
+  bot.farm.start({x:.5,z:.5,label:'Basis'}, true)
+  assert.ok(await run(() => !bot.farm.status().enabled))
+  await run(() => false, 2)
+  assert.equal(client.sent.filter(([name]) => name === 'item_stack_request').length, 1)
+  assert.equal(client.sent.filter(([name]) => name === 'container_close').length, 1)
+  assert.ok(reports.includes('Der Server hat das Umlagern abgelehnt (Status 50).'))
+  assert.equal(reports.some(report => report.includes('Kein Platz')), false)
+  assert.equal(bot.state.inventory.items()[0].count, 576)
+})
+
+test('sleep suspension preserves a harvested cluster and replants once after resuming', async t => {
+  const { bot, client, crops, reports, run } = setup(t)
+  crops.set(key(1, 71, 0), { kind: 'wheat', growth: 7 })
+  bot.farm.start({ x: .5, z: .5, label: 'Basis' }, true)
+  assert.ok(await run(() => !crops.has(key(1, 71, 0))), 'Crop is harvested before the pause')
+  bot.farm.suspendForSleep(true)
+  const sent = client.sent.length
+  await run(() => false, 400)
+  assert.equal(client.sent.length, sent, 'The paused round emits no work packets')
+  assert.equal(bot.farm.status().activity, 'Pausiert (Schlafen)')
+  bot.state.position = { x: 8.5, y: 72.62, z: .5 }
+  bot.farm.suspendForSleep(false)
+  assert.ok(await run(() => !bot.farm.status().enabled))
+  assert.equal(crops.get(key(1, 71, 0))?.growth, 0)
+  assert.equal(client.sent.filter(([name, p]) => name === 'inventory_transaction' && p.transaction?.transaction_data?.held_item?.network_id === 300).length, 1)
+  assert.equal(client.sent.filter(([name, p]) => name === 'player_auth_input' && p.block_action?.some(a => a.action === 'stop_break')).length, 1)
+})
+
+
+test('lumberjack breaks only the second bamboo block with an empty hand, collects cascaded drops beside bases and returns', async t => {
+  const { bot, client, crops, drops, pickups, run, now, scans } = setup(t)
+  for (const y of [71, 72, 73, 74, 75]) crops.set(key(3, y, 0), {kind:'bamboo', growth:0})
+  crops.set(key(4, 71, 0), {kind:'bamboo', growth:0})
+  crops.set(key(5, 71, 0), {kind:'wheat', growth:7})
+  drops.push({runtime_entity_id:90n, unique_id:90n, item:item(306,4,50), position:{x:3.5,y:71,z:.5}})
+  // Bamboo bases occupy their column: pickup must work from a safe adjacent position.
+  bot.state.terrain = new Terrain((x,y,z) => ({boxes:y === 70 || (y === 71 && crops.get(key(x,y,z))?.kind === 'bamboo') ? [[0,0,0,1,1,1]] : [], support:y === 70}))
+  bot.state.planningTerrain = bot.state.terrain
+  bot.state.chunks.set('0:-1', {x:0,z:-1,sections:new Map(),attempts:new Map(),requests:new Map()})
+  const times = []
+  client.on('harvest', () => times.push(now()))
+  assert.equal(bot.lumberjack.start({x:.5,z:.5,label:'Bambus'}), null)
+  assert.ok(await run(() => bot.lumberjack.status().activity === 'Wartet auf Bambus'))
+  assert.deepEqual(crops.get(key(3,71,0)), {kind:'bamboo',growth:0})
+  assert.equal(crops.has(key(3,72,0)), false)
+  assert.equal(crops.has(key(3,75,0)), false)
+  assert.ok(crops.has(key(4,71,0)), 'Single block stays untouched')
+  assert.equal(crops.get(key(5,71,0)).growth, 7, 'Other crops stay untouched')
+  assert.deepEqual(pickups, ['90'])
+  const actions = client.sent.flatMap(([name,p]) => name === 'player_auth_input' ? (p.block_action ?? []) : [])
+  assert.ok(actions.filter(action => action.action === 'continue_break').length >= 29, 'Holds the empty-hand break for 1500 ms')
+  assert.ok(actions.every(action => action.position.x === 3 && action.position.y === 72))
+  const equipped = client.sent.find(([name]) => name === 'mob_equipment')
+  assert.equal(equipped[1].item.network_id, 0)
+  assert.ok(times.length === 1)
+  assert.equal(bot.lumberjack.status().lastSummary, '1 Bambushalm geerntet.')
+  assert.equal(Math.floor(bot.state.position.x),0)
+  assert.equal(Math.floor(bot.state.position.z),0)
+  assert.equal(client.sent.some(([name]) => name === 'inventory_transaction'), false, 'No replanting or crafting')
+  const before = scans()
+  await run(() => false, 590)
+  assert.equal(scans(),before,'Waits 30 seconds after completing a round')
+  crops.set(key(4,72,0),{kind:'bamboo',growth:0})
+  assert.ok(await run(() => !crops.has(key(4,72,0))))
+})
+
+test('bamboo selection stops new harvests, survives settings reload and keeps job off after restart', async t => {
+  const {mkdtempSync, rmSync} = require('node:fs')
+  const path = require('node:path')
+  const dir = mkdtempSync(path.join(require('node:os').tmpdir(),'wood-settings-'))
+  t.after(() => rmSync(dir,{recursive:true,force:true}))
+  const file = path.join(dir,'settings.json')
+  const {bot,crops,run} = setup(t)
+  bot.lumberjack.loadSettings(file)
+  assert.deepEqual(bot.lumberjack.status().woods,{bamboo:true})
+  bot.lumberjack.configure({bamboo:false})
+  for (const y of [71,72]) crops.set(key(2,y,0),{kind:'bamboo',growth:0})
+  bot.lumberjack.start({x:.5,z:.5,label:'Basis'})
+  assert.ok(await run(() => bot.lumberjack.status().activity === 'Wartet auf Bambus'))
+  assert.ok(crops.has(key(2,72,0)))
+  for (const bad of [null, [], {}, {bamboo:'yes'}, {bamboo:true,oak:false}]) assert.throws(() => bot.lumberjack.configure(bad),/boolean/)
+  const next = new BotController(config, () => {throw new Error('No automatic connection')})
+  t.after(() => next.stop())
+  next.lumberjack.loadSettings(file)
+  assert.deepEqual(next.lumberjack.status().woods,{bamboo:false})
+  assert.equal(next.lumberjack.status().enabled,false)
+  bot.lumberjack.configure({bamboo:true})
+  assert.ok(await run(() => !crops.has(key(2,72,0))))
+})
+
+test('full inventory without chest space pauses bamboo harvest without dropping anything', async t => {
+  const {bot,client,crops,run} = setup(t,{inventory:Array.from({length:36},(_,i) => item(302,64,100+i))})
+  for (const y of [71,72]) crops.set(key(2,y,0),{kind:'bamboo',growth:0})
+  bot.lumberjack.start({x:.5,z:.5,label:'Basis'})
+  assert.ok(await run(() => bot.lumberjack.status().activity === 'Pausiert (Inventar voll)'))
+  assert.ok(crops.has(key(2,72,0)))
+  assert.equal(client.sent.some(([name]) => name === 'item_stack_request'),false)
+  client.emit('inventory_content',{window_id:'inventory',input:Array.from({length:36},() => ({network_id:0}))})
+  assert.ok(await run(() => !crops.has(key(2,72,0))))
+})
+
+test('lumberjack chest planner deposits only bamboo, including existing inventory stock', async t => {
+  const {bot,run} = setup(t,{inventory:[item(306,65,11),item(301,12,12)]})
+  let transfer
+  bot.lumberjack.visitChests = async planner => {
+    transfer = planner(bot.state.inventory,{slots:Array(27).fill(null)},0)
+    return 0
+  }
+  bot.lumberjack.start({x:.5,z:.5,label:'Basis'})
+  assert.ok(await run(() => !!transfer))
+  assert.equal(transfer.move.name,'minecraft:bamboo')
+  assert.equal(transfer.move.count,64)
+  assert.equal(bot.lumberjack.surplus(),65)
+  assert.equal(bot.farm.surplus(),12,'Farmer does not deposit bamboo')
+})
+
+test('stopping cancels queued lumberjack navigation and other jobs exclude it', async t => {
+  const {bot,crops,run} = setup(t)
+  for (const y of [71,72]) crops.set(key(8,y,0),{kind:'bamboo',growth:0})
+  bot.farm.start({x:.5,z:.5,label:'Farm'})
+  bot.lumberjack.start({x:.5,z:.5,label:'Basis'})
+  assert.equal(bot.farm.status().enabled,false)
+  await run(() => bot.commands.some(command => command.origin?.lumberjack !== undefined))
+  bot.lumberjack.off()
+  await run(() => false,100)
+  assert.ok(crops.has(key(8,72,0)))
+  assert.equal(bot.state.navigation.status === 'moving',false)
+  bot.lumberjack.start({x:.5,z:.5,label:'Basis'})
+  bot.collector.start({x:.5,z:.5,label:'Collector'})
+  assert.equal(bot.lumberjack.status().enabled,false)
+})
+
+test('lumberjack pauses for sleep and chat, resumes after reconnect, and stops on a different dimension', async t => {
+  const {bot,client,clients,crops,run} = setup(t)
+  for (const y of [71,72]) crops.set(key(2,y,0),{kind:'bamboo',growth:0})
+  bot.lumberjack.start({x:.5,z:.5,label:'Basis'})
+  bot.lumberjack.suspendForSleep(true)
+  await run(() => false,50)
+  assert.ok(crops.has(key(2,72,0)))
+  bot.lumberjack.suspendForSleep(false)
+  bot.lumberjack.pause()
+  await run(() => false,50)
+  assert.ok(crops.has(key(2,72,0)))
+  client.emit('close')
+  assert.equal(bot.lumberjack.status().enabled,true)
+  await run(() => clients.length === 2)
+  const next = clients[1]
+  next.emit('start_game',{player_position:{x:.5,y:72.62,z:.5},dimension:0})
+  next.emit('spawn')
+  bot.state.chunks.set('0:0', {x:0,z:0,sections:new Map(),attempts:new Map(),requests:new Map()})
+  next.emit('inventory_content',{window_id:'inventory',input:Array.from({length:36},() => ({network_id:0}))})
+  assert.ok(await run(() => !crops.has(key(2,72,0))))
+  bot.state.dimension = 1
+  await run(() => !bot.lumberjack.status().enabled)
+  assert.equal(bot.lumberjack.status().enabled,false)
+})
+
+
+test('disabling bamboo during a harvest finishes that stalk but leaves the next stalk untouched', async t => {
+  const {bot,client,crops,run} = setup(t)
+  for (const x of [1,2]) for (const y of [71,72,73]) crops.set(key(x,y,1),{kind:'bamboo',growth:0})
+  client.once('harvest',() => bot.lumberjack.configure({bamboo:false}))
+  bot.lumberjack.start({x:.5,z:.5,label:'Basis'})
+  assert.ok(await run(() => bot.lumberjack.status().activity === 'Wartet auf Bambus'))
+  const second = [1,2].filter(x => crops.has(key(x,72,1)))
+  assert.equal(second.length,1)
+  assert.ok([1,2].every(x => crops.has(key(x,71,1))))
+})
+
+test('bamboo base is rechecked after freeing the hand so a newly exposed base is not broken', async t => {
+  const {bot,client,crops,run} = setup(t)
+  for (const y of [71,72]) crops.set(key(2,y,1),{kind:'bamboo',growth:0})
+  const queue = client.queue.bind(client)
+  client.queue = (name,params) => {
+    if (name === 'mob_equipment') crops.delete(key(2,71,1))
+    queue(name,params)
+  }
+  bot.lumberjack.start({x:.5,z:.5,label:'Basis'})
+  assert.ok(await run(() => bot.lumberjack.status().activity === 'Wartet auf Bambus'))
+  assert.ok(crops.has(key(2,72,1)))
+  assert.equal(client.sent.some(([name,p]) => name === 'player_auth_input' && p.block_action?.some(a => a.action === 'start_break')),false)
+})
+
+test('reconnecting to a different server world in the same dimension does not resume the lumberjack', async t => {
+  const {bot,client,clients,run} = setup(t)
+  bot.lumberjack.start({x:.5,z:.5,label:'Basis'})
+  client.emit('close')
+  assert.equal(bot.lumberjack.status().enabled,true)
+  await run(() => clients.length === 2)
+  clients[1].emit('start_game',{player_position:{x:.5,y:72.62,z:.5},dimension:0,level_id:'other-world'})
+  clients[1].emit('spawn')
+  assert.equal(bot.lumberjack.status().enabled,false)
 })

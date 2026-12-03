@@ -1,20 +1,53 @@
 import { createServer, type ServerResponse } from 'node:http'
 import type { BotController, Command } from './bot.js'
-import { WorldError, dimensionId } from './world.js'
+import { itemFilter } from './item-collection.js'
+import { POI_KINDS, RESOURCE_GROUPS, WorldError, dimensionId } from './world.js'
+import { CoarsePlanner } from './coarse-planner.js'
+import { EYE_HEIGHT } from './pathfinder.js'
 import { MapArchive } from './map-archive.js'
+import type { NavArchive } from './nav-archive.js'
 import { POI_ICONS, type PlaceStore } from './places.js'
 import { mapPerformancePanel, mapRuntimeMetrics } from './map-performance.js'
 import { SKIN_PNG_MAX, type SkinStore } from './skin.js'
 import { readFileSync } from 'node:fs'
+import { createReadStream } from 'node:fs'
+import { createViewerStream } from './viewer-stream.js'
+import { bundledAssetFiles, type ViewerAssets } from './viewer-assets.js'
+import { ENTITY_TEXTURES } from './viewer-entity-models.js'
 import path from 'node:path'
 
+const WORLD_LIMIT = 30000000
+// Largest radius (blocks) of a resource query: at most 17 × 17 chunk files.
+const RESOURCE_RADIUS = 128
+// Integer query parameter: undefined when absent, null when invalid.
+function integer (query: URLSearchParams, key: string, limit = WORLD_LIMIT) {
+  const raw = query.get(key)
+  if (raw === null) return undefined
+  const value = Number(raw)
+  return raw.trim() && Number.isInteger(value) && Math.abs(value) <= limit ? value : null
+}
+// Feet height (fractions allowed): undefined when absent, null when invalid.
+function feet (query: URLSearchParams, key: string) {
+  const raw = query.get(key)
+  if (raw === null) return undefined
+  const value = Number(raw)
+  return raw.trim() && Number.isFinite(value) && value >= -64 && value <= 321 ? value : null
+}
+function queryDimension (query: URLSearchParams) {
+  const dimension = Number(query.get('dimension'))
+  return query.get('dimension')?.trim() && [0, 1, 2].includes(dimension) ? dimension : null
+}
+
 // Optional place store (POIs, navigation history); its revision rides along in SSE.
-export function createWebServer (bot: BotController, archive?: MapArchive, places?: PlaceStore, skins?: SkinStore) {
+export function createWebServer (bot: BotController, archive?: MapArchive, places?: PlaceStore, skins?: SkinStore, viewerAssets?: ViewerAssets, nav?: NavArchive) {
+  const assetFiles = () => viewerAssets?.files() ?? bundledAssetFiles()
   const streams = new Set<ServerResponse>()
   let mapClients = 0
+  // One coarse reach estimate at a time; it runs in short slices between ticks.
+  let reaching = false
   let metrics: ReturnType<typeof mapRuntimeMetrics> | null = null
   let metricsAt = 0
-  const snapshot = () => JSON.stringify({ ...bot.state.snapshot(), chatRevision: bot.chatRevision, inventoryRevision: bot.state.inventory.revision, farm: bot.farm.status(), ...(places ? { placesRevision: places.revision } : {}), ...(skins ? { skin: skins.status() } : {}) })
+  const snapshot = () => JSON.stringify({ ...bot.state.snapshot(), environment: bot.environment(), sleep: bot.sleep.status(), chatRevision: bot.chatRevision, inventoryRevision: bot.state.inventory.revision, inventoryAction: bot.inventoryActions.status(), farm: bot.farm.status(), lumberjack: bot.lumberjack.status(), collector: bot.collector.status(), cook: bot.cook.status(), breeder: bot.breeder.status(), ...(places ? { placesRevision: places.revision } : {}), ...(skins ? { skin: skins.status() } : {}) })
   const broadcast = () => {
     const data = `data: ${snapshot()}\n\n`
     for (const response of streams) {
@@ -30,7 +63,42 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
       response.writeHead(code, { 'Content-Type': 'application/json' })
       response.end(JSON.stringify(body))
     }
-    if (request.method === 'GET' && request.url === '/api/map-performance') {
+    // Atlas and block states come from the Mojang cache when present, otherwise from the bundled 1.21.4 fallback.
+    // Entity textures exist only in the Mojang cache; their names come from ENTITY_TEXTURES, never from the request.
+    const entityTexture = request.method === 'GET' ? /^\/viewer\/entity\/([a-z_]+)\.png$/.exec(request.url || '')?.[1] : undefined
+    const entityDir = entityTexture && Object.hasOwn(ENTITY_TEXTURES, entityTexture) ? assetFiles().entityDir : undefined
+    const viewerAsset = request.method !== 'GET' ? null
+      : request.url === '/viewer/index.js' || request.url === '/viewer/worker.js' ? { file: path.join(__dirname, 'ui', request.url.slice(1)), type: 'text/javascript', gzip: true }
+        : request.url === '/viewer/atlas.png' ? { file: assetFiles().atlas, type: 'image/png', gzip: false }
+          : request.url === '/viewer/blocksStates.json' ? { file: assetFiles().blockStates, type: 'application/json', gzip: true }
+            : request.url === '/viewer/entity-models.json' ? { file: path.join(__dirname, 'ui', 'viewer', 'entity-models.json'), type: 'application/json', gzip: true }
+              : request.url === '/viewer/entities.json' && assetFiles().entities ? { file: assetFiles().entities!, type: 'application/json', gzip: false }
+                : entityDir ? { file: path.join(entityDir, entityTexture + '.png'), type: 'image/png', gzip: false }
+                  : request.url === '/viewer/items.json' && assetFiles().items ? { file: assetFiles().items!, type: 'application/json', gzip: true }
+                    : request.url === '/viewer/items.png' && assetFiles().itemAtlas ? { file: assetFiles().itemAtlas!, type: 'image/png', gzip: false }
+                      : null
+    if (request.method === 'GET' && (request.url === '/viewer/entities.json' || request.url === '/viewer/items.json') && !viewerAsset) {
+      // Without the Mojang cache there are no entity or item textures: the viewer keeps its placeholder boxes and cubes.
+      reply(200, {})
+    } else if (request.method === 'GET' && request.url?.split('?')[0] === '/viewer/skin.png') {
+      // The skin the bot connected with; the query (?h=<sha256>) only busts the browser cache.
+      const skin = skins?.activeViewerSkin()
+      if (!skin) return reply(404, { error: 'The bot uses the default skin' })
+      const etag = '"' + skin.id + '"'
+      if (request.headers['if-none-match'] === etag) { response.writeHead(304, { ETag: etag }); response.end(); return }
+      response.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': skin.png.length, ETag: etag })
+      response.end(skin.png)
+    } else if (viewerAsset) {
+      const gzip = viewerAsset.gzip && /\bgzip\b/.test(request.headers['accept-encoding'] || '')
+      const file = viewerAsset.file + (gzip ? '.gz' : '')
+      response.setHeader('Content-Type', viewerAsset.type)
+      response.setHeader('Vary', 'Accept-Encoding')
+      if (gzip) response.setHeader('Content-Encoding', 'gzip')
+      const stream = createReadStream(file)
+      stream.on('error', () => { if (!response.headersSent) { response.removeHeader('Content-Encoding'); reply(404, { error: 'Viewer asset unavailable' }) } else response.destroy() })
+      response.once('close', () => stream.destroy())
+      stream.pipe(response)
+    } else if (request.method === 'GET' && request.url === '/api/map-performance') {
       if (!metrics || Date.now() - metricsAt > 250) { metricsAt = Date.now(); metrics = mapRuntimeMetrics() }
       void metrics.then(result => reply(200, result)).catch(() => reply(500, { error: 'Runtime metrics unavailable' }))
     } else if (request.method === 'GET' && ['/api/map/tiles', '/api/map/tile'].includes(request.url?.split('?')[0] || '')) {
@@ -58,11 +126,106 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
             if (request.headers['if-none-match'] === etag) { response.writeHead(304); response.end(); return }
             return reply(200, { ...tile, session })
           }
-          tiles.push({ x: tile.x, z: tile.z, hash: tile.hash, empty: !tile.cells.some(Boolean) })
+          // `nav=1` adds the navigation fingerprint for the "Navigation" view.
+          const navHash = nav && query.get('nav') === '1' ? (await nav.tile(dimension, x + dx, z + dz)).hash : undefined
+          tiles.push({ x: tile.x, z: tile.z, hash: tile.hash, empty: !tile.cells.some(Boolean), ...(navHash ? { nav: navHash } : {}) })
         }
         reply(200, { session, dimension, tiles, error: archive.error })
       })().catch(error => reply(error instanceof WorldError ? error.status : 500, { error: error instanceof WorldError ? error.message : 'Map archive failed' }))
         .finally(() => { mapClients-- })
+    } else if (request.method === 'GET' && request.url?.split('?')[0] === '/api/nav/tile') {
+      if (!nav) return reply(404, { error: 'Navigation archive is unavailable' })
+      if (request.url.length > 512) return reply(400, { error: 'Query is too long' })
+      const query = new URL(request.url, 'http://localhost').searchParams
+      const x = Number(query.get('x')); const z = Number(query.get('z')); const dimension = Number(query.get('dimension'))
+      if (!['x', 'z', 'dimension'].every(key => query.get(key)?.trim()) || ![0, 1, 2].includes(dimension) ||
+        ![x, z].every(n => Number.isInteger(n) && Math.abs(n) <= 1875000)) return reply(400, { error: 'Invalid navigation tile' })
+      const session = bot.state.worldSession
+      void nav.tile(dimension, x, z).then(tile => {
+        const etag = '"' + tile.hash + '"'
+        response.setHeader('ETag', etag)
+        if (request.headers['if-none-match'] === etag) { response.writeHead(304); response.end(); return }
+        reply(200, { ...tile, session })
+      }).catch(() => reply(500, { error: 'Navigation archive failed' }))
+    } else if (request.method === 'GET' && request.url?.split('?')[0] === '/api/world/pois') {
+      if (!nav) return reply(404, { error: 'Navigation archive is unavailable' })
+      if (request.url.length > 512) return reply(400, { error: 'Query is too long' })
+      const query = new URL(request.url, 'http://localhost').searchParams
+      const dimension = queryDimension(query)
+      if (dimension === null) return reply(400, { error: 'Invalid dimension' })
+      const x = integer(query, 'x'); const z = integer(query, 'z'); const radius = integer(query, 'radius'); const limit = integer(query, 'limit', 1000)
+      const kind = query.get('kind')
+      if ([x, z, radius, limit].includes(null) || (x === undefined) !== (z === undefined) || (radius !== undefined && (x === undefined || radius! < 1)) ||
+        (limit !== undefined && limit! < 1) || (kind !== null && !POI_KINDS.some(([name]) => name === kind))) return reply(400, { error: 'Invalid place query' })
+      // Without filters the whole list is served with an ETag (the map revalidates it); filtered answers are computed per request.
+      const filtered = [...query.keys()].some(key => key !== 'dimension')
+      void nav.pois(dimension).then(({ pois, hash }) => {
+        if (!filtered) {
+          const etag = '"' + hash + '"'
+          response.setHeader('ETag', etag)
+          if (request.headers['if-none-match'] === etag) { response.writeHead(304); response.end(); return }
+          return reply(200, { dimension, hash, pois: pois.map(([kind, x, y, z]) => ({ kind, x, y, z })) })
+        }
+        let list: Array<{ kind: string; x: number; y: number; z: number; distance?: number }> = pois
+          .filter(p => kind === null || p[0] === kind).map(([kind, x, y, z]) => ({ kind, x, y, z }))
+        if (x !== undefined && z !== undefined) {
+          for (const p of list) p.distance = Math.round(Math.hypot(p.x - x!, p.z - z!) * 10) / 10
+          list = list.filter(p => radius === undefined || p.distance! <= radius!).sort((a, b) => a.distance! - b.distance!)
+        }
+        reply(200, { dimension, total: list.length, pois: limit === undefined ? list : list.slice(0, limit!) })
+      }).catch(() => reply(500, { error: 'Navigation archive failed' }))
+    } else if (request.method === 'GET' && request.url?.split('?')[0] === '/api/world/resources') {
+      if (!nav) return reply(404, { error: 'Navigation archive is unavailable' })
+      if (request.url.length > 512) return reply(400, { error: 'Query is too long' })
+      const query = new URL(request.url, 'http://localhost').searchParams
+      const dimension = queryDimension(query)
+      const x = integer(query, 'x'); const z = integer(query, 'z'); const given = integer(query, 'radius', RESOURCE_RADIUS)
+      const radius = given === undefined ? 64 : given
+      if (dimension === null || x == null || z == null || radius === null || radius < 1) return reply(400, { error: 'Invalid resource query' })
+      // All chunks overlapping the square x ± radius, z ± radius.
+      const minX = Math.floor((x - radius) / 16); const maxX = Math.floor((x + radius) / 16)
+      const minZ = Math.floor((z - radius) / 16); const maxZ = Math.floor((z + radius) / 16)
+      void nav.resources(dimension, minX, minZ, maxX, maxZ).then(chunks => {
+        const totals = Object.fromEntries(RESOURCE_GROUPS.map(([group]) => [group, 0]))
+        for (const chunk of chunks) for (const group in totals) totals[group] += chunk.resources[group]
+        const times = chunks.map(chunk => chunk.observedAt).filter((t): t is number => t !== null)
+        reply(200, {
+          dimension, x, z, radius, chunks: (maxX - minX + 1) * (maxZ - minZ + 1), observed: chunks.length,
+          oldestObservedAt: times.length ? Math.min(...times) : null, newestObservedAt: times.length ? Math.max(...times) : null,
+          totals, perChunk: chunks
+        })
+      }).catch(() => reply(500, { error: 'Navigation archive failed' }))
+    } else if (request.method === 'GET' && request.url?.split('?')[0] === '/api/world/reach') {
+      if (!nav) return reply(404, { error: 'Navigation archive is unavailable' })
+      if (request.url.length > 512) return reply(400, { error: 'Query is too long' })
+      const query = new URL(request.url, 'http://localhost').searchParams
+      const dimension = queryDimension(query)
+      const x = integer(query, 'x'); const z = integer(query, 'z'); const y = feet(query, 'y')
+      const fromX = integer(query, 'fromX'); const fromY = feet(query, 'fromY'); const fromZ = integer(query, 'fromZ')
+      const from = [fromX, fromY, fromZ]
+      if (dimension === null || x == null || z == null || y === null || from.includes(null) ||
+        !(from.every(v => v === undefined) || from.every(v => v !== undefined))) return reply(400, { error: 'Invalid reach query' })
+      const p = bot.state.position
+      let start: { x: number; y: number; z: number }
+      if (fromX !== undefined) start = { x: fromX!, y: fromY!, z: fromZ! }
+      else if (p && bot.state.status === 'spawned' && dimensionId(bot.state.dimension) === dimension) {
+        start = { x: Math.floor(p.x), y: Math.round((p.y - EYE_HEIGHT) * 16) / 16, z: Math.floor(p.z) }
+      } else return reply(400, { error: 'No start: the bot is not in this dimension; give fromX, fromY and fromZ' })
+      if (reaching) return reply(429, { error: 'Another reach estimate is running' })
+      reaching = true
+      let closed = false
+      response.once('close', () => { closed = true })
+      const planner = new CoarsePlanner(nav, dimension, start, { x, z, ...(y === undefined ? {} : { y }) }, new Set(), Date.now())
+      const straight = Math.round(Math.hypot(x - start.x, z - start.z))
+      void (async () => {
+        while (!closed) {
+          const path = planner.step(Date.now())
+          if (path) return reply(200, { dimension, from: start, to: path.at(-1), reachable: true, cost: Math.round(planner.cost! * 10) / 10, steps: path.length - 1, straight })
+          // Search slices are short (≈ 4 ms); yielding keeps the bot tick and other requests running.
+          await new Promise(resolve => setImmediate(resolve))
+        }
+      })().catch(error => reply(200, { dimension, from: start, to: { x, z }, reachable: false, straight, reason: error instanceof Error ? error.message : String(error) }))
+        .finally(() => { reaching = false })
     } else if (request.method === 'GET' && request.url?.split('?')[0] === '/api/blocks') {
       if (request.url.length > 512) return reply(400, { error: 'Query is too long' })
       const query = new URL(request.url, 'http://localhost').searchParams
@@ -78,18 +241,43 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
         .then(result => reply(200, result))
         .catch(error => reply(error instanceof WorldError ? error.status : 500, { error: error instanceof WorldError ? error.message : 'Map failed' }))
     } else if (request.method === 'GET' && ['/', '/?measure=1'].includes(request.url || '')) {
-      response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'" })
+      response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; worker-src 'self'; img-src 'self' data:; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'" })
       const content = page.replace('const archiveEnabled = false;', `const archiveEnabled = ${Boolean(archive)};`)
         .replace('const placesEnabled = false;', `const placesEnabled = ${Boolean(places)};`)
         .replace('const skinEnabled = false;', `const skinEnabled = ${Boolean(skins)};`)
+        .replace('const navEnabled = false;', `const navEnabled = ${Boolean(archive && nav)};`)
       response.end(request.url === '/?measure=1' ? content.replace('</html>', mapPerformancePanel + '</html>') : content)
     } else if (request.method === 'GET' && request.url === '/api/status') {
-      reply(200, bot.state.snapshot())
+      reply(200, { ...bot.state.snapshot(), environment: bot.environment(), inventoryAction: bot.inventoryActions.status(), sleep: bot.sleep.status(), farm: bot.farm.status(), lumberjack: bot.lumberjack.status(), collector: bot.collector.status(), cook: bot.cook.status(), breeder: bot.breeder.status() })
     } else if (request.method === 'GET' && request.url === '/api/chat') {
       reply(200, bot.chatLog())
     } else if (request.method === 'GET' && request.url === '/api/inventory') {
       const inventory = bot.state.inventory
       reply(200, { revision: inventory.revision, known: inventory.known, items: inventory.items() })
+    } else if (request.method === 'GET' && request.url === '/api/item-ids') {
+      reply(200, { itemIds: bot.state.inventory.itemIds() })
+    } else if (request.method === 'POST' && request.url === '/api/inventory') {
+      if (request.headers.origin && request.headers.origin !== `http://${request.headers.host}` && request.headers.origin !== `https://${request.headers.host}`) return reply(403, { error: 'Foreign origin rejected' })
+      if (request.headers['content-type'] !== 'application/json') return reply(415, { error: 'Use application/json' })
+      const limit = 256
+      if (Number(request.headers['content-length'] || 0) > limit) { request.resume(); return reply(413, { error: `Body exceeds ${limit} bytes` }) }
+      const chunks: Buffer[] = []; let bytes = 0; let rejected = false
+      request.on('data', (chunk: Buffer) => {
+        bytes += chunk.length
+        if (bytes > limit) { rejected = true; chunks.length = 0; reply(413, { error: `Body exceeds ${limit} bytes` }) }
+        else if (!rejected) chunks.push(chunk)
+      })
+      request.on('end', () => {
+        if (rejected) return
+        let body: Record<string, unknown>
+        try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { return reply(400, { error: 'Invalid JSON' }) }
+        if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).sort().join(',') !== 'action,count,item') return reply(400, { error: 'Provide action, item and count only' })
+        try {
+          bot.inventoryActions.execute(body.action, body.item, body.count)
+          reply(202, { inventoryAction: bot.inventoryActions.status() }); broadcast()
+        } catch (error) { reply(error instanceof WorldError ? error.status : 500, { error: error instanceof WorldError ? error.message : 'Inventory action failed' }) }
+      })
+      request.on('error', () => reply(400, { error: 'Incomplete request' }))
     } else if (request.method === 'GET' && request.url === '/api/block-ids') {
       reply(200, { blockIds: bot.state.blockIds() })
     } else if (request.method === 'GET' && request.url === '/healthz') {
@@ -125,7 +313,7 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
         try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { return reply(400, { error: 'Invalid JSON' }) }
         if (!body || typeof body !== 'object' || Array.isArray(body)) return reply(400, { error: 'Provide a JSON object' })
         const work: Promise<{ code: number; body: unknown }> = request.url === '/api/pois'
-          ? places.add({ name: body.name, icon: body.icon, x: body.x, z: body.z, dimension: body.dimension }).then(poi => ({ code: 201, body: { poi } }))
+          ? places.add({ name: body.name, icon: body.icon, x: body.x, z: body.z, y: body.y, dimension: body.dimension }).then(poi => ({ code: 201, body: { poi } }))
           : places.remove(body.id).then(() => ({ code: 200, body: { deleted: body.id } }))
         void work.then(result => { reply(result.code, result.body); broadcast() })
           .catch(error => reply(error instanceof WorldError ? error.status : 500, { error: error instanceof WorldError ? error.message : 'Places failed' }))
@@ -164,11 +352,10 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
         finish(skins.save(body.png, body.model), 201)
       })
       request.on('error', () => reply(400, { error: 'Incomplete request' }))
-    // Farming on (around the bot or a saved place of the current dimension) or off.
-    } else if (request.method === 'POST' && request.url === '/api/farm') {
+    } else if (request.method === 'POST' && request.url === '/api/breeder') {
       if (request.headers.origin && request.headers.origin !== `http://${request.headers.host}` && request.headers.origin !== `https://${request.headers.host}`) return reply(403, { error: 'Foreign origin rejected' })
       if (request.headers['content-type'] !== 'application/json') return reply(415, { error: 'Use application/json' })
-      const limit = 128
+      const limit = 512
       if (Number(request.headers['content-length'] || 0) > limit) { request.resume(); return reply(413, { error: `Body exceeds ${limit} bytes` }) }
       const chunks: Buffer[] = []; let bytes = 0; let rejected = false
       request.on('data', (chunk: Buffer) => {
@@ -180,23 +367,78 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
         if (rejected) return
         let body: Record<string, unknown>
         try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { return reply(400, { error: 'Invalid JSON' }) }
-        if (!body || typeof body !== 'object' || Array.isArray(body) || !['on', 'off'].includes(body.action as string) ||
-          (body.place !== undefined && body.place !== null && typeof body.place !== 'string')) return reply(400, { error: 'Provide action "on" or "off" and an optional place id' })
-        if (body.action === 'off') { bot.farm.off('Web-UI'); broadcast(); return reply(202, { farm: bot.farm.status() }) }
-        const p = bot.state.position
-        if (bot.state.status !== 'spawned' || !p) return reply(409, { error: 'Bot must be spawned before farming' })
-        const start = (anchor: { x: number; z: number; label: string }) => {
-          const error = bot.farm.start(anchor, false)
-          if (error) return reply(409, { error })
-          broadcast(); reply(202, { farm: bot.farm.status() })
+        if (!body || typeof body !== 'object' || Array.isArray(body) || !['on', 'off', 'inspect', 'confirm', 'settings'].includes(body.action as string) ||
+          Object.keys(body).some(key => !['action', ...(body.action === 'confirm' ? ['id'] : body.action === 'settings' ? ['minimum'] : [])].includes(key))) return reply(400, { error: 'Provide a breeder action and its settings only' })
+        try {
+          if (body.action === 'inspect') {
+            void bot.breeder.inspect().then(preview => reply(200, { preview })).catch(error => reply(error instanceof WorldError ? error.status : 500, { error: error instanceof WorldError ? error.message : 'Gehegeprüfung fehlgeschlagen' }))
+            return
+          }
+          if (body.action === 'confirm') bot.breeder.confirm(body.id)
+          else if (body.action === 'settings') bot.breeder.configure(body.minimum)
+          else if (body.action === 'off') bot.breeder.off('Web-UI')
+          else { const error = bot.breeder.start(); if (error) return reply(409, { error }) }
+          broadcast(); reply(202, { breeder: bot.breeder.status() })
+        } catch (error) { reply(error instanceof WorldError ? error.status : 500, { error: error instanceof WorldError ? error.message : 'Züchtereinstellungen konnten nicht gespeichert werden' }) }
+      })
+      request.on('error', () => reply(400, { error: 'Incomplete request' }))
+    // Farming on (around the bot or a saved place of the current dimension) or off.
+    } else if (request.method === 'POST' && ['/api/farm', '/api/lumberjack', '/api/collector', '/api/cook', '/api/sleep'].includes(request.url || '')) {
+      if (request.headers.origin && request.headers.origin !== `http://${request.headers.host}` && request.headers.origin !== `https://${request.headers.host}`) return reply(403, { error: 'Foreign origin rejected' })
+      if (request.headers['content-type'] !== 'application/json') return reply(415, { error: 'Use application/json' })
+      const lumberjacking = request.url === '/api/lumberjack'
+      const collecting = request.url === '/api/collector'
+      const cooking = request.url === '/api/cook'
+      const simpleJob = collecting || cooking
+      const job = lumberjacking ? bot.lumberjack : cooking ? bot.cook : collecting ? bot.collector : bot.farm
+      const key = lumberjacking ? 'lumberjack' : cooking ? 'cook' : collecting ? 'collector' : 'farm'
+      const limit = 256
+      if (Number(request.headers['content-length'] || 0) > limit) { request.resume(); return reply(413, { error: `Body exceeds ${limit} bytes` }) }
+      const chunks: Buffer[] = []; let bytes = 0; let rejected = false
+      request.on('data', (chunk: Buffer) => {
+        bytes += chunk.length
+        if (bytes > limit) { rejected = true; chunks.length = 0; reply(413, { error: `Body exceeds ${limit} bytes` }) }
+        else if (!rejected) chunks.push(chunk)
+      })
+      request.on('end', () => {
+        if (rejected) return
+        let body: Record<string, unknown>
+        try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { return reply(400, { error: 'Invalid JSON' }) }
+        if (request.url === '/api/sleep') {
+          try { bot.sleep.configure(body); broadcast(); return reply(202, { sleep: bot.sleep.status() }) }
+          catch (error) { return reply(error instanceof WorldError ? error.status : 500, { error: error instanceof Error ? error.message : 'Sleep settings could not be saved' }) }
         }
-        if (!body.place) return start({ x: p.x, z: p.z, label: 'Bot-Position' })
+        if (!body || typeof body !== 'object' || Array.isArray(body) || !(simpleJob ? ['on', 'off'] : ['on', 'off', 'settings']).includes(body.action as string) ||
+          (body.place !== undefined && body.place !== null && typeof body.place !== 'string')) return reply(400, { error: simpleJob ? 'Provide action "on" or "off" and an optional place id' : 'Provide action "on", "off" or "settings" and an optional place id' })
+        if (!simpleJob && body.action === 'settings') {
+          try {
+            if (lumberjacking) bot.lumberjack.configure(body.woods)
+            else bot.farm.configure(body.groups)
+            broadcast(); return reply(202, { [key]: job.status() })
+          }
+          catch (error) { return reply(error instanceof WorldError ? error.status : 500, { error: error instanceof WorldError ? error.message : 'Farm settings could not be saved' }) }
+        }
+        let filter: string | null = null
+        if (collecting) {
+          try { filter = itemFilter(body.item) } catch (error) { return reply(400, { error: error instanceof Error ? error.message : 'Invalid item' }) }
+        }
+        if (body.action === 'off') { job.off('Web-UI'); broadcast(); return reply(202, { [key]: job.status() }) }
+        const p = bot.state.position
+        if (bot.state.status !== 'spawned' || !p) return reply(409, { error: 'Bot must be spawned before ' + (cooking ? 'cooking' : collecting ? 'collecting' : 'farming') })
+        const start = (anchor: { x: number; z: number; y?: number; label: string }) => {
+          const error = lumberjacking ? bot.lumberjack.start(anchor) : cooking ? bot.cook.start(anchor) : collecting ? bot.collector.start(anchor, filter) : bot.farm.start(anchor, false)
+          if (error) return reply(409, { error })
+          broadcast(); reply(202, { [key]: job.status() })
+        }
+        if (!body.place) return start({ x: p.x, z: p.z, ...(!simpleJob ? { y: p.y - 1.62 } : {}), label: 'Bot-Position' })
         const dimension = dimensionId(bot.state.dimension)
         if (!places || dimension === null) return reply(409, { error: 'Places are unavailable' })
+        const session = bot.state.worldSession
         void places.list(dimension).then(({ pois }) => {
+          if (session !== bot.state.worldSession || dimension !== dimensionId(bot.state.dimension)) return reply(409, { error: 'World changed; repeat start' })
           const poi = pois.find(entry => entry.id === body.place)
           if (!poi) return reply(404, { error: 'Place not found in this dimension' })
-          start({ x: poi.x + .5, z: poi.z + .5, label: poi.name })
+          start({ x: poi.x + .5, z: poi.z + .5, ...(!simpleJob && poi.y !== undefined ? { y: poi.y } : {}), label: poi.name })
         }).catch(error => reply(error instanceof WorldError ? error.status : 500, { error: error instanceof WorldError ? error.message : 'Places failed' }))
       })
       request.on('error', () => reply(400, { error: 'Incomplete request' }))
@@ -244,9 +486,15 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
   })
   server.requestTimeout = 10000
   server.headersTimeout = 10000
+  const closeViewer = createViewerStream(server, bot.state, assetFiles, () => {
+    const skin = skins?.activeViewerSkin()
+    return { name: bot.username ?? '', sleeping: bot.conditions?.selfSleeping === true, bed: bot.sleep?.status().bed ?? null,
+      skin: skin ? { id: skin.id, slim: skin.slim } : null, held: bot.state.inventory?.held?.() ?? null, swings: bot.swings ?? 0 }
+  })
   return {
     server, broadcast,
     close: () => {
+      closeViewer()
       for (const response of streams) response.end()
       streams.clear()
       server.close()
@@ -258,10 +506,12 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
 
 /*
  * The UI lives in src/ui/ (copied to dist/ui/ by `pnpm build`) and is read once at startup.
- * Style and script stay inline: the CSP allows only inline code, and tests extract the first <script> block.
+ * The main style/script stay inline; the optional 3D bundle and workers load from local allowlisted routes.
+ * Tests extract the first inline <script> block.
  * Function replacements avoid `$` patterns in the script being interpreted by String.replace.
  */
 const ui = (name: string) => readFileSync(path.join(__dirname, 'ui', name), 'utf8')
 const page = ui('index.html')
+  .replace('<!-- ui:version -->', () => '@' + ui('version.txt').trim())
   .replace('<!-- ui:style -->', () => `<style>${ui('style.css')}</style>`)
   .replace('<!-- ui:script -->', () => `<script>${ui('app.js')}</script>`)

@@ -168,3 +168,126 @@ test('drop hazards cover holes, deep drops and unknown data but not walls or hal
   assert.equal(terrain.isKnownAt(1.5,.5,0),false)
   assert.equal(terrain.isKnownAt(3.5,.5,0),true)
 })
+
+test('a progressing surface crossing can take longer than 120 seconds', () => {
+  const { world, navigator, sent, EYE_HEIGHT } = navigationFixture()
+  const terrain = new Terrain((x, y, z) => {
+    if (y < -4 || (z !== 0 && y < 3) || ((x <= 0 || x >= 100) && y < 0)) return { boxes: cube, support: true }
+    return { boxes: [], support: false, water: x > 0 && x < 100 && y < 0 }
+  })
+  world.terrain = terrain; world.planningTerrain = terrain
+  world.canStandAt = (x, z, y) => terrain.canStandAt(x, z, y)
+  world.chunks.set('6:0', {})
+  navigator.start({ x: 100, z: 0 }, 0)
+  let ticks = 0
+  for (; ticks < 15000 && ['planning', 'moving'].includes(world.navigation.status); ticks++) {
+    world.tick++
+    navigator.step((name, params) => sent.push({ name, params }), world.tick * 50)
+  }
+  assert.ok(ticks > 2400, 'The crossing exceeded 120 seconds at 20 Hz')
+  assert.equal(world.navigation.status, 'arrived', world.navigation.message)
+  assert.ok(Math.abs(world.position.y - EYE_HEIGHT) < .001)
+})
+
+test('Bedrock water physics uses the inset effect box rather than wet feet or a wet shoulder', () => {
+  const terrain = new Terrain((x,y,z) => ({ boxes: [], support: false, water: x === 0 && z === 0 && y === 0 }))
+  assert.equal(terrain.inWater({ x: .5, y: .7, z: .5 }), true)
+  assert.equal(terrain.waterPhysicsAt({ x: .5, y: .6, z: .5 }), false, 'The lower effect face reached the source top')
+  assert.equal(terrain.waterPhysicsAt({ x: .5, y: .599, z: .5 }), true)
+  assert.equal(terrain.inWater({ x: 1.25, y: 0, z: .5 }), true)
+  assert.equal(terrain.waterPhysicsAt({ x: 1.25, y: 0, z: .5 }), false, 'Only the outer body touches water')
+  assert.equal(terrain.waterPhysicsAt({ x: 1.19, y: 0, z: .5 }), true)
+})
+
+test('upright water ascent approaches .175 blocks per tick and wet feet switch to air gravity', () => {
+  const terrain = new Terrain((x,y,z) => ({ boxes: [], support: false, water: y <= 0 }))
+  let p = { x: .5, y: -8, z: .5 }; let velocity = -.005; let displacement = 0
+  for (let i = 0; i < 30; i++) {
+    displacement = displacement * .8 + .035
+    const next = terrain.move(p, 0, 0, velocity, false, -8)
+    assert.ok(next)
+    assert.ok(Math.abs(next.position.y - p.y - displacement) < 1e-10)
+    p = next.position; velocity = next.velocityY
+  }
+  assert.ok(Math.abs(displacement - .175) < .0003)
+  const air = terrain.move({ x: .5, y: .7, z: .5 }, 0, 0, .1, false, 1)
+  assert.ok(air)
+  assert.ok(Math.abs(air.position.y - .8) < 1e-10)
+  assert.ok(Math.abs(air.velocityY - .0196) < 1e-10)
+  assert.equal(air.ascend, true, 'The Jump input remains held while the legs touch water')
+})
+
+test('ladders and vines clamp the fall, lift the player against a wall and never let a walked step climb more than one block', () => {
+  const blocks = new Map()
+  const terrain = new Terrain((x,y,z) => blocks.get([x,y,z].join(':')) ?? { boxes: y === -1 ? cube : [], support: y === -1 })
+  const vine = { boxes: [], support: false, climbable: true }
+  for (let y = 0; y < 4; y++) { blocks.set(`0:${y}:0`, vine); blocks.set(`1:${y}:0`, { boxes: cube, support: true }) }
+  assert.equal(terrain.climbableAt({ x: .5, y: 2, z: .5 }), true)
+  const fall = terrain.move({ x: .5, y: 2, z: .5 }, 0, 0, -.5, false, 2)
+  assert.ok(fall)
+  assert.ok(Math.abs(fall.position.y - (2 - 1 / 6)) < 1e-9, 'Falling on a vine is clamped to 1/6 per tick')
+  let p = { x: .65, y: 0, z: .5 }; let vy = -.0784; let grounded = true
+  for (let i = 0; i < 12; i++) {
+    const next = terrain.move(p, .1, 0, vy, grounded, p.y)
+    assert.ok(next)
+    p = next.position; vy = next.velocityY; grounded = next.onGround
+  }
+  assert.ok(p.y > 1, 'Pushing against the wall climbs the vine')
+  assert.equal(terrain.transition({ x: .5, y: 0, z: .5 }, 1.5, .5), null, 'A four-block vine wall is no walking step')
+  for (let y = 1; y < 4; y++) { blocks.delete(`0:${y}:0`); blocks.delete(`1:${y}:0`) }
+  assert.equal(terrain.jumpTransition({ x: .5, y: 0, z: .5 }, 1.5, .5)?.y, 1, 'A jump out of a vine still reaches a one-block step')
+})
+
+test('ladders lift by .2 per tick, let the player climb out onto the wall top and back down the shaft (live-measured on Bedrock)', () => {
+  const blocks = new Map()
+  const terrain = new Terrain((x,y,z) => blocks.get([x,y,z].join(':')) ?? { boxes: y === -1 ? cube : [], support: y === -1 })
+  // world.ts marks a ladder panel as support: its top carries the player on the shaft edge.
+  for (let y = 0; y < 3; y++) {
+    blocks.set(`0:${y}:0`, { boxes: [[.8125,0,0,1,1,1]], support: true, climbable: true })
+    blocks.set(`1:${y}:0`, { boxes: cube, support: true })
+  }
+  let p = { x: .5, y: 0, z: .5 }; let vy = -.0784; let grounded = true; let fallFrom = 0
+  const step = (dx, label) => {
+    const next = terrain.move(p, dx, 0, vy, grounded, fallFrom)
+    assert.ok(next, `${label} refused at ${JSON.stringify(p)}`)
+    const rise = next.position.y - p.y
+    p = next.position; vy = next.velocityY; grounded = next.onGround
+    if (grounded || terrain.climbableAt(p)) fallFrom = p.y
+    return rise
+  }
+  const rises = []
+  for (let i = 0; i < 80 && !(grounded && p.x > 1.3); i++) rises.push(step(.1, 'Climb'))
+  assert.ok(rises.some(r => Math.abs(r - .2) < 1e-9), 'The climb moves .2 per tick')
+  assert.equal(grounded, true)
+  assert.equal(p.y, 3, 'The player ends on top of the wall')
+  // Back over the edge: the panel top still carries the player until the box clears it, then the slide is clamped to 1/6.
+  let left = false
+  for (let i = 0; i < 200 && !(left && grounded); i++) {
+    const rise = step(left ? 0 : -.03, 'Descent')
+    if (!grounded) { left = true; assert.ok(rise >= -1 / 6 - 1e-9, 'The slide is clamped') }
+  }
+  assert.equal(grounded, true)
+  assert.equal(p.y, 0, 'The player slides down to the floor of the shaft')
+  assert.ok(p.x < 1, 'The player stays in the shaft column')
+})
+
+test('climb edges simulate the climbing controller: up the ladder onto the wall top or a side exit, down again, never on a free-hanging vine', () => {
+  const blocks = new Map()
+  const terrain = new Terrain((x,y,z) => blocks.get([x,y,z].join(':')) ?? { boxes: y === -1 ? cube : [], support: y === -1 })
+  for (let y = 0; y < 4; y++) {
+    blocks.set(`0:${y}:0`, { boxes: [[.8125,0,0,1,1,1]], support: true, climbable: true })
+    blocks.set(`1:${y}:0`, { boxes: cube, support: true })
+  }
+  // A side exit: one block beside the top of the shaft, as on the live vine.
+  blocks.set('0:3:1', { boxes: cube, support: true })
+  const bottom = { x: .5, y: 0, z: .5 }
+  const near = (p, q, label) => assert.ok(p && Math.abs(p.x - q.x) < 1e-3 && Math.abs(p.y - q.y) < 1e-3 && Math.abs(p.z - q.z) < 1e-3, `${label}: ${JSON.stringify(p)}`)
+  near(terrain.climb(bottom, { x: 1.5, y: 4, z: .5 }), { x: 1.5, y: 4, z: .5 }, 'Up onto the wall top')
+  near(terrain.climb(bottom, { x: .5, y: 4, z: 1.5 }), { x: .5, y: 4, z: 1.5 }, 'Up and out to the side')
+  near(terrain.climb({ x: 1.5, y: 4, z: .5 }, bottom), bottom, 'Down from the wall top')
+  near(terrain.climb({ x: .5, y: 4, z: 1.5 }, bottom), bottom, 'Down from the side exit')
+  // A vine with nothing to push against below its top block gets no climb.
+  for (let y = 0; y < 4; y++) blocks.set(`5:${y}:0`, { boxes: [], support: false, climbable: true })
+  blocks.set('6:3:0', { boxes: cube, support: true })
+  assert.equal(terrain.climb({ x: 5.5, y: 0, z: .5 }, { x: 6.5, y: 4, z: .5 }), null)
+})

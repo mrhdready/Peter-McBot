@@ -4,30 +4,44 @@
 <title>MC Bot</title>
 <!-- ui:style -->
 <header class="topbar">
-<h1>Minecraft AFK-Bot</h1>
+<h1>Minecraft AFK-Bot <small class="build-version" title="Version"><!-- ui:version --></small></h1>
 <span class="badge" id="status" title="Verbindungsstatus">Lädt …</span>
+<span class="world-clock" id="world-clock" title="Ingame-Uhrzeit, 24-Stunden-Format">Uhrzeit unbekannt</span>
+<span class="world-light" id="world-light" title="Geschätztes lokales Licht am Bot (0–15)">Licht unbekannt</span>
 <button id="connection-toggle" type="button">Verbinden</button>
 <p id="feedback" role="status"></p>
 </header>
 <main class="layout">
 <section class="map-area" aria-labelledby="map-heading">
 <h2 id="map-heading" class="visually-hidden">Umgebung von oben</h2>
+<div class="view-selector"><label for="world-view">Ansicht</label> <select id="world-view"><option value="map">Karte</option><option value="3d">3D</option><option id="world-view-nav" value="nav">Navigation</option></select>
+<span id="viewer-controls" hidden><label for="viewer-camera">Kamera</label> <select id="viewer-camera"><option value="free">Frei</option><option value="bot">Bot-Sicht</option></select>
+<span class="viewer-camera-actions"><button id="viewer-home" type="button">Zum Bot</button><span class="viewer-inversion" role="group" aria-label="Mauszugrichtung invertieren">Invertieren:
+<label title="Horizontale Mauszugrichtung invertieren"><input id="viewer-invert-x" type="checkbox" role="switch" aria-label="Horizontale Mauszugrichtung invertieren"> X</label>
+<label title="Vertikale Mauszugrichtung invertieren"><input id="viewer-invert-y" type="checkbox" role="switch" aria-label="Vertikale Mauszugrichtung invertieren"> Y</label></span></span></span></div>
+<div id="viewer-panel" hidden><div id="viewer-canvas"></div><p id="viewer-status" role="status"></p><p class="hint">Frei: Maus ziehen zum Umsehen, WASD bewegen, Q/E abwärts/aufwärts. 3D zeigt aktuell geladene Chunks um den Bot; die Karte enthält zusätzlich gespeicherte Oberflächen. Ziele und Markierungen sind auf der Karte verfügbar.</p></div>
 <div class="map-stage">
 <div id="map-frame" hidden><canvas id="map-ground" aria-hidden="true"></canvas>
 <canvas id="map" width="144" height="144" tabindex="0" aria-label="Draufsicht der Umgebung, Nord oben. Klick oder Enter wählt das Ziel." aria-describedby="map-info" hidden>Die Umgebungskarte benötigt Canvas. Blockkoordinaten sind auch über die Blocksuche verfügbar.</canvas>
 <!-- Pins and their overlay lie above the canvas. -->
 <div id="map-pins" aria-label="Markierungen"></div><div id="map-pin-overlay" class="pin-overlay above" role="tooltip" hidden></div>
-<div id="map-controls" class="overlay controls" hidden><button id="map-home" type="button">Zum Bot</button><button id="map-zoom-in" type="button" aria-label="Karte vergrößern">+</button><button id="map-zoom-out" type="button" aria-label="Karte verkleinern">−</button><label for="map-dimension" class="visually-hidden">Dimension</label><select id="map-dimension"><option value="0">Oberwelt</option><option value="1">Nether</option><option value="2">Ende</option></select></div>
+<div id="map-controls" class="overlay controls" hidden><button id="map-home" type="button">Zum Bot</button><button id="map-zoom-in" type="button" aria-label="Karte vergrößern">+</button><button id="map-zoom-out" type="button" aria-label="Karte verkleinern">−</button><button id="map-world-pois" type="button" aria-pressed="true" title="Automatisch erkannte Orte (Kisten, Betten …) ein- oder ausblenden" hidden>Orte</button><label for="map-dimension" class="visually-hidden">Dimension</label><select id="map-dimension"><option value="0">Oberwelt</option><option value="1">Nether</option><option value="2">Ende</option></select></div>
 <ul class="overlay legend" aria-label="Legende">
 <li><span class="legend-pin" aria-hidden="true">🤖</span>Bot</li>
 <li><span class="legend-pin" aria-hidden="true">📌</span>Ziel</li>
 <li><span class="legend-pin" aria-hidden="true">📍</span>Ort</li>
 <li><span class="legend-pin" aria-hidden="true">🦊</span>Spieler</li>
-<li><span class="legend-pin" aria-hidden="true">⛏️</span>Treffer</li>
+<li><span class="legend-pin" aria-hidden="true">⛏️</span>Blöcke</li>
+<li><span class="legend-pin" aria-hidden="true">📦</span>Drops</li>
 <li><i class="legend-line"></i>Weg (gestrichelt: Vorschau)</li>
 <li><i style="background:#202b40"></i>Unbekannt</li>
-<li><i style="background:repeating-linear-gradient(45deg,#d5ac50 0 2px,#858b92 2px 4px)"></i>Daten fehlen oben</li>
-<li><i style="background:#c5ccd3"></i>Historisch</li>
+<li id="legend-missing"><i style="background:repeating-linear-gradient(45deg,#d5ac50 0 2px,#858b92 2px 4px)"></i>Daten fehlen oben</li>
+<li id="legend-historic"><i style="background:#c5ccd3"></i>Historisch</li>
+<li id="legend-nav-walk" hidden><i style="background:#5ca048"></i>Begehbar</li>
+<li id="legend-nav-water" hidden><i style="background:#3c6ec8"></i>Wasser</li>
+<li id="legend-nav-hazard" hidden><i style="background:#c83c32"></i>Gefahr</li>
+<li id="legend-nav-blocked" hidden><i style="background:#5a5046"></i>Nicht passierbar</li>
+<li id="legend-nav-trail" hidden><i style="background:#ffe066"></i>Begangene Trasse</li>
 </ul>
 </div>
 </div>
@@ -61,10 +75,17 @@
 </details>
 <details class="panel" open>
 <summary><h2 id="bot-heading">Bot</h2></summary>
+<div class="sleep-settings" role="group" aria-label="Schlafautomatik">
+<label class="farm-switch"><span>Automatisch schlafen</span><input id="sleep-enabled" type="checkbox" role="switch"><span class="switch-track" aria-hidden="true"></span></label>
+<label class="farm-switch sleep-subsetting"><span>Nur wenn andere Spieler schlafen wollen</span><input id="sleep-with-players" type="checkbox" role="switch" disabled><span class="switch-track" aria-hidden="true"></span></label>
+<p id="sleep-status" role="status">Automatisches Schlafen ist aus.</p><p id="sleep-feedback" role="status"></p>
+</div>
 <dl class="facts"><dt>Position</dt><dd id="position">Unbekannt</dd><dt>Dimension</dt><dd id="dimension">Unbekannt</dd><dt>Chunks</dt><dd id="chunks">0</dd><dt>Herzschlag</dt><dd id="tick">0</dd><dt>Letzter Fehler</dt><dd id="error">—</dd></dl>
 </details>
 <details class="panel" open>
-<summary><h2 id="search-heading">Blocksuche</h2></summary>
+<summary><h2 id="search-heading">Umgebungssuche</h2></summary>
+<div class="actions" role="tablist" aria-label="Suchart"><button id="blocks-tab" type="button" role="tab" aria-selected="true" aria-controls="blocks-panel">Blöcke</button><button id="items-tab" type="button" role="tab" aria-selected="false" aria-controls="items-panel" tabindex="-1">Items</button></div>
+<div id="blocks-panel" role="tabpanel" aria-labelledby="blocks-tab">
 <p id="coverage" aria-live="polite">Weltdaten noch unbekannt.</p>
 <form id="search"><label for="block">Block-ID</label><input id="block" name="block" value="minecraft:diamond_ore" list="block-ids" aria-describedby="block-hint" autocomplete="off" required maxlength="110"><datalist id="block-ids"></datalist>
 <p id="block-hint" class="hint" role="status">Blockvorschläge verfügbar, sobald die Registry geladen ist.</p>
@@ -74,6 +95,13 @@
 <p id="map-hit-info" role="status">⛏️: Treffer der letzten Blocksuche, auch unter der Oberfläche. Marker anklicken oder mit Pfeiltasten und Enter auswählen.</p>
 <div id="map-hit-options" aria-label="Treffer an der ausgewählten Kartenposition"></div>
 <div class="hits"><table><thead><tr><th scope="col">X</th><th scope="col">Y</th><th scope="col">Z</th><th scope="col">Entf.</th><th scope="col"><span class="visually-hidden">Aktion</span></th></tr></thead><tbody id="hits"></tbody></table></div>
+</div>
+<div id="items-panel" role="tabpanel" aria-labelledby="items-tab" hidden>
+<label for="item-filter">Item-ID (leer: alle)</label><input id="item-filter" maxlength="110" placeholder="z. B. wheat" autocomplete="off">
+<p class="hint">Live-Drops, die der Server dem Bot meldet; auch unter der Oberfläche. Unbekannte Bereiche werden nicht durchsucht.</p>
+<p id="items-status" role="status">Keine bekannten Drops.</p>
+<ul id="item-hits" class="place-list" aria-label="Bekannte Drops"></ul>
+</div>
 </details>
 <!-- Everyone online on the server; only players in entity range have a position. -->
 <details class="panel" open>
@@ -81,19 +109,83 @@
 <ul id="player-list" class="place-list" aria-label="Spieler auf dem Server"></ul>
 <p id="player-empty" class="hint">Nicht verbunden.</p>
 </details>
-<!-- The bot's own items, read-only; chat commands "inventory" and "give" use the same data. -->
+<!-- The bot's own items; actions share the inventory and transfer logic with chat commands. -->
 <details class="panel">
 <summary><h2 id="inventory-heading">Inventar (0)</h2></summary>
 <ul id="inventory-list" class="place-list" aria-label="Gegenstände im Inventar des Bots"></ul>
 <p id="inventory-empty" class="hint">Inventar unbekannt (nicht verbunden).</p>
+<div class="actions"><button id="inventory-get" type="button" disabled>Holen</button><button id="inventory-stop" type="button" disabled>Stopp</button></div>
+<form id="inventory-action" hidden>
+<fieldset id="inventory-fields">
+<legend id="inventory-action-label">Inventaraktion</legend>
+<label for="inventory-item">Item-ID</label><input id="inventory-item" list="item-ids" maxlength="110" autocomplete="off" required aria-describedby="inventory-item-hint"><datalist id="item-ids"></datalist>
+<p id="inventory-item-hint" class="hint">Vorschläge sind bekannte Item-IDs, keine Kistenbestände.</p>
+<div class="inventory-amount"><label for="inventory-count">Anzahl</label><input id="inventory-count" type="number" min="1" max="2304" step="1" value="1" required><label class="inventory-all"><input id="inventory-all" type="checkbox">Alles</label></div>
+<p id="inventory-action-hint" class="hint"></p>
+<div class="actions"><button type="submit" class="primary">Ausführen</button><button id="inventory-cancel" type="button">Schließen</button></div>
+</fieldset>
+</form>
+<p id="inventory-status" role="status" aria-live="polite"></p>
 </details>
 <!-- Farming mode: harvests ripe crops around the anchor and replants them; chat "farming on|off" switches the same mode. -->
 <details class="panel farm" id="farm-panel" open>
 <summary><h2>Farm</h2></summary>
 <div class="skin-fields"><label for="farm-anchor">Anker</label><select id="farm-anchor"><option value="" selected>Aktuelle Bot-Position</option></select></div>
+<fieldset class="farm-groups"><legend>Erntegruppen</legend>
+<label class="farm-switch"><span>Feldfrüchte <small>Weizen, Karotten, Kartoffeln, Rote Bete</small></span><input id="farm-field" type="checkbox" role="switch" checked><span class="switch-track" aria-hidden="true"></span></label>
+<label class="farm-switch"><span>Blockfrüchte <small>Melonen, Kürbisse – Stängel bleiben stehen</small></span><input id="farm-blocks" type="checkbox" role="switch"><span class="switch-track" aria-hidden="true"></span></label>
+<label class="farm-switch"><span>Zuckerrohr <small>Untersten Block erhalten</small></span><input id="farm-cane" type="checkbox" role="switch"><span class="switch-track" aria-hidden="true"></span></label>
+<label class="farm-switch"><span>Kakao <small>Reife Schoten ernten und nachpflanzen</small></span><input id="farm-cocoa" type="checkbox" role="switch"><span class="switch-track" aria-hidden="true"></span></label>
+<label class="farm-switch"><span>Süßbeeren <small>Reife Beeren pflücken, Strauch erhalten</small></span><input id="farm-berries" type="checkbox" role="switch"><span class="switch-track" aria-hidden="true"></span></label>
+</fieldset>
+<p class="hint">Auswahl wird gespeichert. Nach jeder Runde kehrt der Bot zum Anker zurück.</p>
 <div class="actions"><button id="farm-toggle" class="primary" type="button">Farming starten</button></div>
 <p id="farm-status" role="status">Farming ist aus.</p>
 <p id="farm-feedback" role="status"></p>
+</details>
+<details class="panel" id="lumberjack-panel" open>
+<summary><h2>Holzfäller</h2></summary>
+<div class="skin-fields"><label for="lumberjack-anchor">Anker</label><select id="lumberjack-anchor"><option value="" selected>Aktuelle Bot-Position</option></select></div>
+<fieldset class="farm-groups"><legend>Holzarten</legend>
+<label class="farm-switch"><span>Bambus <small>Zweiten Block abbauen, Basis erhalten</small></span><input id="lumberjack-bamboo" type="checkbox" role="switch" checked><span class="switch-track" aria-hidden="true"></span></label>
+</fieldset>
+<p class="hint">Erntet Bambus ab zwei Blöcken Höhe im Radius von 24 Blöcken, sammelt Drops und lagert Bambus in Kisten ein.</p>
+<div class="actions"><button id="lumberjack-toggle" class="primary" type="button">Holzfäller starten</button></div>
+<p id="lumberjack-status" role="status">Holzfäller ist aus.</p>
+<p id="lumberjack-feedback" role="status"></p>
+</details>
+<details class="panel" id="breeder-panel" open>
+<summary><h2>Züchter</h2></summary>
+<p>Bot ins Gehege stellen, Bereich prüfen und bestätigen. Zäune, Stallwände und geschlossene Tore bilden gemeinsam die Grenze.</p>
+<div class="actions"><button id="breeder-inspect" type="button">Aktuelles Gehege übernehmen</button></div>
+<div id="breeder-preview" hidden>
+<svg id="breeder-footprint" role="img" aria-label="Grundriss des erkannten Geheges" viewBox="0 0 200 150"></svg>
+<p id="breeder-preview-text"></p>
+<div class="actions"><button id="breeder-confirm" type="button">Dieses Gehege bestätigen</button></div>
+</div>
+<div class="breeder-cow-row">
+<label class="farm-switch"><span>Kühe</span><input id="breeder-cows" type="checkbox" role="switch"><span class="switch-track" aria-hidden="true"></span></label>
+<label class="breeder-minimum" for="breeder-minimum">Mindestbestand <input id="breeder-minimum" type="number" min="2" max="10000" step="1" value="4"></label>
+</div>
+<p id="breeder-status" role="status">Züchter ist aus.</p>
+<p id="breeder-feedback" role="status"></p>
+<p class="hint">Wenn möglich zuerst züchten, dann erwachsenen Überschuss schlachten – auch ohne Weizen. Kälber zählen mit. Benannte und angebundene Tiere dürfen züchten, werden aber weder mitgezählt noch getötet. Weizen und Drops nutzen erreichbare Gehegetruhen. Schwert bevorzugt, sonst leere Hand.</p>
+</details>
+<details class="panel" id="cook-panel" open>
+<summary><h2>Koch</h2></summary>
+<div class="skin-fields"><label for="cook-anchor">Anker</label><select id="cook-anchor"><option value="" selected>Aktuelle Bot-Position</option></select></div>
+<p>Grillt vorhandene Lebensmittel an einem brennenden Lagerfeuer im Umkreis von bis zu 24 Blöcken und sammelt fertiges Essen ein.</p>
+<div class="actions"><button id="cook-toggle" class="primary" type="button">Koch starten</button></div>
+<p id="cook-status" role="status">Koch ist aus.</p>
+<p id="cook-feedback" role="status"></p>
+</details>
+<details class="panel" id="collector-panel" open>
+<summary><h2>Collector</h2></summary>
+<div class="skin-fields"><label for="collector-anchor">Anker</label><select id="collector-anchor"><option value="" selected>Aktuelle Bot-Position</option></select>
+<label for="collector-item">Item-ID (leer: alle)</label><input id="collector-item" maxlength="110" placeholder="z. B. wheat" autocomplete="off"></div>
+<div class="actions"><button id="collector-toggle" class="primary" type="button">Collector starten</button></div>
+<p id="collector-status" role="status">Collector ist aus.</p>
+<p id="collector-feedback" role="status"></p>
 </details>
 <!-- Read-only chat log; from 1400px it becomes a fixed left column (CSS). The script opens it except below 900px. -->
 <details class="panel chat" id="chat-panel">
@@ -120,15 +212,20 @@
 <h3>Orte und Verlauf</h3>
 <p>„Ziel speichern“ oder „Bot-Position speichern“ legt einen Ort mit Name und Symbol an; er gilt für Server, Kartenschlüssel und Dimension. Orte erscheinen als 📍 auf der Karte. Zeigen auf eine Markierung blendet Details ein; Klick auf einen Ort übernimmt ihn als Ziel. Auf Touch-Geräten zeigt das erste Tippen die Details, erneutes Tippen übernimmt das Ziel. „Löschen“ muss ein zweites Mal bestätigt werden.</p>
 <p>„Zuletzt angesteuert“ listet die letzten zehn angenommenen Navigationsziele der Dimension. Ein Ziel bewegt den Bot erst nach „Navigation starten“.</p>
-<p>Stopp beendet den Vortrieb; eine laufende Sprung- oder Fallbewegung endet bei der Landung.</p>
+<p>Stopp beendet den Vortrieb. Im Wasser bleibt das Überwasserhalten aktiv; eine laufende Sprung- oder Fallbewegung endet bei der Landung.</p>
 <h3>Skin</h3>
 <p>Ein eigener Skin (PNG, 64×64 oder 64×32) wird beim Verbinden einmal an den Server geschickt. Nach dem Hochladen gilt er erst ab der nächsten Verbindung; „Jetzt neu verbinden“ trennt und verbindet sofort. Ob andere Spieler ihn sehen, hängt auch von der Welteinstellung „Nur vertrauenswürdige Skins“ ab.</p>
 <h3>Chat</h3>
-<p>Chat-Befehle beginnen mit dem Namen des Bots, etwa „Peter inventory“ (kurz „inv“) oder „Peter give dirt 5“. „give“ läuft zum Absender und wirft ihm das Item zu; ohne Anzahl alles davon. „Inventar“ zeigt dieselben Daten.</p>
+<p>Chat-Befehle beginnen mit dem Namen des Bots, etwa „Peter inventory“ (kurz „inv“) oder „Peter give dirt 5“. „give“ läuft zum Absender und wirft ihm das Item zu; ohne Anzahl alles davon. Im Inventar lassen sich Items in nahe Kisten weglegen, daraus holen oder am Bot-Standort in Blickrichtung abwerfen. „Alles“ betrifft nur die gewählte Item-ID. Stopp beendet laufende Aufträge; bereits bewegte Items bleiben bewegt.</p>
 <p>Zeigt die letzten 100 Chatzeilen anderer Spieler, Flüstern an den Bot (kursiv) und die Antworten des Bots auf Chat-Befehle. Graue Zeilen markieren Verbinden und Trennen. Der Verlauf liegt nur im Speicher und ist nach einem Neustart des Bots leer. Aus der Oberfläche kann nicht geschrieben werden.</p>
 <h3>Farm</h3>
-<p>„Farming starten“ erntet reifen Weizen, Karotten und Kartoffeln im Umkreis von bis zu 24 Blöcken um den Anker, sammelt die Drops ein und pflanzt dieselbe Frucht neu. Etwa alle 30 Sekunden sucht der Bot erneut. Was über dem Vorrat (64 Weizensamen, 16 Karotten, 16 Kartoffeln) liegt, kommt in die nächste Kiste im Bereich; Weizen und giftige Kartoffeln immer. Chat-Befehle wie „go“ oder „come“ pausieren das Farmen für eine Minute, eine Navigation aus der Oberfläche und „Stopp“ beenden es. Im Chat: „Peter farming on [Wegpunkt]“, „farming once“, „farming off“, „farming“ (Status).</p>
-<h3>Blocksuche</h3>
+<p>„Farming starten“ erntet reifen Weizen, Karotten, Kartoffeln und Rote Bete im Umkreis von bis zu 24 Blöcken um den Anker, sammelt die Drops ein und pflanzt dieselbe Frucht neu. Etwa alle 30 Sekunden sucht der Bot erneut. Was über dem Vorrat (64 Weizensamen, 64 Rote-Bete-Samen, 16 Karotten, 16 Kartoffeln) liegt, kommt in die nächste Kiste im Bereich; Weizen, Rote Bete und giftige Kartoffeln immer. Chat-Befehle wie „go“ oder „come“ pausieren das Farmen für eine Minute, eine Navigation aus der Oberfläche und „Stopp“ beenden es. Im Chat: „Peter farming on [Wegpunkt]“, „farming once“, „farming off“, „farming“ (Status).</p>
+<h3>Collector</h3>
+<p>„Holzfäller starten“ erntet Bambus ab zwei Blöcken Höhe mit leerer Hand. Nur der zweite Block wird abgebaut; die Basis bleibt zum Nachwachsen stehen. Der Bot sammelt die Drops, lagert Bambus wie der Farmer in Kisten ein und kehrt zum Anker zurück. Nach 30 Sekunden beginnt die nächste Suche. Ohne Kistenplatz und bei vollem Inventar wartet er, ohne Items wegzuwerfen. Die Holzarten-Auswahl bleibt gespeichert; nach Programmneustart ist der Job aus. Reconnect in dieselbe Welt setzt ihn fort. Andere Jobs, UI-Navigation und Stopp beenden ihn; Schlaf und Chat-Aufträge pausieren ihn.</p>
+<p>„Koch starten“ nutzt ein vorhandenes brennendes Lagerfeuer oder Seelenlagerfeuer beim gewählten Anker. Bis zu vier Lebensmittel garen gleichzeitig; fremde Belegung bleibt erhalten. Fertige Lebensmittel rund um dieses Feuer werden eingesammelt, auch fremde. Ohne weitere garbare Zutaten und bei leerem Feuer endet der Job mit Meldung. Bei vollem Inventar, fehlendem erreichbarem Feuer oder ausbleibenden Belegungsdaten stoppt er ebenfalls. Bereits aufgelegtes Essen bleibt bei einem Abbruch liegen. Chat-Aufträge pausieren für 60 Sekunden; Schlaf pausiert, Reconnect setzt fort, UI-Navigation und Stopp beenden den Job. Nach Prozessneustart bleibt der Koch aus. Im Chat: „Peter cook on [Wegpunkt]“, „cook off“, „cook“ (Status), alternativ „koch“.</p>
+<p>„Collector starten“ sammelt alle oder exakt die gewählte Item-ID im horizontalen Farmradius um den Anker. „wheat“ und „minecraft:wheat“ gelten gleich. Es gibt keine Höhengrenze; nur sichere bekannte Wege werden benutzt. Nach der Runde kehrt der Bot zum Anker zurück und wartet auf neue Drops. Unerreichbare Drops werden nach 30 Sekunden erneut versucht. Bei vollem Inventar wartet er am Anker, ohne automatisch einzulagern. Farmer, Collector und Koch schließen sich aus. Chat-Aufträge pausieren den Collector für eine Minute; UI-Navigation und Stopp beenden ihn. Im Chat: „Peter collect“, „collect wheat“, „collect off“. Nach Reconnect geht es weiter, nach Prozessneustart bleibt er aus.</p>
+<h3>Umgebungssuche</h3>
+<p>Der Tab „Items“ zeigt bekannte Drops live mit Name, Anzahl, Entfernung und 📦-Markern. Ein leerer Itemfilter zeigt alle Drops. „Ziel“ übernimmt die Position; erst „Navigation starten“ bewegt den Bot. Verschwundene Drops werden entfernt.</p>
 <p>Treffer werden mit ⛏️ markiert, auch unter der Oberfläche. „Zurücksetzen“ entfernt sie wieder. „Ziel“ in der Trefferliste übernimmt X/Z als Navigationsziel. Bei Weltänderungen erneut suchen.</p>
 </details>
 </aside>

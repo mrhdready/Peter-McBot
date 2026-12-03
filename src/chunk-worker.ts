@@ -1,4 +1,5 @@
 import { parentPort } from 'node:worker_threads'
+import { campfireEntity } from './campfire.js'
 
 const port = parentPort!
 let registry: any
@@ -10,7 +11,7 @@ port.on('message', async message => {
       registry.handleStartGame({ itemstates: [], block_network_ids_are_hashes: message.hashed })
       Chunk = require('prismarine-chunk')(registry)
       const runtimePairs = Uint32Array.from(Object.entries(registry.blocksByRuntimeId).flatMap(([id, block]: [string, any]) => [Number(id) >>> 0, block.stateId]))
-      const blocks = Object.fromEntries(Object.entries(registry.blocksByName).map(([name, block]: [string, any]) => ['minecraft:' + name, { min: block.minStateId, max: block.maxStateId }]))
+      const blocks = Object.fromEntries(Object.entries(registry.blocksByName).map(([name, block]: [string, any]) => ['minecraft:' + name, { min: block.minStateId, max: block.maxStateId, emission: block.emitLight ?? 0, filter: block.filterLight ?? 15 }]))
       const walkFlags = new Uint8Array(registry.blockStates.length)
       const collisionIds = new Int32Array(registry.blockStates.length).fill(-1)
       for (const block of Object.values(registry.blocksByName) as any[]) {
@@ -24,7 +25,7 @@ port.on('message', async message => {
           if (boxes.length === 0) walkFlags[id] = 1
           else if (boxes.length === 1 && boxes[0].every((v: number, i: number) => v === (i < 3 ? 0 : 1))) walkFlags[id] = 2
           // Farmland and paths are 15/16 high; walking on them is safe (only falling tramples farmland).
-          else if (/(?:_slab|_stairs)$|^(?:farmland|grass_path)$/.test(block.name)) walkFlags[id] = 2
+          else if (/(?:_slab|_stairs)$|^(?:farmland|grass_path|bed)$/.test(block.name)) walkFlags[id] = 2
         }
       }
       // minecraft-data gives every door state the same west-side panel. Derive the vanilla panel from facing, open and hinge instead:
@@ -39,6 +40,26 @@ port.on('message', async message => {
       let nextShape = Math.max(0, ...Object.keys(shapes).map(Number)) + 1
       for (const side of Object.keys(panels)) { panelIds[side] = nextShape; shapes[nextShape++] = panels[side] }
       const stateValue = (states: any, name: string) => states?.[name]?.value ?? states?.[name]
+      // Only source water is supported: flowing/falling water and waterlogged blocks remain hazards.
+      const sourceWater = new Uint8Array(registry.blockStates.length)
+      for (let id = 0; id < registry.blockStates.length; id++) {
+        const state = registry.blockStates[id]
+        if (state?.name === 'water' && stateValue(state.states, 'liquid_depth') === 0) sourceWater[id] = 1
+      }
+      const campfireStates = new Uint8Array(registry.blockStates.length)
+      for (let id = 0; id < registry.blockStates.length; id++) {
+        const state = registry.blockStates[id]
+        if (['campfire', 'soul_campfire'].includes(state?.name)) campfireStates[id] = stateValue(state.states, 'extinguished') === 0 ? 1 : 2
+      }
+      const cropGrowth = new Int8Array(registry.blockStates.length).fill(-1)
+      const cropDirection = new Int8Array(registry.blockStates.length).fill(-1)
+      for (let id = 0; id < registry.blockStates.length; id++) {
+        const states = registry.blockStates[id]?.states
+        const growth = stateValue(states, 'growth') ?? stateValue(states, 'age')
+        if (typeof growth === 'number') cropGrowth[id] = growth
+        const direction = stateValue(states, 'direction')
+        if (typeof direction === 'number') cropDirection[id] = direction
+      }
       // 1 lower, 2 upper door half. Bedrock keeps facing and open state on the lower half; the world model resolves upper halves to it.
       const doorHalf = new Uint8Array(registry.blockStates.length)
       for (const block of Object.values(registry.blocksByName) as any[]) {
@@ -73,8 +94,8 @@ port.on('message', async message => {
           doorToggle[closed] = open; doorToggle[open] = closed; doorOpen[open] = 1
         }
       }
-      port.postMessage({ type: 'ready', blocks, air: registry.blocksByName.air.defaultState, runtimePairs, walkFlags, collisionIds, collisionShapes: shapes, doorToggle, doorOpen, doorHalf },
-        [runtimePairs.buffer, walkFlags.buffer, collisionIds.buffer, doorToggle.buffer, doorOpen.buffer, doorHalf.buffer])
+      port.postMessage({ type: 'ready', campfireStates, blocks, air: registry.blocksByName.air.defaultState, runtimePairs, walkFlags, collisionIds, collisionShapes: shapes, doorToggle, doorOpen, doorHalf, cropGrowth, cropDirection, sourceWater },
+        [campfireStates.buffer, runtimePairs.buffer, walkFlags.buffer, collisionIds.buffer, doorToggle.buffer, doorOpen.buffer, doorHalf.buffer, cropGrowth.buffer, cropDirection.buffer, sourceWater.buffer])
       return
     }
     const payload = Buffer.from(message.payload)
@@ -86,7 +107,8 @@ port.on('message', async message => {
     for (let l = 0; l < 2; l++) for (let i = 0; i < 4096; i++) {
       data[l * 4096 + i] = column.getBlockStateId({ x: i >>> 8, y: message.y * 16 + ((i >>> 4) & 15), z: i & 15, l })
     }
-    port.postMessage({ type: 'decoded', id: message.id, data }, [data.buffer])
+    const campfires = Object.values(column.blockEntities).map(campfireEntity).filter(Boolean)
+    port.postMessage({ type: 'decoded', id: message.id, data, campfires }, [data.buffer])
   } catch (error) {
     port.postMessage({ type: 'error', id: message.id, error: error instanceof Error ? error.message : String(error) })
   }

@@ -53,6 +53,70 @@ test('preview uses the real planner on the heartbeat without moving or changing 
   await assert.rejects(bot.previewRoute({x:3,z:0}),/Stop navigation/)
 })
 
+test('known beds support stepping off after waking and the worker provides local light properties', async t => {
+  const { world, navigator, step } = await setup(t)
+  assert.equal(world.estimatedLight(world.position, 15), 15)
+  world.updateBlock({ x: 0, y: 71, z: 0 }, hash('bed'))
+  assert.equal(world.canStandAt(.5, .5, 71 + .5625), true)
+  world.position = { x: .5, y: 71 + .5625 + EYE_HEIGHT, z: .5 }
+  navigator.start({ x: 2, z: 0 }, 0)
+  for (let i = 0; i < 200 && ['moving', 'planning'].includes(world.navigation.status); i++) step()
+  assert.equal(world.navigation.status, 'arrived', world.navigation.message)
+})
+
+test('idle wake positions settle vertically before navigation can start', async t => {
+  const { world, navigator, step, sent } = await setup(t)
+  navigator.serverCorrection({ x: .5, y: 71.29 + EYE_HEIGHT, z: .5 })
+  navigator.acknowledgeTeleport()
+  const serverPosition = { ...world.position }
+  for (let i = 0; i < 10; i++) step()
+  assert.equal(world.navigation.status, 'idle')
+  assert.ok(Math.abs(world.position.y - (71 + EYE_HEIGHT)) < .0001)
+  assert.deepEqual(world.lastServerPosition, serverPosition)
+  assert.ok(sent.length > 1)
+  assert.ok(sent.every(p => p.params.move_vector.z === 0 && p.params.position.x === .5 && p.params.position.z === .5))
+  assert.ok(sent[0].params.input_data.includes('handled_teleport'))
+  assert.ok(!sent[0].params.input_data.includes('vertical_collision'))
+  const count = sent.length
+  step(); step()
+  assert.equal(sent.length, count, 'Landing returns to rest')
+  navigator.start({ x: 2, z: 0 }, 1000)
+  for (let i = 0; i < 200 && ['planning', 'moving'].includes(world.navigation.status); i++) step()
+  assert.equal(world.navigation.status, 'arrived', world.navigation.message)
+})
+
+test('navigation requested in the air lands before planning without changing preview positions', async t => {
+  const { world, navigator, step, sent } = await setup(t)
+  world.position.y += .29
+  const before = { ...world.position }
+  assert.throws(() => new (require('../dist/pathfinder.js').RoutePlanner)(world, world.position, { x: 2, z: 0 }), /Startposition/)
+  assert.deepEqual(world.position, before)
+  navigator.start({ x: 2, z: 0 }, 0)
+  assert.equal(world.navigation.status, 'planning')
+  for (let i = 0; i < 200 && ['planning', 'moving'].includes(world.navigation.status); i++) step()
+  assert.equal(world.navigation.status, 'arrived', world.navigation.message)
+  assert.equal(sent[0].params.move_vector.z, 0)
+  assert.ok(sent[0].params.position.y < before.y)
+})
+
+test('idle gravity lands after support removal but refuses deep or unknown drops', async t => {
+  const { world, step, sent } = await setup(t)
+  world.updateBlock({ x: 0, y: 70, z: 0 }, hash('air'))
+  world.updateBlock({ x: 0, y: 69, z: 0 }, hash('stone'))
+  for (let i = 0; i < 15; i++) step()
+  assert.ok(Math.abs(world.position.y - (70 + EYE_HEIGHT)) < .0001)
+  world.updateBlock({ x: 0, y: 69, z: 0 }, hash('air'))
+  world.updateBlock({ x: 0, y: 67, z: 0 }, hash('stone'))
+  const before = { ...world.position }; const count = sent.length
+  for (let i = 0; i < 15; i++) step()
+  assert.deepEqual(world.position, before)
+  assert.equal(sent.length, count)
+  world.clearChunks()
+  step()
+  assert.deepEqual(world.position, before)
+  assert.equal(sent.length, count)
+})
+
 test('central route snapshots shrink with movement and clear on replan, stop and session change', async t => {
   const {world,navigator,step}=await setup(t)
   navigator.start({x:4,z:0},0)
@@ -173,6 +237,20 @@ test('stop sends one neutral input and no later movement; unsafe targets send no
   navigator.start({ x: 3, z: 0 }, 2000)
   for (let i = 0; i < 10; i++) step()
   assert.ok(sent.at(-1).params.tick > lastTick + 900n, 'The input clock advances through idle periods')
+})
+
+test('an obstructed start keeps its original error without attempting to land', async t => {
+  const { world, navigator, step, sent } = await setup(t)
+  world.updateBlock({ x: 0, y: 72, z: 0 }, hash('stone'))
+  const position = { ...world.position }
+  navigator.start({ x: 4, z: 0 }, 0)
+  const message = world.navigation.message
+  assert.match(message, /Startposition/)
+  for (let i = 0; i < 5; i++) step()
+  assert.equal(world.navigation.status, 'error')
+  assert.equal(world.navigation.message, message)
+  assert.deepEqual(world.position, position)
+  assert.equal(sent.length, 0)
 })
 
 test('obstacles replan; authoritative corrections stop height changes and old ticks cannot overwrite state', async t => {
@@ -405,6 +483,40 @@ test('unknown waypoint data pauses movement for up to three seconds before repla
 const stateId = (name, props) => registry.blockStates.findIndex(s => s?.name === name &&
   Object.entries(props).every(([key, value]) => (s.states[key]?.value ?? s.states[key]) === value))
 const DIRECTIONS = ['south', 'west', 'north', 'east']
+test('enclosure uses real fence, barn and gate collisions instead of the door-opening planner', async t => {
+  const {world}=await setup(t)
+  const {EnclosureScan}=require('../dist/enclosure.js')
+  for(let x=-3;x<=3;x++)for(let z=-3;z<=3;z++)if(x===-3||x===3||z===-3||z===3){
+    world.updateBlock({x,y:71,z},hash(z===-3?'stone':'oak_fence'))
+    if(z===-3)world.updateBlock({x,y:72,z},hash('stone'))
+  }
+  const run=()=>{
+    const scan=new EnclosureScan(world,{x:.5,y:71,z:.5},5)
+    for(let i=0;!scan.result&&i<10000;i++)scan.step()
+    assert.ok(scan.result);return scan.result
+  }
+  const closed=stateId('fence_gate',{open_bit:0,in_wall_bit:0,'minecraft:cardinal_direction':'east'})
+  const open=stateId('fence_gate',{open_bit:1,in_wall_bit:0,'minecraft:cardinal_direction':'east'})
+  world.updateBlock({x:3,y:71,z:0},hashes.get(closed))
+  assert.equal(run().outcome,'closed')
+  assert.equal(world.openDoors,true,'normal navigation may open gates')
+  world.updateBlock({x:3,y:71,z:0},hashes.get(open))
+  assert.notEqual(run().outcome,'closed','an open gate never certifies enclosure')
+})
+
+test('restricted navigation cannot route outside the enclosure or open its gate', async t => {
+  const {world,navigator,step,sent}=await setup(t)
+  navigator.restrictTo(p=>p.x<2)
+  navigator.start({x:4,z:0},0)
+  for(let i=0;i<100&&['planning','moving'].includes(world.navigation.status);i++)step()
+  assert.equal(world.navigation.status,'error')
+  assert.equal(world.position.x,.5)
+  assert.equal(sent.filter(p=>p.name==='inventory_transaction').length,0)
+  navigator.restrictTo()
+  navigator.start({x:4,z:0},10000)
+  for(let i=0;i<200&&['planning','moving'].includes(world.navigation.status);i++)step()
+  assert.equal(world.navigation.status,'arrived')
+})
 // Like a Bedrock server, only the lower half carries facing and open state; the upper half keeps default values.
 function placeDoor (world, name, open, direction) {
   for (const upper of [0, 1]) {
@@ -480,7 +592,10 @@ test('navigation stops at a closed door, clicks it once, passes after the server
   assert.equal(clicks(sent).length, 1, 'One click only while waiting')
   assert.ok(Math.abs(world.position.x - 1.5) < .08)
   placeDoor(world, 'wooden_door', true, direction)
-  for (let i = 0; i < 400 && ['planning', 'moving'].includes(world.navigation.status); i++) step()
+  for (let i = 0; i < 400 && ['planning', 'moving'].includes(world.navigation.status); i++) {
+    step()
+    if (clicks(sent).length === 2) placeDoor(world, 'wooden_door', false, direction)
+  }
   assert.equal(world.navigation.status, 'arrived', world.navigation.message)
   assert.equal(world.navigation.replans, 0)
   assert.equal(clicks(sent).length, 2, 'Closes the door it opened')
@@ -489,17 +604,147 @@ test('navigation stops at a closed door, clicks it once, passes after the server
   assert.ok(close.params.transaction.transaction_data.player_pos.x >= 3.3, 'Closes only after leaving the door block')
 })
 
-test('a door stays open when another player is next to it', async t => {
+for (const fromEast of [false, true]) test(`door clicks from the ${fromEast ? 'east' : 'west'} use the real held item and immediately aim without moving`, async t => {
+  const { world, navigator, step, sent } = await setup(t)
+  const direction = doorWall(world)
+  world.position.x = fromEast ? 3.5 : 1.5
+  const held = { ...world.inventory.heldItem(0), network_id: 1, count: 2, has_stack_id: true, stack_id: 12 }
+  world.inventory.setSlot(0, held)
+  navigator.start({ x: fromEast ? 0 : 4, z: 0 }, 0)
+  await walkToDoor(world, step, sent)
+  const before = { ...world.position }
+  const assertClick = packet => {
+    const data = packet.params.transaction.transaction_data
+    assert.deepEqual(data.held_item, held)
+    const input = sent[sent.indexOf(packet) + 1]
+    assert.equal(input?.name, 'player_auth_input', 'Every click is flushed even when already stationary')
+    assert.deepEqual(input.params.position, data.player_pos)
+    assert.deepEqual(input.params.move_vector, { x: 0, z: 0 })
+    const dx = 2.5 - data.player_pos.x; const dz = .5 - data.player_pos.z
+    const yaw = Math.atan2(-dx, dz) * 180 / Math.PI
+    const pitch = Math.atan2(data.player_pos.y - 71.5, Math.hypot(dx, dz)) * 180 / Math.PI
+    assert.equal(input.params.yaw, yaw)
+    assert.equal(input.params.head_yaw, yaw)
+    assert.equal(input.params.pitch, pitch)
+    assert.deepEqual(input.params.interact_rotation, { x: pitch, z: yaw })
+  }
+  assertClick(clicks(sent)[0])
+  for (let i = 0; i < 5; i++) step()
+  assert.deepEqual(world.position, before, 'Waits for the server without moving')
+  assert.equal(clicks(sent).length, 1, 'No repeated toggle while awaiting the server')
+  placeDoor(world, 'wooden_door', true, direction)
+  for (let i = 0; i < 400 && ['planning', 'moving'].includes(world.navigation.status); i++) {
+    step()
+    if (clicks(sent).length === 2) placeDoor(world, 'wooden_door', false, direction)
+  }
+  assert.equal(world.navigation.status, 'arrived', world.navigation.message)
+  assert.equal(clicks(sent).length, 2)
+  assertClick(clicks(sent)[1])
+})
+
+test('navigation waits beside an open door until a nearby player leaves and the server confirms closing', async t => {
   const { world, navigator, step, sent } = await setup(t)
   const direction = doorWall(world)
   world.players.set('7', { name: 'Alex', position: { x: 3.5, y: 71 + EYE_HEIGHT, z: 1.5 }, uniqueId: '7', uuid: 'u' })
   navigator.start({ x: 4, z: 0 }, 0)
   await walkToDoor(world, step, sent)
   placeDoor(world, 'wooden_door', true, direction)
-  for (let i = 0; i < 400 && ['planning', 'moving'].includes(world.navigation.status); i++) step()
-  assert.equal(world.navigation.status, 'arrived', world.navigation.message)
+  for (let i = 0; i < 100 && ['planning', 'moving'].includes(world.navigation.status); i++) step()
+  assert.equal(world.navigation.status, 'moving', world.navigation.message)
+  const stopped = { ...world.position }
   for (let i = 0; i < 10; i++) step()
-  assert.equal(clicks(sent).length, 1, 'No closing click')
+  assert.deepEqual(world.position, stopped)
+  assert.equal(clicks(sent).length, 1, 'No closing click while the player is near')
+  world.players.clear()
+  step()
+  assert.equal(clicks(sent).length, 2)
+  assert.deepEqual(world.position, stopped)
+  placeDoor(world, 'wooden_door', false, direction)
+  for (let i = 0; i < 100 && world.navigation.status === 'moving'; i++) step()
+  assert.equal(world.navigation.status, 'arrived', world.navigation.message)
+})
+
+for (const nearbyPlayer of [false, true]) test(`fence gates close after passage and retry unconfirmed clicks${nearbyPlayer ? ' once a nearby player leaves' : ''}`, async t => {
+  const { world, navigator, step, sent } = await setup(t)
+  doorWall(world)
+  world.updateBlock({ x: 2, y: 72, z: 0 }, hash('air'))
+  const placeGate = open => world.updateBlock({ x: 2, y: 71, z: 0 }, hashes.get(stateId('fence_gate', {
+    open_bit: open ? 1 : 0, in_wall_bit: 0, 'minecraft:cardinal_direction': 'east'
+  })))
+  placeGate(false)
+  assert.equal(passesDoorBlock(world), false)
+  if (nearbyPlayer) world.players.set('7', { name: 'Alex', position: { x: 3.5, y: 71 + EYE_HEIGHT, z: 1.5 }, uniqueId: '7', uuid: 'u' })
+  navigator.start({ x: 4, z: 0 }, 0)
+  await walkToDoor(world, step, sent)
+  placeGate(true)
+  for (let i = 0; i < 400 && clicks(sent).length < 2; i++) {
+    step()
+    if (nearbyPlayer && world.position.x >= 3.3) break
+  }
+  assert.equal(world.navigation.status, 'moving', 'Does not report arrival before closing is confirmed')
+  if (nearbyPlayer) {
+    assert.equal(clicks(sent).length, 1, 'Waits while the player is near the gate')
+    const stopped = { ...world.position }
+    for (let i = 0; i < 40; i++) step()
+    assert.deepEqual(world.position, stopped, 'Never walks out of reach while the player is near')
+    world.players.clear()
+    step()
+  }
+  assert.equal(clicks(sent).length, 2, 'Closes the gate after passage')
+  const close = clicks(sent)[1].params.transaction.transaction_data
+  assert.deepEqual(close.block_position, { x: 2, y: 71, z: 0 })
+  assert.ok(close.player_pos.x >= 3.3, 'The bot has cleared the gate before closing it')
+  const stopped = { ...world.position }
+  for (let i = 0; i < 40; i++) step()
+  assert.equal(clicks(sent).length, 3, 'Retries when the server has not confirmed closing')
+  assert.deepEqual(world.position, stopped, 'Closing does not move the bot')
+  assert.equal(world.navigation.status, 'moving')
+  // Missing door data is not a server confirmation that the gate is closed.
+  const doorAt = world.doorAt.bind(world)
+  world.doorAt = () => null
+  for (let i = 0; i < 100; i++) step()
+  assert.deepEqual(world.position, stopped, 'Waits when the gate state becomes unknown')
+  assert.equal(clicks(sent).length, 3, 'Does not click an unknown gate state')
+  world.doorAt = doorAt
+  placeGate(false)
+  for (let i = 0; i < 80; i++) step()
+  assert.equal(world.navigation.status, 'arrived', world.navigation.message)
+  assert.ok(world.position.x > stopped.x, 'Resumes only after the server confirms closing')
+  assert.equal(clicks(sent).length, 3, 'A confirmed closed gate is never toggled open again')
+})
+
+for (const state of ['open', 'unknown', 'player']) test(`closing timeout aborts navigation and stops clicking when the gate is ${state}`, async t => {
+  const { world, navigator, step, sent } = await setup(t)
+  doorWall(world)
+  world.updateBlock({ x: 2, y: 72, z: 0 }, hash('air'))
+  const placeGate = open => world.updateBlock({ x: 2, y: 71, z: 0 }, hashes.get(stateId('fence_gate', {
+    open_bit: open ? 1 : 0, in_wall_bit: 0, 'minecraft:cardinal_direction': 'east'
+  })))
+  placeGate(false)
+  navigator.start({ x: 4, z: 0 }, 0)
+  await walkToDoor(world, step, sent)
+  placeGate(true)
+  for (let i = 0; i < 100 && clicks(sent).length < 2; i++) step()
+  assert.equal(clicks(sent).length, 2)
+  const stopped = { ...world.position }
+  if (state === 'unknown') world.doorAt = () => null
+  if (state === 'player') world.players.set('7', { name: 'Alex', position: { x: 3.5, y: 71 + EYE_HEIGHT, z: 1.5 }, uniqueId: '7', uuid: 'u' })
+  for (let i = 0; i < 199; i++) step()
+  assert.equal(world.navigation.status, 'moving', 'Allows up to ten seconds for confirmation')
+  const beforeTimeout = clicks(sent).length
+  assert.equal(beforeTimeout, state === 'open' ? 6 : 2, 'Retries only while the known open gate can be clicked safely')
+  step()
+  assert.equal(world.navigation.status, 'error')
+  assert.match(world.navigation.message, /Schließen.*\(2, 71, 0\).*10 Sekunden.*nicht bestätigt/)
+  assert.equal(world.navigation.remaining, 0)
+  assert.deepEqual(world.navigation.path, [])
+  const message = world.navigation.message
+  world.players.clear()
+  for (let i = 0; i < 400; i++) step()
+  assert.deepEqual(world.position, stopped, 'Stays beside the gate after aborting')
+  assert.equal(clicks(sent).length, beforeTimeout, 'Never sends another click after timeout')
+  assert.equal(world.navigation.status, 'error')
+  assert.equal(world.navigation.message, message, 'Keeps the timeout error visible')
 })
 
 test('a door that stays closed for two seconds becomes a wall for this navigation: detour or failure', async t => {
@@ -548,6 +793,25 @@ test('cropAt reads crop growth, blockNameAt names blocks and ripeCrops finds rip
   assert.deepEqual(await world.ripeCrops({ x: .5, y: 72, z: .5 }, 3), [{ x: 1, y: 71, z: 0, kind: 'wheat' }])
 })
 
+test('beetroot growth 3 stays immature and growth 7 is found as ripe', async t => {
+  const { world } = await setup(t)
+  const beetroot = registry.blocksByName.beetroot
+  world.updateBlock({ x: 1, y: 71, z: 0 }, hashes.get(beetroot.minStateId + 3))
+  world.updateBlock({ x: 2, y: 71, z: 0 }, hashes.get(beetroot.minStateId + 7))
+  assert.deepEqual(world.cropAt(1, 71, 0), { kind: 'beetroot', growth: 3 })
+  assert.deepEqual(world.cropAt(2, 71, 0), { kind: 'beetroot', growth: 7 })
+  assert.deepEqual(await world.ripeCrops(world.position, 24), [{ x: 2, y: 71, z: 0, kind: 'beetroot' }])
+  const { scanBeetroot } = require('../scripts/smoke-beetroot.cjs')
+  const scan = await scanBeetroot(world, registry)
+  assert.deepEqual(scan.growthCounts, { 3: 1, 7: 1 })
+  assert.deepEqual(scan.crops.map(crop => [crop.x, crop.growth, crop.runtimeId]), [
+    [1, 3, hashes.get(beetroot.minStateId + 3)], [2, 7, hashes.get(beetroot.minStateId + 7)]
+  ])
+  assert.equal(scan.coverage.complete, false, 'Partial coverage remains visible in the scan report')
+  assert.equal(scan.stale, false)
+  assert.equal(scan.limitReached, false)
+})
+
 test('lookAt sends pitch, flags and extra fields; clickBlock options set face, click position and hotbar slot', async t => {
   const { navigator, sent } = await setup(t)
   const send = (name, params) => sent.push({ name, params })
@@ -574,4 +838,372 @@ test('lookAt sends pitch, flags and extra fields; clickBlock options set face, c
   assert.equal(door.face, 4)
   assert.deepEqual(door.click_pos, { x: 0, y: .5, z: .5 })
   assert.equal(door.hotbar_slot, 0)
+})
+
+function waterChannel (world) {
+  // Two stone islands separated by deep source water; outside the channel is a wall.
+  for (let x = -5; x <= 5; x++) for (let z = -5; z <= 5; z++) {
+    if (z !== 0) {
+      for (let y = 69; y <= 74; y++) world.updateBlock({ x, y, z }, hash('stone'))
+    } else if (x >= 1 && x <= 3) {
+      for (let y = 67; y <= 70; y++) world.updateBlock({ x, y, z }, hash('water'))
+    }
+  }
+}
+
+test('surface routes enter deep water, exit onto the next island and serialize upright swimming inputs', async t => {
+  const { world, navigator, step, sent } = await setup(t)
+  waterChannel(world)
+  const { RoutePlanner } = require('../dist/pathfinder.js')
+  const before = { ...world.position }
+  const planner = new RoutePlanner(world, world.position, { x: 4, z: 0 })
+  let route
+  for (let i = 0; i < 100 && !route; i++) route = planner.step()
+  assert.ok(route?.some(p => p.y === 70.5), 'Shared preview planner includes water surface nodes')
+  assert.deepEqual(world.position, before, 'Planning does not move the bot')
+  navigator.start({ x: 4, z: 0 }, 0)
+  for (let i = 0; i < 1500 && ['planning', 'moving'].includes(world.navigation.status); i++) step()
+  assert.equal(world.navigation.status, 'arrived', world.navigation.message)
+  assert.ok(world.canStandAt(world.position.x, world.position.z, world.position.y - EYE_HEIGHT))
+  assert.ok(sent.some(p => p.params.input_data.includes('jump_down') && !p.params.input_data.includes('start_jumping')))
+  const serializer = require('bedrock-protocol/src/transforms/serializer').createSerializer('1.26.60')
+  for (const { name, params } of sent) {
+    assert.ok(!params.input_data.some(flag => /swimming|sprint|fly/.test(flag)), 'Upright movement preserves the standing eye height')
+    assert.ok(serializer.createPacketBuffer({ name, params }).length)
+  }
+})
+
+test('water targets hold the head above water for 15 simulated minutes after Stop without horizontal movement', async t => {
+  const { world, navigator, step, sent } = await setup(t)
+  waterChannel(world)
+  navigator.start({ x: 2, z: 0 }, 0)
+  for (let i = 0; i < 1000 && ['planning', 'moving'].includes(world.navigation.status); i++) step()
+  assert.equal(world.navigation.status, 'arrived', world.navigation.message)
+  navigator.start({ x: 3, z: 0 }, 50000)
+  for (let i = 0; i < 8; i++) step()
+  navigator.stop()
+  const stopped = { ...world.position }; const count = sent.length
+  for (let i = 0; i < 18000; i++) {
+    step()
+    assert.equal(world.position.x, stopped.x)
+    assert.equal(world.position.z, stopped.z)
+    assert.ok(world.position.y > 71, 'Eyes remain above the nominal source water surface')
+  }
+  assert.equal(world.navigation.status, 'stopped', world.navigation.message)
+  assert.equal(sent.length - count, 18000, 'Flotation sends input on every heartbeat')
+  assert.ok(sent.slice(count).every(p => p.params.move_vector.z === 0))
+})
+
+test('idle submersion and server corrections recover vertically, while a ceiling reports blocked rescue', async t => {
+  const { world, navigator, step, sent } = await setup(t)
+  waterChannel(world)
+  world.position = { x: 2.5, y: 67.5 + EYE_HEIGHT, z: .5 }
+  for (let i = 0; i < 150; i++) step()
+  assert.ok(world.position.y > 71)
+  navigator.start({ x: 3, z: 0 }, 8000)
+  navigator.serverCorrection({ x: 2.5, y: 67.5 + EYE_HEIGHT, z: .5 }, 100000n, { x: 0, y: -.1, z: 0 }, false)
+  for (let i = 0; i < 600 && ['planning', 'moving'].includes(world.navigation.status); i++) step()
+  assert.equal(world.navigation.status, 'arrived', world.navigation.message)
+  world.updateBlock({ x: 2, y: 71, z: 0 }, hash('stone'))
+  world.position = { x: 2.5, y: 68 + EYE_HEIGHT, z: .5 }
+  const count = sent.length
+  for (let i = 0; i < 100; i++) step()
+  assert.equal(world.navigation.status, 'error')
+  assert.match(world.navigation.message, /Auftauchen.*blockiert/)
+  assert.ok(sent.slice(count).every(p => p.params.move_vector.z === 0))
+})
+
+test('a blocked water route aborts horizontal travel but retains flotation', async t => {
+  const { world, navigator, step, sent } = await setup(t)
+  waterChannel(world)
+  world.position = { x: 2.5, y: 70.5 + EYE_HEIGHT, z: .5 }
+  navigator.start({ x: 4, z: 0 }, 0)
+  for (let i = 0; i < 5; i++) step()
+  for (let y = 67; y <= 74; y++) world.updateBlock({ x: 3, y, z: 0 }, hash('stone'))
+  for (let i = 0; i < 150 && ['planning', 'moving'].includes(world.navigation.status); i++) step()
+  assert.equal(world.navigation.status, 'error', world.navigation.message)
+  const stopped = { ...world.position }; const count = sent.length
+  for (let i = 0; i < 100; i++) step()
+  assert.equal(world.position.x, stopped.x)
+  assert.equal(world.position.z, stopped.z)
+  assert.ok(world.position.y > 71)
+  assert.ok(sent.length > count)
+})
+
+test('routes prefer a short land detour, reject flowing water and keep the loaded target restriction', async t => {
+  const { world } = await setup(t)
+  const { RoutePlanner } = require('../dist/pathfinder.js')
+  for (let x = 1; x <= 3; x++) for (let y = 67; y <= 70; y++) world.updateBlock({ x, y, z: 0 }, hash('water'))
+  const planner = new RoutePlanner(world, world.position, { x: 4, z: 0 })
+  let route
+  for (let i = 0; i < 100 && !route; i++) route = planner.step()
+  assert.ok(route.every(p => p.y === 71), 'The cheaper land detour wins over swimming')
+  assert.throws(() => new RoutePlanner(world, world.position, { x: 1000, z: 0 }), /geladenen Chunks/)
+  for (const name of ['flowing_water', 'lava', 'bubble_column']) {
+    world.updateBlock({ x: 2, y: 70, z: 0 }, hash(name))
+    assert.equal(world.terrain.swimFeetAt(2.5, .5, 70), null, name)
+  }
+  const flowingState = registry.blocksByName.water.minStateId + 1
+  world.updateBlock({ x: 2, y: 70, z: 0 }, hashes.get(flowingState))
+  assert.equal(world.terrain.swimFeetAt(2.5, .5, 70), null, 'Non-source water state')
+})
+
+test('water preview is isolated and tolerates idle bobbing', async t => {
+  const { world, navigator, step, sent } = await setup(t)
+  waterChannel(world)
+  world.position = { x: 2.5, y: 70.5 + EYE_HEIGHT, z: .5 }
+  const { BotController } = require('../dist/bot.js')
+  const { readConfig } = require('../dist/config.js')
+  const bot = new BotController(readConfig({ BEDROCK_HOST: 'localhost' }), () => { throw new Error('No connection allowed') })
+  bot.state = world; bot.navigator = navigator
+  t.after(() => bot.stop())
+  const before = { ...world.navigation }; const origin = { ...world.position }
+  const pending = bot.previewRoute({ x: 4, z: 0 })
+  world.position.y += .02 // Existing idle flotation may continue independently of the preview.
+  for (let i = 0; i < 30; i++) bot.step()
+  const preview = await pending
+  assert.deepEqual(world.navigation, before)
+  assert.deepEqual(preview.origin, origin)
+  assert.equal(world.position.x, origin.x)
+  assert.equal(world.position.y, origin.y + .02, 'Preview itself did not move the player')
+
+})
+
+test('safe water-height corrections retain the route and higher water poses still require free headroom', async t => {
+  const { world, navigator, step } = await setup(t)
+  waterChannel(world)
+  world.position = { x: 2.5, y: 70.5 + EYE_HEIGHT, z: .5 }
+  navigator.start({ x: 3, z: 0 }, 0)
+  for (let i = 0; i < 3; i++) step()
+  for (const [i, y] of [70.8, 69.8].entries()) {
+    const p = { ...world.position, y: y + EYE_HEIGHT }
+    navigator.serverCorrection(p, 100000n + BigInt(i), { x: 0, y: .06, z: 0 }, false)
+    assert.equal(world.navigation.status, 'moving', world.navigation.message)
+    assert.equal(world.navigation.replans, 0)
+  }
+  world.updateBlock({ x: 2, y: 72, z: 0 }, hash('stone'))
+  assert.equal(world.terrain.canFloatAt(2.5, .5, 70.8), false, 'Never accept the higher pose inside a ceiling')
+})
+
+test('saved water heights resolve to the same surface but submerged targets are rejected', async t => {
+  const { world } = await setup(t)
+  waterChannel(world)
+  const { RoutePlanner } = require('../dist/pathfinder.js')
+  world.position = { x: 2.5, y: 70.5 + EYE_HEIGHT, z: .5 }
+  const planner = new RoutePlanner(world, world.position, { x: 3, z: 0, y: 69.8, exactY: true })
+  let path
+  for (let i = 0; i < 100 && !path; i++) path = planner.step()
+  assert.ok(path)
+  assert.equal(path.at(-1).y, 70.5)
+  const submerged = new RoutePlanner(world, world.position, { x: 3, z: 0, y: 68, exactY: true })
+  assert.throws(() => { for (let i = 0; i < 100; i++) submerged.step() }, /Kein Weg/)
+})
+
+test('losing current water cells stops navigation and keeps sending stationary ascent until data returns', async t => {
+  const { world, navigator, step, sent } = await setup(t)
+  waterChannel(world)
+  world.updateBlock({ x: 2, y: 69, z: 0 }, hash('stone'))
+  world.position = { x: 2.5, y: 70 + EYE_HEIGHT, z: .5 }
+  navigator.start({ x: 3, z: 0 }, 0)
+  step() // Wading can touch the floor while the body is still in water.
+  const column = world.chunks.get('0:0'); const section = column.sections.get(4)
+  column.sections.delete(4)
+  const before = { ...world.position }; const count = sent.length
+  for (let i = 0; i < 20; i++) step()
+  assert.equal(world.navigation.status, 'error')
+  assert.match(world.navigation.message, /Weltdaten im Wasser fehlen/)
+  assert.deepEqual(world.position, before, 'No movement is predicted through unknown cells')
+  assert.equal(sent.length - count, 20)
+  assert.ok(sent.slice(count).every(p => p.params.move_vector.z === 0 && p.params.input_data.includes('jump_down')))
+  column.sections.set(4, section)
+  for (let i = 0; i < 50; i++) step()
+  assert.equal(world.position.x, before.x)
+  assert.equal(world.position.z, before.z)
+  assert.ok(world.position.y > 71)
+})
+
+test('wading onto a bank uses water ascent without repeatedly trying a land jump', async t => {
+  const { world, navigator, step } = await setup(t)
+  waterChannel(world)
+  world.updateBlock({ x: 3, y: 69, z: 0 }, hash('stone'))
+  world.position = { x: 3.5, y: 70 + EYE_HEIGHT, z: .5 }
+  navigator.start({ x: 4, z: 0 }, 0)
+  for (let i = 0; i < 500 && ['planning', 'moving'].includes(world.navigation.status); i++) step()
+  assert.equal(world.navigation.status, 'arrived', world.navigation.message)
+  assert.equal(world.navigation.replans, 0)
+})
+
+test('server water-exit arcs can land back in known water while excessive rises still abort', async t => {
+  const { world, navigator, step } = await setup(t)
+  waterChannel(world)
+  world.position = { x: 2.5, y: 70.5 + EYE_HEIGHT, z: .5 }
+  navigator.start({ x: 3, z: 0 }, 0)
+  for (let i = 0; i < 3; i++) step()
+  navigator.serverCorrection({ x: 2.5, y: 71.75 + EYE_HEIGHT, z: .5 }, 100000n, { x: 0, y: .24, z: 0 }, false)
+  assert.equal(world.navigation.status, 'moving', world.navigation.message)
+  navigator.serverCorrection({ x: 2.5, y: 72.22 + EYE_HEIGHT, z: .5 }, 100001n, { x: 0, y: .02, z: 0 }, false)
+  assert.notEqual(world.navigation.status, 'error', world.navigation.message)
+  for (let i = 0; i < 600 && ['planning', 'moving'].includes(world.navigation.status); i++) step()
+  assert.equal(world.navigation.status, 'arrived', world.navigation.message)
+  navigator.start({ x: 4, z: 0 }, 50000)
+  navigator.serverCorrection({ x: 3.5, y: 72.5 + EYE_HEIGHT, z: .5 }, 200000n, { x: 0, y: .24, z: 0 }, false)
+  assert.equal(world.navigation.status, 'error', 'Water exit authorization must remain bounded')
+})
+
+test('water corrections during a multi-tick search preserve its progress instead of exhausting replans', async t => {
+  const { world, navigator, step } = await setup(t)
+  waterChannel(world)
+  world.position = { x: 2.5, y: 70.5 + EYE_HEIGHT, z: .5 }
+  navigator.start({ x: 4, z: 0 }, 0)
+  const search = navigator.planner
+  const searchStep = search.step.bind(search)
+  let slices = 0
+  search.step = () => ++slices <= 8 ? null : searchStep()
+  for (let i = 0; i < 8; i++) {
+    navigator.serverCorrection({ x: 2.5, y: 70.3 + (i % 3) * .15 + EYE_HEIGHT, z: .5 }, 100000n + BigInt(i * 10), { x: 0, y: .02, z: 0 }, false)
+    step()
+    assert.equal(world.navigation.status, 'planning', world.navigation.message)
+    assert.equal(world.navigation.replans, 0, 'Bobbing during a search is not a failed route')
+  }
+  for (let i = 0; i < 600 && ['planning', 'moving'].includes(world.navigation.status); i++) step()
+  assert.ok(slices > 8, 'The original incremental search was allowed to complete')
+  assert.equal(world.navigation.status, 'arrived', world.navigation.message)
+})
+
+test('water corrections while resurfacing do not consume the route replan budget', async t => {
+  const { world, navigator, step } = await setup(t)
+  waterChannel(world)
+  world.position = { x: 2.5, y: 68 + EYE_HEIGHT, z: .5 }
+  navigator.start({ x: 4, z: 0 }, 0)
+  for (let i = 0; i < 8; i++) {
+    navigator.serverCorrection({ x: 2.5, y: 68 + i * .03 + EYE_HEIGHT, z: .5 }, 100000n + BigInt(i * 10), { x: 0, y: .06, z: 0 }, false)
+    step()
+    assert.equal(world.navigation.status, 'planning', world.navigation.message)
+    assert.equal(world.navigation.replans, 0)
+  }
+  for (let i = 0; i < 600 && ['planning', 'moving'].includes(world.navigation.status); i++) step()
+  assert.equal(world.navigation.status, 'arrived', world.navigation.message)
+})
+
+test('actual changes of the search origin still count towards the bounded replan limit', async t => {
+  const { world, navigator } = await setup(t)
+  waterChannel(world)
+  world.position = { x: 2.5, y: 70.5 + EYE_HEIGHT, z: .5 }
+  navigator.start({ x: 4, z: 0 }, 0)
+  for (let i = 0; i < 4; i++) {
+    navigator.serverCorrection({ x: i % 2 ? 2.5 : 3.5, y: 70.5 + EYE_HEIGHT, z: .5 }, 100000n + BigInt(i), { x: 0, y: .02, z: 0 }, false)
+  }
+  assert.equal(world.navigation.status, 'error')
+  assert.match(world.navigation.message, /ohne Fortschritt/)
+})
+
+test('a one-block-deep water crossing reaches the opposite bank despite continuous authoritative height updates', async t => {
+  const { world, navigator, step } = await setup(t)
+  waterChannel(world)
+  for (let x = 1; x <= 4; x++) {
+    world.updateBlock({ x, y: 69, z: 0 }, hash('stone'))
+    world.updateBlock({ x, y: 70, z: 0 }, hash('water'))
+  }
+  world.position = { x: 1.5, y: 70 + EYE_HEIGHT, z: .5 }
+  navigator.start({ x: 5, z: 0 }, 0)
+  for (let i = 0; i < 1200 && ['planning', 'moving'].includes(world.navigation.status); i++) {
+    if (i % 3 === 0) navigator.serverCorrection({ ...world.position }, undefined, { x: 0, y: navigator.velocityY, z: 0 }, navigator.grounded)
+    step()
+  }
+  assert.equal(world.navigation.status, 'arrived', world.navigation.message)
+  assert.equal(world.navigation.replans, 0)
+  assert.ok(world.canStandAt(world.position.x, world.position.z, world.position.y - EYE_HEIGHT))
+})
+
+// Long routes: persistent knowledge says the whole row z = 0 is flat ground at feet height 71.
+function longRange (world) {
+  world.dimension = 'overworld'
+  const knowledge = { async chunk (dimension, x, z) {
+    return { dimension, x, z, observedAt: null, cells: Array.from({ length: 256 }, () => [1, 71]), trail: [] }
+  } }
+  const navigator = new Navigator(world, () => knowledge)
+  let now = 0
+  const statuses = new Set()
+  const run = async (until, limit = 4000) => {
+    for (let i = 0; i < limit && !until(); i++) {
+      navigator.step(() => {}, now += 50)
+      statuses.add(world.navigation.status)
+      await new Promise(resolve => setImmediate(resolve))
+    }
+  }
+  return { navigator, run, statuses }
+}
+
+test('targets outside the loaded chunks walk live segments towards a coarse route and continue once chunks load', async t => {
+  const { world } = await setup(t)
+  const { navigator, run, statuses } = longRange(world)
+  navigator.start({ x: 20, z: 0 }, 0)
+  assert.equal(world.navigation.status, 'planning')
+  await run(() => world.navigation.status === 'moving')
+  assert.deepEqual(world.navigation.path.at(-1), { x: 5.5, y: 71, z: .5 }, 'First segment ends at the farthest live-walkable coarse node')
+  assert.deepEqual(world.navigation.target, { x: 20, z: 0 }, 'The run keeps its final target')
+  assert.match(world.navigation.message, /Langstrecke: Abschnitt bis \(5, 0\)/)
+  await run(() => world.navigation.status === 'planning' && Math.abs(world.position.x - 5.5) < .1)
+  assert.ok(!statuses.has('arrived'), 'An intermediate goal is no arrival')
+  // The next chunk arrives with ground up to the target; the waiting route continues to the final target.
+  world.receiveColumn({ x: 1, z: 0, dimension: 0, cache_enabled: false })
+  for (let i = 0; i < 12; i++) world.requestSubchunks((_, p) => world.receiveSubchunks({ dimension: 0, cache_enabled: false, origin: p.origin,
+    entries: p.requests.map(v => ({ dx: v.x, dy: v.y, dz: v.z, result: 'success_all_air' })) }))
+  for (let x = 6; x <= 25; x++) for (let z = -1; z <= 1; z++) world.updateBlock({ x, y: 70, z }, hash('stone'))
+  await run(() => !['planning', 'moving'].includes(world.navigation.status))
+  assert.equal(world.navigation.status, 'arrived', world.navigation.message)
+  assert.ok(Math.hypot(world.position.x - 20.5, world.position.z - .5) < .1)
+})
+
+test('long routes give up after repeated coarse replans without progress; without knowledge far targets are refused', async t => {
+  const { world, navigator: plain } = await setup(t)
+  world.dimension = 'overworld'
+  plain.start({ x: 100, z: 0 }, 0)
+  assert.equal(world.navigation.status, 'error')
+  assert.equal(world.navigation.message, 'Ziel liegt außerhalb der geladenen Chunks.')
+  const { navigator, run, statuses } = longRange(world)
+  navigator.start({ x: 100, z: 0 }, 0)
+  await run(() => !['planning', 'moving'].includes(world.navigation.status), 8000)
+  assert.equal(world.navigation.status, 'error')
+  assert.match(world.navigation.message, /Langstrecke nach wiederholten Grob-Neuplanungen ohne Fortschritt abgebrochen/)
+  assert.ok(!statuses.has('arrived'))
+  assert.ok(world.canStandAt(world.position.x, world.position.z, world.position.y - EYE_HEIGHT))
+})
+
+test('a server correction that lifts the bot on a vine is climbing, not an unsafe rise', async t => {
+  const { world, navigator, step } = await setup(t)
+  for (let x = 1; x <= 4; x++) for (let z = -1; z <= 1; z++) world.updateBlock({ x, y: 71, z }, hash('stone'))
+  world.updateBlock({ x: 0, y: 71, z: 0 }, hash('vine'))
+  assert.equal(world.terrain.climbableAt({ x: .5, y: 71, z: .5 }), true)
+  navigator.start({ x: 3, z: 0 }, 0)
+  for (let i = 0; i < 20 && world.navigation.status === 'planning'; i++) step()
+  assert.equal(world.navigation.status, 'moving', world.navigation.message)
+  navigator.serverCorrection({ x: .5, y: 71.76 + EYE_HEIGHT, z: .5 }, 100000n, { x: 0, y: .03, z: 0 }, false)
+  assert.notEqual(world.navigation.status, 'error', world.navigation.message)
+  for (let i = 0; i < 600 && ['planning', 'moving'].includes(world.navigation.status); i++) step()
+  assert.equal(world.navigation.status, 'arrived', world.navigation.message)
+})
+
+test('navigation climbs a ladder onto the wall top and back down; a free-hanging vine gets no route', async t => {
+  const { world, navigator, step } = await setup(t)
+  for (let x = 1; x <= 3; x++) for (let z = -2; z <= 2; z++) for (let y = 71; y <= 74; y++) world.updateBlock({ x, y, z }, hash('stone'))
+  const ladder = hashes.get(stateId('ladder', { facing_direction: 4 }))
+  for (let y = 71; y <= 74; y++) world.updateBlock({ x: 0, y, z: 0 }, ladder)
+  assert.ok(world.collisionAt(0, 71, 0).boxes[0][0] > .5, 'The panel lies on the wall side')
+  const path = await plan(world, { x: 2, z: 0 })
+  assert.deepEqual(path.at(-1), { x: 2.5, y: 75, z: .5 })
+  assert.ok(path.some((p, i) => i > 0 && p.y - path[i - 1].y === 4), 'One climb edge of four blocks')
+  const run = () => { for (let i = 0; i < 800 && ['planning', 'moving'].includes(world.navigation.status); i++) step() }
+  navigator.start({ x: 2, z: 0 }, 0)
+  run()
+  assert.equal(world.navigation.status, 'arrived', world.navigation.message)
+  assert.equal(world.position.y - EYE_HEIGHT, 75)
+  navigator.start({ x: -3, z: 0 }, 0)
+  run()
+  assert.equal(world.navigation.status, 'arrived', world.navigation.message)
+  assert.ok(Math.abs(world.position.y - EYE_HEIGHT - 71) < 1e-6)
+  for (let y = 71; y <= 74; y++) world.updateBlock({ x: -4, y, z: 3 }, hash('vine'))
+  world.updateBlock({ x: -5, y: 74, z: 3 }, hash('stone'))
+  // The floor below the platform is reachable; only the platform top needs the vine.
+  await assert.rejects(plan(world, { x: -5, z: 3, y: 75, exactY: true }), /Kein Weg/)
 })

@@ -29,6 +29,53 @@ function receive (world, result, payload, x = -1, z = -1, y = 0) {
   world.receiveSubchunks({ dimension: 0, cache_enabled: false, origin: { x, y, z }, entries: [{ dx: 0, dy: 0, dz: 0, result, payload }] })
 }
 
+test('campfire NBT survives worker decoding, live updates win, and replaced columns lose occupancy', async t => {
+  const world = await setup(t)
+  const position = { x: -1, y: 2, z: -16 }
+  const nbt = count => ({ type: 'compound', name: '', value: {
+    id: { type: 'string', value: 'Campfire' },
+    x: { type: 'int', value: position.x }, y: { type: 'int', value: position.y }, z: { type: 'int', value: position.z },
+    ...(count ? { Item1: { type: 'compound', value: { Name: { type: 'string', value: 'minecraft:beef' }, Count: { type: 'byte', value: 1 } } } } : {})
+  } })
+  const nbtCodec = require(require.resolve('prismarine-nbt', { paths: [require.resolve('prismarine-chunk')] }))
+  const Stream = require('prismarine-chunk/src/bedrock/common/Stream')
+  const stream = new Stream()
+  for (const byte of [9, 1, 0, 1]) stream.writeUInt8(byte)
+  const runtime = hashFor('campfire') | 0
+  stream.writeVarInt(((runtime << 1) ^ (runtime >> 31)) >>> 0)
+  const payload = Buffer.concat([stream.getBuffer(), nbtCodec.writeUncompressed(nbt(1), 'littleVarint')])
+  column(world); receive(world, 'success', payload)
+  await waitFor(() => world.coverage().knownSubchunks === 1)
+  assert.equal(world.campfireAt(position).lit, true)
+  assert.equal(world.campfireAt(position).occupied, 1)
+  world.receiveColumn({ x: -1, z: -1, dimension: 0, cache_enabled: false })
+  world.requestSubchunks(() => {})
+  receive(world, 'success', payload)
+  world.receiveBlockEntity({ position, nbt: nbt(0) })
+  await waitFor(() => world.coverage().knownSubchunks === 1)
+  assert.equal(world.campfireAt(position).occupied, 0, 'A live update beats the older worker snapshot')
+  world.updateBlock(position, hashFor('air'))
+  assert.equal(world.campfireAt(position), null)
+  world.updateBlock(position, hashFor('campfire'))
+  assert.equal(world.campfireAt(position).occupied, null, 'A newly placed campfire has unknown occupancy')
+  world.receiveBlockEntity({ position, nbt: nbt(1) })
+  world.receiveColumn({ x: -1, z: -1, dimension: 0, cache_enabled: false })
+  world.requestSubchunks(() => {})
+  receive(world, 'success', payload)
+  await waitFor(() => world.coverage().knownSubchunks === 1)
+  assert.equal(world.campfireAt(position).occupied, 1)
+  world.updateBlock(position, hashFor('soul_campfire'))
+  assert.equal(world.campfireAt(position).lit, true)
+  const extinguished = registry.blockStates.findIndex(state => state.name === 'soul_campfire' && state.states.extinguished.value === 1)
+  const extinguishedRuntime = Number(Object.entries(registry.blocksByRuntimeId).find(([, block]) => block.stateId === extinguished)[0]) >>> 0
+  world.updateBlock(position, extinguishedRuntime)
+  assert.equal(world.campfireAt(position).lit, false)
+  world.receiveBlockEntity({ position, nbt: { type:'compound', value:{ id:{type:'string',value:'Campfire'},Item1:{type:'string',value:'invalid'} } } })
+  assert.equal(world.campfireAt(position).occupied, null)
+  world.clearChunks()
+  assert.equal(world.campfireAt(position), null)
+})
+
 test('real hashed subchunk produces nearest block coordinates across negative chunk boundaries', async t => {
   const world = await setup(t)
   column(world)
@@ -247,4 +294,71 @@ test('map handles confirmed air, surface layers, cancellation and session resets
   world.resetWorld()
   await assert.rejects(pending, /World changed/)
   await assert.rejects(world.surfaceMap(), /not ready/)
+})
+
+test('farm scanning uses Bedrock states, preserves cane bases and requires mature matching fruit stems at any height', async t => {
+  const world = await setup(t, {x:.5,y:72.62,z:.5})
+  // Known sections on two floors; all unspecified cells are confirmed air.
+  for (const sy of [4, 12]) {
+    if (!world.chunks.has('0:0')) world.chunks.set('0:0', {x:0,z:0,sections:new Map(),attempts:new Map(),requests:new Map()})
+    world.chunks.get('0:0').sections.set(sy, {data:new Uint32Array(8192).fill(registry.blocksByName.air.defaultState)})
+  }
+  const state = (name, props = {}) => {
+    const block = registry.blocksByName[name]
+    for (let id = block.minStateId; id <= block.maxStateId; id++) {
+      if (Object.entries(props).every(([key,value]) => registry.blockStates[id].states[key]?.value === value)) return id
+    }
+    assert.fail('No state: ' + name + JSON.stringify(props))
+  }
+  const put = (x,y,z,name,props) => {
+    const data = world.chunks.get('0:0').sections.get(Math.floor(y/16)).data
+    data[((x&15)<<8)|((y&15)<<4)|(z&15)] = state(name,props)
+  }
+  put(1,71,1,'reeds'); put(1,72,1,'reeds'); put(1,73,1,'reeds')
+  put(3,71,1,'melon_block'); put(4,71,1,'melon_stem',{growth:7})
+  put(6,71,1,'pumpkin'); put(7,71,1,'pumpkin_stem',{growth:6})
+  put(9,71,1,'melon_block') // Decoration without a stem.
+  put(2,71,4,'sweet_berry_bush',{growth:3}); put(3,71,4,'sweet_berry_bush',{growth:2})
+  put(4,71,4,'sweet_berry_bush',{growth:7}) // Unused palette stage, not a mature vanilla bush.
+  put(5,71,4,'cocoa',{age:2,direction:3}); put(6,71,4,'cocoa',{age:1,direction:3})
+  put(1,195,1,'wheat',{growth:7})
+  const kinds = require('../dist/world.js').FARM_CROPS
+  const hits = await world.ripeCrops({x:.5,y:71,z:.5},24,undefined,kinds)
+  const at = (x,y,z) => hits.find(hit => hit.x===x && hit.y===y && hit.z===z)
+  assert.equal(at(1,71,1), undefined)
+  assert.ok(at(1,72,1)); assert.ok(at(1,73,1))
+  assert.ok(hits.indexOf(at(1,73,1)) < hits.indexOf(at(1,72,1)), 'Cane is harvested top first')
+  assert.ok(at(3,71,1)); assert.equal(at(6,71,1),undefined); assert.equal(at(9,71,1),undefined)
+  assert.ok(at(2,71,4)); assert.equal(at(3,71,4),undefined); assert.equal(at(4,71,4),undefined)
+  assert.deepEqual(world.cropAt(5,71,4), {kind:'cocoa',growth:2,direction:3})
+  assert.ok(at(5,71,4)); assert.equal(at(6,71,4),undefined)
+  assert.ok(at(1,195,1), 'Search has no height limit')
+  const onlyCocoa = await world.ripeCrops({x:.5,y:71,z:.5},24,undefined,['cocoa'])
+  assert.equal(onlyCocoa.length,1)
+  assert.equal(onlyCocoa[0].kind,'cocoa')
+  assert.equal((await world.ripeCrops({x:.5,y:71,z:.5},1,undefined,kinds)).length,0, 'Horizontal radius still applies')
+})
+
+
+test('bamboo scans only second blocks, preserves single bases and rejects unknown support across a section boundary', async t => {
+  const world = await setup(t,{x:.5,y:18,z:.5})
+  column(world,0,0)
+  receive(world,'success_all_air',Buffer.alloc(0),0,0,1)
+  const put = (x,y,z,name) => world.updateBlock({x,y,z},hashFor(name))
+  for (const y of [16,17,18,19]) put(2,y,2,'bamboo')
+  assert.equal(world.harvestable(2,17,2),false,'Ground section is unknown')
+  assert.equal((await world.ripeCrops(world.position,24,undefined,['bamboo'])).length,0)
+  receive(world,'success_all_air',Buffer.alloc(0),0,0,0)
+  put(2,15,2,'dirt')
+  for (const y of [5,6]) put(4,y,2,'bamboo')
+  put(4,4,2,'dirt')
+  put(6,5,2,'bamboo')
+  put(6,4,2,'dirt')
+  const found = await world.ripeCrops(world.position,24,undefined,['bamboo'])
+  assert.deepEqual(found.map(({x,y,z}) => [x,y,z]),[[2,17,2],[4,6,2]])
+  assert.equal(world.harvestable(2,16,2),false)
+  assert.equal(world.harvestable(2,18,2),false)
+  assert.equal(world.harvestable(2,19,2),false)
+  assert.equal((await world.ripeCrops(world.position,1,undefined,['bamboo'])).length,0)
+  assert.equal((await world.ripeCrops(world.position,24)).length,0,'Default crop search excludes bamboo')
 })
