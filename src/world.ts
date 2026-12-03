@@ -16,6 +16,20 @@ export type WorldColumn = {
 type BlockInfo = { min: number; max: number; emission?: number; filter?: number }
 export type SurfaceCell = [string, number | null, boolean]
 export type SurfaceTile = { x: number; z: number; dimension: number; cells: Array<SurfaceCell | null> }
+// Navigation raster cell per block column: [flags, feet height of the highest standable surface], null while unknown.
+// Flags 0 means known but not passable (for example the ground under a tree trunk).
+export type NavCell = [number, number] | null
+export type NavTile = { x: number; z: number; dimension: number; cells: NavCell[] }
+export const NAV_WALK = 1
+export const NAV_WATER = 2
+export const NAV_HAZARD = 4
+// Canopies are looked through so the raster finds the ground under trees.
+const NAV_SKIP = /^minecraft:(?:.*_leaves|leaves2?|.*_log|log2?|mangrove_roots)$/
+const NAV_WATER_NAMES = new Set(['minecraft:water', 'minecraft:flowing_water'])
+const NAV_LAVA_NAMES = new Set(['minecraft:lava', 'minecraft:flowing_lava'])
+// Standing on or in these hurts; the cell is blocked.
+const NAV_HAZARD_NAMES = new Set(['minecraft:magma', 'minecraft:cactus', 'minecraft:campfire', 'minecraft:soul_campfire', 'minecraft:fire',
+  'minecraft:soul_fire', 'minecraft:sweet_berry_bush', 'minecraft:wither_rose', 'minecraft:powder_snow'])
 type SurfaceMap = {
   x: number; z: number; width: number; height: number; dimension: number;
   palette: string[]; cells: Array<[number, number | null, boolean] | null>;
@@ -40,6 +54,8 @@ export function dimensionId (dimension: number | string | null): number | null {
 
 export class ChunkWorld {
   onSurfaceTile: ((tile: SurfaceTile) => void) | null = null
+  // Receives the navigation raster of a changed column together with its surface tile.
+  onNavTile: ((tile: NavTile) => void) | null = null
   private dirtySurface = new Set<WorldColumn>()
   private surfaceCache = new WeakMap<object, { names: string[]; sections: Array<[number, Section]>; cells: Array<SurfaceCell | null> }>()
   readonly chunks = new Map<string, WorldColumn>()
@@ -378,7 +394,7 @@ export class ChunkWorld {
   get worldSession () { return this.generation }
 
   flushSurfaceChanges (limit = 2) {
-    if (!this.onSurfaceTile) { this.dirtySurface.clear(); return }
+    if (!this.onSurfaceTile && !this.onNavTile) { this.dirtySurface.clear(); return }
     for (const column of this.dirtySurface) {
       if (limit-- <= 0) break
       this.flushSurfaceColumn(column)
@@ -386,8 +402,51 @@ export class ChunkWorld {
   }
 
   private flushSurfaceColumn (column: WorldColumn) {
-    if (!this.dirtySurface.delete(column) || !this.onSurfaceTile || this.worldDimension === null) return
-    this.onSurfaceTile({ x: column.x, z: column.z, dimension: this.worldDimension, cells: this.surfaceCells(column) })
+    if (!this.dirtySurface.delete(column) || (!this.onSurfaceTile && !this.onNavTile) || this.worldDimension === null) return
+    this.onSurfaceTile?.({ x: column.x, z: column.z, dimension: this.worldDimension, cells: this.surfaceCells(column) })
+    this.onNavTile?.({ x: column.x, z: column.z, dimension: this.worldDimension, cells: this.navCells(column) })
+  }
+
+  /**
+   * Highest standable surface per block column, looking through leaves and logs. A column stays null while anything
+   * above the found surface is unknown. The Nether has no raster: its top is the bedrock ceiling.
+   */
+  private navCells (column: Pick<WorldColumn, 'x' | 'z' | 'sections'>): NavCell[] {
+    const cells: NavCell[] = Array(256).fill(null)
+    if (!this.blocks || this.worldDimension === 1) return cells
+    for (let z = 0; z < 16; z++) for (let x = 0; x < 16; x++) {
+      const bx = column.x * 16 + x; const bz = column.z * 16 + z
+      scan: for (let sy = this.maxY; sy >= this.minY; sy--) {
+        const section = column.sections.get(sy)
+        if (!section) break
+        if (!section.data) continue
+        for (let ly = 15; ly >= 0; ly--) {
+          const y = sy * 16 + ly
+          const index = (x << 8) | (ly << 4) | z
+          if (section.data[index] === this.air && (section.data[4096 + index] ?? this.air) === this.air) continue
+          const name = this.stateNames[section.data[index]] ?? ''
+          // Layer 1 holds the water of waterlogged blocks such as seagrass.
+          if (NAV_WATER_NAMES.has(name) || NAV_WATER_NAMES.has(this.stateNames[section.data[4096 + index]] ?? '')) { cells[z * 16 + x] = [NAV_WATER, y + 1]; break scan }
+          // The chunk worker gives these no collision shape on purpose, so they must be classified before collisionAt.
+          if (NAV_LAVA_NAMES.has(name) || NAV_HAZARD_NAMES.has(name)) { cells[z * 16 + x] = [NAV_HAZARD, y + 1]; break scan }
+          if (NAV_SKIP.test(name)) continue
+          const cell = this.collisionAt(bx, y, bz)
+          if (!cell) break scan
+          if (!cell.support || !cell.boxes.length) continue
+          const tops = [...new Set(cell.boxes.map(b => y + b[4]))].sort((a, b) => b - a)
+          const top = tops.find(t => this.terrain.canStandAt(bx + .5, bz + .5, t))
+          cells[z * 16 + x] = top === undefined ? [0, tops[0]] : [NAV_WALK, top]
+          break scan
+        }
+      }
+    }
+    return cells
+  }
+
+  /** Whether a player fits on the centre of block column (x, z) at feet height y; null while that space is unknown. */
+  standableAt (x: number, y: number, z: number): boolean | null {
+    if (!this.terrain.isKnownAt(x + .5, z + .5, y)) return null
+    return this.terrain.canStandAt(x + .5, z + .5, y)
   }
 
   private surfaceCells (column: Pick<WorldColumn, 'sections'>): Array<SurfaceCell | null> {

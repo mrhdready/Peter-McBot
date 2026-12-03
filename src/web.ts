@@ -3,6 +3,7 @@ import type { BotController, Command } from './bot.js'
 import { itemFilter } from './item-collection.js'
 import { WorldError, dimensionId } from './world.js'
 import { MapArchive } from './map-archive.js'
+import type { NavArchive } from './nav-archive.js'
 import { POI_ICONS, type PlaceStore } from './places.js'
 import { mapPerformancePanel, mapRuntimeMetrics } from './map-performance.js'
 import { SKIN_PNG_MAX, type SkinStore } from './skin.js'
@@ -14,7 +15,7 @@ import { ENTITY_TEXTURES } from './viewer-entity-models.js'
 import path from 'node:path'
 
 // Optional place store (POIs, navigation history); its revision rides along in SSE.
-export function createWebServer (bot: BotController, archive?: MapArchive, places?: PlaceStore, skins?: SkinStore, viewerAssets?: ViewerAssets) {
+export function createWebServer (bot: BotController, archive?: MapArchive, places?: PlaceStore, skins?: SkinStore, viewerAssets?: ViewerAssets, nav?: NavArchive) {
   const assetFiles = () => viewerAssets?.files() ?? bundledAssetFiles()
   const streams = new Set<ServerResponse>()
   let mapClients = 0
@@ -99,11 +100,27 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
             if (request.headers['if-none-match'] === etag) { response.writeHead(304); response.end(); return }
             return reply(200, { ...tile, session })
           }
-          tiles.push({ x: tile.x, z: tile.z, hash: tile.hash, empty: !tile.cells.some(Boolean) })
+          // `nav=1` adds the navigation fingerprint for the "Navigation" view.
+          const navHash = nav && query.get('nav') === '1' ? (await nav.tile(dimension, x + dx, z + dz)).hash : undefined
+          tiles.push({ x: tile.x, z: tile.z, hash: tile.hash, empty: !tile.cells.some(Boolean), ...(navHash ? { nav: navHash } : {}) })
         }
         reply(200, { session, dimension, tiles, error: archive.error })
       })().catch(error => reply(error instanceof WorldError ? error.status : 500, { error: error instanceof WorldError ? error.message : 'Map archive failed' }))
         .finally(() => { mapClients-- })
+    } else if (request.method === 'GET' && request.url?.split('?')[0] === '/api/nav/tile') {
+      if (!nav) return reply(404, { error: 'Navigation archive is unavailable' })
+      if (request.url.length > 512) return reply(400, { error: 'Query is too long' })
+      const query = new URL(request.url, 'http://localhost').searchParams
+      const x = Number(query.get('x')); const z = Number(query.get('z')); const dimension = Number(query.get('dimension'))
+      if (!['x', 'z', 'dimension'].every(key => query.get(key)?.trim()) || ![0, 1, 2].includes(dimension) ||
+        ![x, z].every(n => Number.isInteger(n) && Math.abs(n) <= 1875000)) return reply(400, { error: 'Invalid navigation tile' })
+      const session = bot.state.worldSession
+      void nav.tile(dimension, x, z).then(tile => {
+        const etag = '"' + tile.hash + '"'
+        response.setHeader('ETag', etag)
+        if (request.headers['if-none-match'] === etag) { response.writeHead(304); response.end(); return }
+        reply(200, { ...tile, session })
+      }).catch(() => reply(500, { error: 'Navigation archive failed' }))
     } else if (request.method === 'GET' && request.url?.split('?')[0] === '/api/blocks') {
       if (request.url.length > 512) return reply(400, { error: 'Query is too long' })
       const query = new URL(request.url, 'http://localhost').searchParams
@@ -123,6 +140,7 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
       const content = page.replace('const archiveEnabled = false;', `const archiveEnabled = ${Boolean(archive)};`)
         .replace('const placesEnabled = false;', `const placesEnabled = ${Boolean(places)};`)
         .replace('const skinEnabled = false;', `const skinEnabled = ${Boolean(skins)};`)
+        .replace('const navEnabled = false;', `const navEnabled = ${Boolean(archive && nav)};`)
       response.end(request.url === '/?measure=1' ? content.replace('</html>', mapPerformancePanel + '</html>') : content)
     } else if (request.method === 'GET' && request.url === '/api/status') {
       reply(200, { ...bot.state.snapshot(), environment: bot.environment(), inventoryAction: bot.inventoryActions.status(), sleep: bot.sleep.status(), farm: bot.farm.status(), lumberjack: bot.lumberjack.status(), collector: bot.collector.status(), cook: bot.cook.status(), breeder: bot.breeder.status() })

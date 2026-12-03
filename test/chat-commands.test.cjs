@@ -109,7 +109,7 @@ test('a player gets one command per 2 s; other players are not throttled', async
 })
 
 test('go resolves waypoints exactly, then by unique prefix, and checks the reach', async t => {
-  const { bot, places, said, command } = setup(t)
+  const { bot, places, said, command, advance } = setup(t)
   await places.add({ name: 'Haus', icon: 'home', x: 3, z: 0, dimension: 0 })
   await places.add({ name: 'Hausboot', icon: 'home', x: 5, z: 0, dimension: 0 })
   await places.add({ name: 'Mine Nord', icon: 'mine', x: 0, z: -4, dimension: 0 })
@@ -123,6 +123,11 @@ test('go resolves waypoints exactly, then by unique prefix, and checks the reach
   assert.deepEqual(said(), ['Wohin? go <Wegpunkt>', 'Mehrdeutig: Haus, Hausboot', 'Wegpunkt "nether" kenne ich nicht.', 'Ferne ist zu weit weg (500 Blöcke).', 'Unterwegs zu Mine Nord (5 Blöcke).'])
   await command('Peter Bot go haus')
   assert.equal(said().at(-1), 'Unterwegs zu Haus (3 Blöcke).')
+  // With persistent navigation knowledge, go also accepts places beyond the loaded radius; come keeps its limit.
+  bot.coarseSource = { async chunk () { throw new Error('unused') } }
+  advance(2000)
+  await command('Peter Bot go ferne')
+  assert.equal(said().at(-1), 'Unterwegs zu Ferne (500 Blöcke).')
 })
 
 test('a chat navigation via come reports replacement, stop and failure; web navigations stay silent', async t => {

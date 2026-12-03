@@ -3,7 +3,9 @@ import type { Config } from './config.js'
 import { WorldState, type Player, type Position } from './state.js'
 import { Navigator, DEBUG_YAW } from './navigation.js'
 import { RoutePlanner, EYE_HEIGHT, type PreviewRoute, type Target } from './pathfinder.js'
-import { WorldError } from './world.js'
+import { WorldError, dimensionId } from './world.js'
+import { TrailRecorder, type TrailNode } from './nav-archive.js'
+import type { CoarseSource } from './coarse-planner.js'
 import type { ContainerWindow, Inventory, TransferStep } from './inventory.js'
 import { InventoryActions } from './inventory-actions.js'
 import { Cook } from './cooking.js'
@@ -112,6 +114,11 @@ export class BotController {
   onChat: (sender: string, message: string) => void = () => {}
   /** Called once when a navigation run ends: arrived, failed, stopped, replaced or lost with the connection. */
   onNavigationEnd: NavigationEnd = () => {}
+  /** Called for every step between two neighbouring standable positions the bot walked (the persistent trail). */
+  onTrail: ((dimension: number, from: TrailNode, to: TrailNode) => void) | null = null
+  private trail = new TrailRecorder()
+  /** Persistent navigation knowledge for targets outside the loaded chunks; null limits navigation to loaded chunks. */
+  coarseSource: CoarseSource | null = null
   /** Arm swings the bot has sent so far (break, click, entity use, drop); the 3D viewer animates each increase. */
   swings = 0
 
@@ -124,7 +131,7 @@ export class BotController {
     private now: () => number = Date.now
   ) {
     this.state = new WorldState(config.radius, config.version); this.state.openDoors = config.openDoors !== false
-    this.navigator = new Navigator(this.state)
+    this.navigator = new Navigator(this.state, () => this.coarseSource)
     this.inventoryActions = new InventoryActions(this, config.radius * 16)
     // Getters, because tests replace state and navigator after construction.
     const bot = this
@@ -319,6 +326,7 @@ export class BotController {
           this.stepChest(send); this.farm.step(send); this.lumberjack.step(send); this.cook.step(send); this.breeder.step(send)
         }
         this.state.inventory.expire(this.now())
+        this.recordTrail()
       }
       catch (error) { this.failed(error instanceof Error ? error.message : String(error)) }
       this.settleNavigation()
@@ -679,6 +687,16 @@ export class BotController {
     const windowId = (params as { window_id?: string | number } | null)?.window_id
     if (name === 'mob_equipment' && isInventoryWindow(windowId) && isHotbarSlot(slot)) this.state.inventory.selected = slot
     if (swingPacket(name, params)) this.swings++
+  }
+
+  // Ground positions only: the block centre must be standable at the bot's feet height (1/16 precision).
+  private recordTrail () {
+    const p = this.state.position; const dimension = dimensionId(this.state.dimension)
+    if (!this.onTrail || !p || dimension === null) return
+    const node = { x: Math.floor(p.x), y: Math.round((p.y - EYE_HEIGHT) * 16) / 16, z: Math.floor(p.z) }
+    const link = this.trail.observe(this.state.worldSession, this.state.tick,
+      this.state.standableAt(node.x, node.y, node.z) ? node : null)
+    if (link) this.onTrail(dimension, link[0], link[1])
   }
 
   private movePlayer (runtimeId: bigint | string, position: Position, yaw?: number, pitch?: number) {

@@ -87,12 +87,15 @@ export class ChatCommands {
     return found
   }
 
-  /** Starts a navigation if the target lies within the loaded radius; answers either way. */
-  private navigate (x: number, z: number, origin: NavigationOrigin) {
+  /**
+   * Starts a navigation if the target lies within the loaded radius, or anywhere for `longRange` targets when the bot has
+   * persistent navigation knowledge; answers either way.
+   */
+  private navigate (x: number, z: number, origin: NavigationOrigin, longRange = false) {
     const p = this.bot.state.position
     if (!p) return this.say('Meine Position ist gerade unbekannt.')
     const distance = Math.round(Math.hypot(x - p.x, z - p.z))
-    if (distance > this.reach) return this.say(`${origin.label} ist zu weit weg (${distance} Blöcke).`)
+    if (distance > this.reach && !(longRange && this.bot.coarseSource)) return this.say(`${origin.label} ist zu weit weg (${distance} Blöcke).`)
     if (!this.bot.enqueue({ type: 'navigate', x, z, origin })) return this.say('Ich bin gerade beschäftigt, versuch es gleich nochmal.')
     this.say(`Unterwegs zu ${origin.label} (${distance} Blöcke).`)
     return true
@@ -101,7 +104,7 @@ export class ChatCommands {
   private async go (sender: string, name: string) {
     if (!name) return this.say('Wohin? go <Wegpunkt>')
     const place = await this.place(name)
-    if (place) this.navigate(place.x, place.z, { player: sender, label: place.name })
+    if (place) this.navigate(place.x, place.z, { player: sender, label: place.name }, true)
   }
 
   private come (sender: string) {

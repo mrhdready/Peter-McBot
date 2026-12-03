@@ -5,6 +5,7 @@ import { readConfig } from './config.js'
 import { BotController } from './bot.js'
 import { createWebServer } from './web.js'
 import { MapArchive } from './map-archive.js'
+import { NavArchive } from './nav-archive.js'
 import { PlaceStore } from './places.js'
 import { SkinStore } from './skin.js'
 import { ChatCommands } from './chat-commands.js'
@@ -37,9 +38,16 @@ bot.breeder.loadSettings('./data/breeders/' + createHash('sha256').update(JSON.s
 const archive = new MapArchive('./data/maps', mapServer, config.mapWorldId)
 const places = new PlaceStore('./data/places', mapServer, config.mapWorldId)
 bot.state.onSurfaceTile = tile => archive.observe(tile)
+const nav = new NavArchive('./data/maps', mapServer, config.mapWorldId)
+bot.state.onNavTile = tile => nav.observe(tile, (x, y, z) => bot.state.standableAt(x, y, z))
+bot.onTrail = (dimension, from, to) => nav.link(dimension, from, to)
+bot.coarseSource = nav
 // "In reach" means within the loaded chunk radius, the only area navigation can plan in.
 if (config.chatCommands) new ChatCommands(bot, places, config.radius * 16, config.username)
-const mapTimer = setInterval(() => { void archive.flush().catch(error => console.error('Map persistence:', error)) }, 5000)
+const mapTimer = setInterval(() => {
+  void archive.flush().catch(error => console.error('Map persistence:', error))
+  void nav.flush().catch(error => console.error('Navigation persistence:', error))
+}, 5000)
 mapTimer.unref()
 const viewerAssets = new ViewerAssets('./data/viewer-assets')
 if (config.minecraftEula) {
@@ -47,13 +55,14 @@ if (config.minecraftEula) {
 } else if (viewerAssets.files().source === 'fallback') {
   console.log('[viewer] using the bundled 1.21.4 textures; set MINECRAFT_EULA=true to download the Minecraft client assets')
 }
-const web = createWebServer(bot, archive, places, skins, viewerAssets)
+const web = createWebServer(bot, archive, places, skins, viewerAssets, nav)
 web.server.on('error', error => {
   console.error(error)
   bot.stop()
   web.close()
   clearInterval(mapTimer)
   void archive.flush().catch(error => console.error('Map persistence:', error))
+  void nav.flush().catch(error => console.error('Navigation persistence:', error))
   process.exitCode = 1
 })
 web.server.listen(config.webPort, config.webHost, () => {
@@ -67,6 +76,8 @@ async function shutdown () {
   clearInterval(mapTimer)
   try { await archive.flush() }
   catch (error) { console.error('Map persistence:', error); process.exitCode = 1 }
+  try { await nav.flush() }
+  catch (error) { console.error('Navigation persistence:', error); process.exitCode = 1 }
   setTimeout(() => process.exit(process.exitCode ? Number(process.exitCode) : 0), 5000).unref()
 }
 process.once('SIGTERM', shutdown)

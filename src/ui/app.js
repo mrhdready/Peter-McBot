@@ -4,6 +4,8 @@ let botViewer = null;
 let viewerLoad = null;
 let viewerGeneration = 0;
 let viewerAbort = null;
+// True while #world-view shows "Navigation"; declared here because the view switch below uses it.
+let navView = false;
 function loadViewerBundle () {
   if (window.createBotViewer) return Promise.resolve();
   if (!viewerLoad) viewerLoad = new Promise((resolve, reject) => {
@@ -24,7 +26,15 @@ byId('world-view').onchange = async () => {
   byId('viewer-controls').hidden = !active;
   document.querySelector('.map-stage').hidden = active;
   document.querySelector('.map-meta').hidden = active;
-  if (!active) return;
+  if (!active) {
+    const nav = byId('world-view').value === 'nav';
+    if (nav === navView) return;
+    navView = nav;
+    for (const id of ['legend-missing', 'legend-historic']) byId(id).hidden = nav;
+    for (const id of ['walk', 'water', 'hazard', 'blocked', 'trail']) byId('legend-nav-' + id).hidden = !nav;
+    if (archiveEnabled) invalidateView();
+    return;
+  }
   const abort = viewerAbort = new AbortController();
   byId('viewer-status').textContent = '3D lädt …';
   const report = (message, failed = false) => {
@@ -65,6 +75,10 @@ for (const axis of ['x', 'y']) {
   };
 }
 const archiveEnabled = false;
+// The "Navigation" view colours the same map canvas with the persistent navigation raster and draws the walked trail.
+const navEnabled = false;
+const navCache = new Map();
+if (!navEnabled) byId('world-view-nav').hidden = true;
 // Saved places, navigation history and map pins.
 const placesEnabled = false;
 const poiIcons = {home:'🏠', mine:'⛏️', portal:'🌀', farm:'🌾', storage:'📦', star:'⭐'};
@@ -397,6 +411,37 @@ function rasterCells (target, cells, width, palette, historical, dimension, nort
   }
   target.putImageData(image,0,0);
 }
+const navPixels = {walk:[92,160,72], water:[60,110,200], hazard:[200,60,50], blocked:[90,80,70]};
+function navPixel (cell) {
+  return cell[0] & 4 ? navPixels.hazard : cell[0] & 2 ? navPixels.water : cell[0] & 1 ? navPixels.walk : navPixels.blocked;
+}
+// Navigation raster with the same height tint and relief as the block map; north rows come from the northern tile.
+function rasterNav (target, cells, dimension, northRow) {
+  const image = target.createImageData(16,16);
+  const pixels = image.data;
+  const [low, high] = heightRanges[dimension] || heightRanges[0];
+  for (let i=0;i<256;i++) {
+    const cell = cells?.[i];
+    let color = unknownPixel; let factor = 1;
+    if (cell) {
+      color = navPixel(cell);
+      factor = 1 + Math.max(-1, Math.min(1, (cell[1] - (low + high) / 2) / ((high - low) / 2))) * .1;
+      const north = i < 16 ? northRow?.[i] : cells[i-16];
+      if (north && !(cell[0] & 2)) {
+        const step = cell[1] - north[1];
+        factor += step >= 3 ? .12 : step > 0 ? .08 : step <= -3 ? -.2 : step < 0 ? -.08 : 0;
+      }
+    }
+    const offset = i*4;
+    pixels[offset] = color[0]*factor; pixels[offset+1] = color[1]*factor; pixels[offset+2] = color[2]*factor; pixels[offset+3] = 255;
+  }
+  target.putImageData(image,0,0);
+}
+function navText (cell) {
+  if (!cell) return 'Unbekannt.';
+  const kind = cell[0] & 4 ? 'Gefahr' : cell[0] & 2 ? 'Wasser' : cell[0] & 1 ? 'Begehbar' : 'Nicht passierbar';
+  return kind + ', Y: ' + cell[1] + '.';
+}
 function paintTerrain () {
   if (renderedTerrainKey === terrainKey) return;
   const map = currentMap;
@@ -407,6 +452,19 @@ function paintTerrain () {
     for (const tile of map.tiles) {
       // The top row's relief depends on the northern tile, so its fingerprint is part of the raster key.
       const north = visible.get(tile.x + ':' + (tile.z - 1));
+      if (map.navCells) {
+        // The navigation view keeps its own raster per tile so switching views does not discard the block raster.
+        const nav = map.navTiles.get(map.dimension + ':' + tile.x + ':' + tile.z);
+        const northNav = map.navTiles.get(map.dimension + ':' + tile.x + ':' + (tile.z - 1));
+        const navKey = (nav ? nav.hash : '') + ':' + (northNav ? northNav.hash : '');
+        if (!tile.navRaster || tile.navRasterKey !== navKey) {
+          if (!tile.navRaster) { tile.navRaster = document.createElement('canvas'); tile.navRaster.width = tile.navRaster.height = 16; }
+          rasterNav(tile.navRaster.getContext('2d'), nav?.cells, map.dimension, northNav ? northNav.cells.slice(240) : null);
+          tile.navRasterKey = navKey;
+        }
+        groundContext.drawImage(tile.navRaster, tile.x * 16 - map.x, tile.z * 16 - map.z);
+        continue;
+      }
       const rasterKey = tile.hash + ':' + (north ? north.hash : '');
       if (!tile.raster || tile.rasterKey !== rasterKey) {
         if (!tile.raster) { tile.raster = document.createElement('canvas'); tile.raster.width = tile.raster.height = 16; }
@@ -418,6 +476,19 @@ function paintTerrain () {
   } else rasterCells(groundContext, map.cells, map.width, map.palette, null, dimensionNumber(lastDimension));
   renderedTerrainKey = terrainKey;
 }
+// Walked trail edges, stored in both endpoints; each is drawn once from its "lower" end.
+function drawTrail (map) {
+  const pixel = map.width / Math.max(1, canvas.getBoundingClientRect().width);
+  context.beginPath();
+  for (const nav of map.navTiles.values()) for (const [x, , z, links] of nav.trail) {
+    for (const [dx, dy, dz] of links) {
+      if (dx < 0 || (dx === 0 && (dz < 0 || (dz === 0 && dy < 0)))) continue;
+      context.moveTo(x + .5 - map.x, z + .5 - map.z); context.lineTo(x + dx + .5 - map.x, z + dz + .5 - map.z);
+    }
+  }
+  context.lineCap = 'round'; context.setLineDash([]);
+  context.strokeStyle = '#ffe066'; context.lineWidth = 1.5 * pixel; context.stroke();
+}
 function drawMap () {
   if (!currentMap || !context) return;
   const map = currentMap;
@@ -427,6 +498,7 @@ function drawMap () {
   for (let x = ((-map.x % 16) + 16) % 16; x <= map.width; x += 16) { context.moveTo(x, 0); context.lineTo(x, map.height); }
   for (let z = ((-map.z % 16) + 16) % 16; z <= map.height; z += 16) { context.moveTo(0, z); context.lineTo(map.width, z); }
   context.stroke();
+  if (map.navCells) drawTrail(map);
   const route = !archiveEnabled || mapDimension === dimensionNumber(lastDimension) ? mapNavigation || preview : null;
   if (route && route.session === map.coverage.session && route.path.length && botPosition) {
     const origin = route.origin || botPosition;
@@ -1121,8 +1193,8 @@ function describeMapCell (x, z) {
   x = Math.max(0, Math.min(map.width - 1, x)); z = Math.max(0, Math.min(map.height - 1, z));
   mapCursor = { x, z };
   const cell = map.cells[z * map.width + x];
-  byId('map-info').textContent = 'X: ' + (map.x + x) + ', Z: ' + (map.z + z) + ': ' +
-    (cell ? map.palette[cell[0]] + (cell[1] === null ? ' (vollständig Luft)' : ', Y: ' + cell[1]) +
+  byId('map-info').textContent = 'X: ' + (map.x + x) + ', Z: ' + (map.z + z) + ': ' + (map.navCells ? navText(map.navCells[z * map.width + x]) :
+    cell ? map.palette[cell[0]] + (cell[1] === null ? ' (vollständig Luft)' : ', Y: ' + cell[1]) +
       (cell[2] ? '' : ' – Oberhalb fehlen Daten; keine bestätigte Oberfläche.') + (map.historical?.[z * map.width + x] ? ' – Historische Beobachtung; aktuell nicht bestätigt.' : '') : 'Unbekannte Daten.');
   drawMap();
 }
@@ -1240,7 +1312,7 @@ async function loadTiles (controller) {
   if (!view) { const size = 112; view = { x: Math.floor((botPosition?.x || 0) - size / 2), z: Math.floor((botPosition?.z || 0) - size / 2), size }; }
   view.x = Math.max(-30000000, Math.min(30000000 - view.size, view.x));
   view.z = Math.max(-30000000, Math.min(30000000 - view.size, view.z));
-  const viewport = { ...view }; const dimension = mapDimension;
+  const viewport = { ...view }; const dimension = mapDimension; const withNav = navView;
   const x = Math.floor(viewport.x / 16); const z = Math.floor(viewport.z / 16);
   const width = Math.ceil((viewport.x + viewport.size) / 16) - x;
   const height = Math.ceil((viewport.z + viewport.size) / 16) - z;
@@ -1251,7 +1323,7 @@ async function loadTiles (controller) {
   const manifest = {tiles:[],session:worldSession,error:null};
   for (let offset=0;offset<regions.length;offset+=4) {
     const pages = await Promise.all(regions.slice(offset,offset+4).map(async region => {
-      const query = new URLSearchParams(region);
+      const query = new URLSearchParams(withNav ? {...region, nav:1} : region);
       const response = await fetch('/api/map/tiles?' + query, {signal:controller.signal});
       const result = await response.json();
       if (!response.ok) throw new Error(result.error);
@@ -1264,6 +1336,8 @@ async function loadTiles (controller) {
     }
   }
   const visibleTiles = new Map((currentMap?.tiles || []).map(tile => [tile.dimension + ':' + tile.x + ':' + tile.z,tile]));
+  // Visible navigation tiles stay reusable beyond the small LRU, like map tiles.
+  const visibleNav = currentMap?.navTiles || new Map(); const navTiles = new Map();
   const tiles = [];
   for (let offset = 0; offset < manifest.tiles.length; offset += 4) {
     const batch = await Promise.all(manifest.tiles.slice(offset, offset + 4).map(async item => {
@@ -1283,12 +1357,39 @@ async function loadTiles (controller) {
       if (mapRequest !== controller) return null;
       tileCache.delete(key); tileCache.set(key, tile);
       while (tileCache.size > 128) tileCache.delete(tileCache.keys().next().value);
-      return tile;
+      if (withNav) {
+        let navTile = navCache.get(key) || visibleNav.get(key);
+        if (!item.nav) navTile = null;
+        else if (navTile?.hash !== item.nav) {
+          const params = new URLSearchParams({dimension, x:item.x, z:item.z});
+          const result = await fetch('/api/nav/tile?' + params, {signal:controller.signal, headers:navTile ? {'If-None-Match':'"' + navTile.hash + '"'} : {}});
+          if (result.status !== 304) {
+            const data = await result.json();
+            if (!result.ok) throw new Error(data.error);
+            if (mapRequest !== controller || data.session !== worldSession) { mapDirty = true; return null; }
+            navTile = data;
+            if (navTile.hash !== item.nav) mapDirty = true;
+          }
+        }
+        if (mapRequest !== controller) return null;
+        if (navTile) { navCache.delete(key); navCache.set(key, navTile); }
+        while (navCache.size > 128) navCache.delete(navCache.keys().next().value);
+        return {tile, nav:navTile || null};
+      }
+      return {tile, nav:null};
     }));
-    if (mapRequest !== controller || batch.some(tile => !tile)) return;
-    tiles.push(...batch);
+    if (mapRequest !== controller || batch.some(entry => !entry)) return;
+    for (const entry of batch) {
+      tiles.push(entry.tile);
+      if (entry.nav) navTiles.set(dimension + ':' + entry.tile.x + ':' + entry.tile.z, entry.nav);
+    }
   }
   if (mapRequest !== controller) return;
+  const navCells = withNav ? Array(viewport.size * viewport.size).fill(null) : null;
+  if (navCells) for (const nav of navTiles.values()) nav.cells.forEach((cell, i) => {
+    const localX = nav.x * 16 + i % 16 - viewport.x; const localZ = nav.z * 16 + Math.floor(i / 16) - viewport.z;
+    if (cell && localX >= 0 && localZ >= 0 && localX < viewport.size && localZ < viewport.size) navCells[localZ * viewport.size + localX] = cell;
+  });
   const palette = []; const indices = new Map();
   const cells = Array(viewport.size * viewport.size).fill(null); const historical = Array(cells.length).fill(false);
   for (const tile of tiles) tile.cells.forEach((cell, i) => {
@@ -1299,10 +1400,12 @@ async function loadTiles (controller) {
     const offset = localZ * viewport.size + localX;
     cells[offset] = [indices.get(cell[0]), cell[1], cell[2]]; historical[offset] = !tile.live[i];
   });
-  currentMap = {x:viewport.x, z:viewport.z, width:viewport.size, height:viewport.size, dimension, cells, historical, palette, tiles, coverage:{session:manifest.session}};
-  terrainKey = JSON.stringify([dimension, viewport, tiles.map(tile => tile.hash)]);
+  currentMap = {x:viewport.x, z:viewport.z, width:viewport.size, height:viewport.size, dimension, cells, historical, palette, tiles, navTiles, navCells, coverage:{session:manifest.session}};
+  terrainKey = JSON.stringify([dimension, viewport, withNav, tiles.map(tile => tile.hash), [...navTiles.values()].map(nav => nav.hash)]);
   setMapSize(viewport.size, viewport.size);
-  byId('map-status').textContent = viewport.size + ' × ' + viewport.size + ' Blöcke. Erkundete Oberflächen bleiben gespeichert; leicht vernebelte Flächen sind historisch.' + (manifest.error ? ' Speicherfehler: ' + manifest.error : '');
+  byId('map-status').textContent = viewport.size + ' × ' + viewport.size + ' Blöcke. ' + (withNav
+    ? 'Navigationswissen: höchste stehbare Fläche je Spalte und die vom Bot begangene Trasse.'
+    : 'Erkundete Oberflächen bleiben gespeichert; leicht vernebelte Flächen sind historisch.') + (manifest.error ? ' Speicherfehler: ' + manifest.error : '');
   drawMap();
 }
 let loadingBlockIds = false;

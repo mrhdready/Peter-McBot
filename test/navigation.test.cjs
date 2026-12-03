@@ -1114,3 +1114,58 @@ test('a one-block-deep water crossing reaches the opposite bank despite continuo
   assert.equal(world.navigation.replans, 0)
   assert.ok(world.canStandAt(world.position.x, world.position.z, world.position.y - EYE_HEIGHT))
 })
+
+// Long routes: persistent knowledge says the whole row z = 0 is flat ground at feet height 71.
+function longRange (world) {
+  world.dimension = 'overworld'
+  const knowledge = { async chunk (dimension, x, z) {
+    return { dimension, x, z, observedAt: null, cells: Array.from({ length: 256 }, () => [1, 71]), trail: [] }
+  } }
+  const navigator = new Navigator(world, () => knowledge)
+  let now = 0
+  const statuses = new Set()
+  const run = async (until, limit = 4000) => {
+    for (let i = 0; i < limit && !until(); i++) {
+      navigator.step(() => {}, now += 50)
+      statuses.add(world.navigation.status)
+      await new Promise(resolve => setImmediate(resolve))
+    }
+  }
+  return { navigator, run, statuses }
+}
+
+test('targets outside the loaded chunks walk live segments towards a coarse route and continue once chunks load', async t => {
+  const { world } = await setup(t)
+  const { navigator, run, statuses } = longRange(world)
+  navigator.start({ x: 20, z: 0 }, 0)
+  assert.equal(world.navigation.status, 'planning')
+  await run(() => world.navigation.status === 'moving')
+  assert.deepEqual(world.navigation.path.at(-1), { x: 5.5, y: 71, z: .5 }, 'First segment ends at the farthest live-walkable coarse node')
+  assert.deepEqual(world.navigation.target, { x: 20, z: 0 }, 'The run keeps its final target')
+  assert.match(world.navigation.message, /Langstrecke: Abschnitt bis \(5, 0\)/)
+  await run(() => world.navigation.status === 'planning' && Math.abs(world.position.x - 5.5) < .1)
+  assert.ok(!statuses.has('arrived'), 'An intermediate goal is no arrival')
+  // The next chunk arrives with ground up to the target; the waiting route continues to the final target.
+  world.receiveColumn({ x: 1, z: 0, dimension: 0, cache_enabled: false })
+  for (let i = 0; i < 12; i++) world.requestSubchunks((_, p) => world.receiveSubchunks({ dimension: 0, cache_enabled: false, origin: p.origin,
+    entries: p.requests.map(v => ({ dx: v.x, dy: v.y, dz: v.z, result: 'success_all_air' })) }))
+  for (let x = 6; x <= 25; x++) for (let z = -1; z <= 1; z++) world.updateBlock({ x, y: 70, z }, hash('stone'))
+  await run(() => !['planning', 'moving'].includes(world.navigation.status))
+  assert.equal(world.navigation.status, 'arrived', world.navigation.message)
+  assert.ok(Math.hypot(world.position.x - 20.5, world.position.z - .5) < .1)
+})
+
+test('long routes give up after repeated coarse replans without progress; without knowledge far targets are refused', async t => {
+  const { world, navigator: plain } = await setup(t)
+  world.dimension = 'overworld'
+  plain.start({ x: 100, z: 0 }, 0)
+  assert.equal(world.navigation.status, 'error')
+  assert.equal(world.navigation.message, 'Ziel liegt außerhalb der geladenen Chunks.')
+  const { navigator, run, statuses } = longRange(world)
+  navigator.start({ x: 100, z: 0 }, 0)
+  await run(() => !['planning', 'moving'].includes(world.navigation.status), 8000)
+  assert.equal(world.navigation.status, 'error')
+  assert.match(world.navigation.message, /Langstrecke nach wiederholten Grob-Neuplanungen ohne Fortschritt abgebrochen/)
+  assert.ok(!statuses.has('arrived'))
+  assert.ok(world.canStandAt(world.position.x, world.position.z, world.position.y - EYE_HEIGHT))
+})

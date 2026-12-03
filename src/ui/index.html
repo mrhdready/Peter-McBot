@@ -14,7 +14,7 @@
 <main class="layout">
 <section class="map-area" aria-labelledby="map-heading">
 <h2 id="map-heading" class="visually-hidden">Umgebung von oben</h2>
-<div class="view-selector"><label for="world-view">Ansicht</label> <select id="world-view"><option value="map">Karte</option><option value="3d">3D</option></select>
+<div class="view-selector"><label for="world-view">Ansicht</label> <select id="world-view"><option value="map">Karte</option><option value="3d">3D</option><option id="world-view-nav" value="nav">Navigation</option></select>
 <span id="viewer-controls" hidden><label for="viewer-camera">Kamera</label> <select id="viewer-camera"><option value="free">Frei</option><option value="bot">Bot-Sicht</option></select>
 <span class="viewer-camera-actions"><button id="viewer-home" type="button">Zum Bot</button><span class="viewer-inversion" role="group" aria-label="Mauszugrichtung invertieren">Invertieren:
 <label title="Horizontale Mauszugrichtung invertieren"><input id="viewer-invert-x" type="checkbox" role="switch" aria-label="Horizontale Mauszugrichtung invertieren"> X</label>
@@ -35,8 +35,13 @@
 <li><span class="legend-pin" aria-hidden="true">📦</span>Drops</li>
 <li><i class="legend-line"></i>Weg (gestrichelt: Vorschau)</li>
 <li><i style="background:#202b40"></i>Unbekannt</li>
-<li><i style="background:repeating-linear-gradient(45deg,#d5ac50 0 2px,#858b92 2px 4px)"></i>Daten fehlen oben</li>
-<li><i style="background:#c5ccd3"></i>Historisch</li>
+<li id="legend-missing"><i style="background:repeating-linear-gradient(45deg,#d5ac50 0 2px,#858b92 2px 4px)"></i>Daten fehlen oben</li>
+<li id="legend-historic"><i style="background:#c5ccd3"></i>Historisch</li>
+<li id="legend-nav-walk" hidden><i style="background:#5ca048"></i>Begehbar</li>
+<li id="legend-nav-water" hidden><i style="background:#3c6ec8"></i>Wasser</li>
+<li id="legend-nav-hazard" hidden><i style="background:#c83c32"></i>Gefahr</li>
+<li id="legend-nav-blocked" hidden><i style="background:#5a5046"></i>Nicht passierbar</li>
+<li id="legend-nav-trail" hidden><i style="background:#ffe066"></i>Begangene Trasse</li>
 </ul>
 </div>
 </div>

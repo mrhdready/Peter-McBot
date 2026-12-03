@@ -3,6 +3,9 @@ import { MAX_DROP, JUMP_SPEED, STEP_HEIGHT } from './terrain.js'
 
 export { EYE_HEIGHT } from './pathfinder.js'
 import { RoutePlanner, EYE_HEIGHT, type Target } from './pathfinder.js'
+import { CoarsePlanner, coarseKey, type CoarseSource } from './coarse-planner.js'
+import type { TrailNode } from './nav-archive.js'
+import { dimensionId } from './world.js'
 export type { Target } from './pathfinder.js'
 type Send = (name: string, params: unknown) => void
 const distance = (a: Target, b: Target) => Math.hypot(a.x - b.x, a.z - b.z)
@@ -37,6 +40,21 @@ const DOOR_CLOSE_TIMEOUT_MS = 10000
 // Doors are closed again only within this horizontal distance; beyond it they stay open.
 const DOOR_REACH = 4
 const DOOR_PLAYER_DISTANCE = 2
+// Long-distance navigation: the next segment is planned ahead once this few waypoints remain.
+const LOOKAHEAD_WAYPOINTS = 8
+// Wait this long for the chunks of the next segment before planning the coarse route again.
+const SEGMENT_WAIT_MS = 10000
+// Coarse replans count as progress once the bot got this much closer to the final target.
+const LONG_PROGRESS = 16
+// Coarse path nodes this close to the bot stay usable after a failed segment.
+const BLOCK_KEEP_DISTANCE = 3
+type LongRoute = {
+  target: Target; dimension: number; coarse: CoarsePlanner | null; path: TrailNode[]
+  // Coarse path index of the current segment's start and goal, and the goal itself (the final target on the last segment).
+  segmentStart: number; index: number; subgoal: Target | null
+  blocked: Set<string>; replans: number; bestDistance: number; waitingSince: number | null
+  lookahead: { planner: RoutePlanner; index: number; target: Target } | null; lookaheadFailed: boolean
+}
 const EMPTY_ITEM = { network_id: 0, count: 0, metadata: 0, has_stack_id: false, block_runtime_id: 0, extra: { has_nbt: false, can_place_on: [], can_destroy: [] } }
 const doorKey = (p: Position) => p.x + ':' + p.y + ':' + p.z
 // pass: straight, level and edge-free, keep walking speed; corner: level turn on safe ground; stop: brake to the waypoint.
@@ -82,14 +100,17 @@ export class Navigator {
   // Doors this bot opened; each is closed once the bot has been inside and left the door block.
   private openedDoors: Array<{ door: Position; entered: boolean; closeSince?: number; closeStartedAt?: number }> = []
   private allowed: ((p: Position) => boolean) | undefined
+  // Targets outside the loaded chunks: a coarse route over the persistent knowledge, walked as live-planned segments.
+  private long: LongRoute | null = null
+  private clock = 0
 
   restrictTo (allowed?: (p: Position) => boolean) { this.allowed = allowed }
 
-  constructor (private world: WorldState) {}
+  constructor (private world: WorldState, private coarseSource: () => CoarseSource | null = () => null) {}
   get settlingMotion () { return this.settling || this.neutral }
 
   reset () {
-    this.allowed = undefined
+    this.allowed = undefined; this.long = null
     this.world.navigation.path = []; this.planner = null; this.planningOrigin = null
     this.doorPending = null; this.openedDoors = []
     this.velocity = { x: 0, z: 0 }; this.neutral = false; this.inputActive = false; this.teleportPending = false; this.tick = 0n; this.tickBase = 0n; this.lastCorrection = -1n
@@ -131,17 +152,128 @@ export class Navigator {
       this.grounded = this.world.canStandAt(p.x, p.z, p.y - EYE_HEIGHT); this.fallFrom = p.y - EYE_HEIGHT; this.settling = false
       if (this.grounded) { this.waterExit = false; this.velocityY = -.0784 }
     }
-    if (!this.world.chunks.has(Math.floor(target.x / 16) + ':' + Math.floor(target.z / 16))) return this.fail('Ziel liegt außerhalb der geladenen Chunks.')
+    const targetColumn = this.world.chunks.get(Math.floor(target.x / 16) + ':' + Math.floor(target.z / 16))
+    const source = this.coarseSource(); const dimension = dimensionId(this.world.dimension)
+    // Columns inside the radius are listed before their data arrives; without data a long route plans the way there.
+    if (!targetColumn?.sections?.size && source && dimension !== null) {
+      this.long = { target: this.world.navigation.target!, dimension, coarse: null, path: [], segmentStart: 0, index: 0, subgoal: null,
+        blocked: new Set(), replans: 0, bestDistance: distance(p, target), waitingSince: null, lookahead: null, lookaheadFailed: false }
+    } else if (!targetColumn) return this.fail('Ziel liegt außerhalb der geladenen Chunks.')
     this.session = this.world.worldSession
-    this.progressAt = now
+    this.progressAt = now; this.clock = now
     this.stalledReplans = 0; this.waitingSince = null
     this.world.blockedDoors.clear()
+    if (this.long) this.beginCoarse(now)
+    else if (!this.settling) this.plan()
+  }
+
+  private beginCoarse (now: number) {
+    const long = this.long!; const p = this.world.position!
+    const source = this.coarseSource()
+    if (!source) return this.fail('Weltwissen ist nicht verfügbar.')
+    const start = { x: Math.floor(p.x), y: Math.round((p.y - EYE_HEIGHT) * 16) / 16, z: Math.floor(p.z) }
+    long.coarse = new CoarsePlanner(source, long.dimension, start, long.target, long.blocked, now)
+    long.path = []; long.segmentStart = 0; long.index = 0; long.subgoal = null; long.waitingSince = null
+    long.lookahead = null; long.lookaheadFailed = false
+    this.planner = null; this.planningOrigin = null
+    this.world.navigation.path = []; this.world.navigation.remaining = 0; this.world.navigation.status = 'planning'
+    this.progressAt = now
+    log(`Langstrecke: Grobplanung von (${start.x}, ${start.y}, ${start.z}) nach (${long.target.x}, ${long.target.z}).`)
+  }
+
+  private stepCoarse (now: number) {
+    const long = this.long!
+    let path: TrailNode[] | null
+    try { path = long.coarse!.step(now) } catch (error) { return this.fail(error instanceof Error ? error.message : String(error)) }
+    if (!path) return
+    long.coarse = null; long.path = path
+    this.progressAt = now
+    log(`Langstrecke: Grobpfad mit ${path.length} Knoten.`)
+    this.nextSegment(now)
+  }
+
+  // The farthest coarse path node after `from` that lies in a loaded chunk at least one chunk inside the radius and is live navigable.
+  private pickSubgoal (from: number): { index: number; target: Target } | null {
+    const long = this.long!; const p = this.world.position!
+    const cx = Math.floor(p.x / 16); const cz = Math.floor(p.z / 16); const margin = this.world.radius - 1
+    for (let i = long.path.length - 1; i > from; i--) {
+      const n = long.path[i]; const nx = Math.floor(n.x / 16); const nz = Math.floor(n.z / 16)
+      const final = i === long.path.length - 1
+      if (!this.world.chunks.get(nx + ':' + nz)?.sections?.size) continue
+      // The final target only needs a loaded chunk; the live planner checks it like any normal target.
+      if (final) return { index: i, target: long.target }
+      if ((nx - cx) ** 2 + (nz - cz) ** 2 > margin * margin || !this.world.terrain.canNavigateAt(n.x + .5, n.z + .5, n.y)) continue
+      return { index: i, target: { x: n.x, z: n.z, y: n.y } }
+    }
+    return null
+  }
+
+  private nextSegment (now: number) {
+    const long = this.long!
+    const nav = this.world.navigation
+    nav.path = []; nav.remaining = 0; nav.status = 'planning'
+    const next = this.pickSubgoal(long.index)
+    if (!next) {
+      if (long.waitingSince === null) { long.waitingSince = now; this.progressAt = now }
+      if (now - long.waitingSince > SEGMENT_WAIT_MS) return this.segmentFailed('Nächster Abschnitt des Grobpfads ist live nicht erreichbar.')
+      return
+    }
+    long.waitingSince = null; long.segmentStart = long.index; long.index = next.index; long.subgoal = next.target
+    long.lookahead = null; long.lookaheadFailed = false
+    const p = this.world.position!
+    const remaining = distance(p, long.target)
+    if (remaining < long.bestDistance - LONG_PROGRESS) { long.bestDistance = remaining; long.replans = 0 }
+    this.stalledReplans = 0; this.progressAt = now
+    nav.message = `Langstrecke: Abschnitt bis (${next.target.x}, ${next.target.z}), Grobpfad ${next.index}/${long.path.length - 1}.`
+    log(nav.message)
     if (!this.settling) this.plan()
+  }
+
+  // Plans the following segment from the last waypoint while the bot still walks, then appends it without stopping.
+  private stepLookahead () {
+    const long = this.long!; const nav = this.world.navigation
+    if (!long.subgoal || long.subgoal === long.target || long.lookaheadFailed || long.coarse || nav.path.length > LOOKAHEAD_WAYPOINTS || !nav.path.length) return
+    const last = nav.path[nav.path.length - 1]
+    try {
+      if (!long.lookahead) {
+        const next = this.pickSubgoal(long.index)
+        if (!next) return
+        long.lookahead = { planner: new RoutePlanner(this.world, { x: last.x, y: last.y + EYE_HEIGHT, z: last.z }, next.target, this.allowed), ...next }
+      }
+      const more = long.lookahead.planner.step()
+      if (!more) return
+      if (Math.abs(more[0].x - last.x) > 1e-6 || Math.abs(more[0].z - last.z) > 1e-6 || Math.abs(more[0].y - last.y) > 1e-6) throw new Error('Anschluss passt nicht')
+      nav.path.push(...more.slice(1)); nav.remaining = nav.path.length
+      long.segmentStart = long.index; long.index = long.lookahead.index; long.subgoal = long.lookahead.target; long.lookahead = null
+      nav.message = `Langstrecke: Abschnitt bis (${long.subgoal.x}, ${long.subgoal.z}), Grobpfad ${long.index}/${long.path.length - 1}.`
+      log(nav.message + ' (vorausgeplant)')
+    } catch {
+      // The segment is planned normally on arrival instead.
+      long.lookahead = null; long.lookaheadFailed = true
+    }
+  }
+
+  // A live segment of a long route failed: block that part of the coarse path for this run and plan the coarse route again.
+  private segmentFailed (message: string) {
+    const long = this.long
+    if (!long || this.world.status !== 'spawned' || !this.world.position) return this.fail(message)
+    if (++long.replans > MAX_STALLED_REPLANS) return this.fail('Langstrecke nach wiederholten Grob-Neuplanungen ohne Fortschritt abgebrochen: ' + message)
+    const p = this.world.position
+    for (let i = long.segmentStart + 1; i <= long.index && i < long.path.length; i++) {
+      const n = long.path[i]
+      if (Math.hypot(n.x + .5 - p.x, n.z + .5 - p.z) > BLOCK_KEEP_DISTANCE) long.blocked.add(coarseKey(n))
+    }
+    log(`Langstrecke: Abschnitt gescheitert (${message}); Grob-Neuplanung ${long.replans}/${MAX_STALLED_REPLANS}.`)
+    this.world.navigation.message = message
+    this.waitingSince = null; this.doorPending = null; this.stalledReplans = 0
+    this.velocity = { x: 0, z: 0 }; this.neutral = this.inputActive
+    if (!this.grounded && !this.world.terrain.canFloatAt(p.x, p.z, p.y - EYE_HEIGHT)) this.settling = true
+    this.beginCoarse(this.clock)
   }
 
   stop (message = 'Navigation gestoppt.') {
     const active = ['planning', 'moving'].includes(this.world.navigation.status)
-    this.world.navigation.path = []; this.planner = null; this.planningOrigin = null; this.doorPending = null
+    this.world.navigation.path = []; this.planner = null; this.planningOrigin = null; this.doorPending = null; this.long = null
     if (active) {
       this.world.navigation.status = 'stopped'; this.world.navigation.message = message
       const p = this.world.position
@@ -160,12 +292,14 @@ export class Navigator {
   private plan () {
     this.world.navigation.path = []; this.world.navigation.remaining = 0
     this.planningOrigin = null
+    // A long route plans live only towards its current segment goal; without one the coarse route is still being prepared.
+    if (this.long && !this.long.subgoal) { this.planner = null; this.world.navigation.status = 'planning'; return }
     try {
       const p = this.world.position!; const feet = p.y - EYE_HEIGHT
-      this.planner = new RoutePlanner(this.world, p, this.world.navigation.target!, this.allowed)
+      this.planner = new RoutePlanner(this.world, p, this.long?.subgoal ?? this.world.navigation.target!, this.allowed)
       this.planningOrigin = { x: p.x, y: this.world.terrain.swimFeetAt(p.x, p.z, feet) ?? feet, z: p.z }
     }
-    catch (error) { return this.fail(error instanceof Error ? error.message : String(error)) }
+    catch (error) { return this.segmentFailed(error instanceof Error ? error.message : String(error)) }
     this.revision = this.world.worldRevision
     this.world.navigation.status = 'planning'
   }
@@ -174,7 +308,7 @@ export class Navigator {
     // Only replans without waypoint progress count towards the limit; `replans` stays the total for the status view.
     this.world.navigation.replans++
     this.waitingSince = null; this.doorPending = null
-    if (++this.stalledReplans > MAX_STALLED_REPLANS) return this.fail('Navigation nach wiederholten Änderungen ohne Fortschritt abgebrochen: ' + message)
+    if (++this.stalledReplans > MAX_STALLED_REPLANS) return this.segmentFailed('Navigation nach wiederholten Änderungen ohne Fortschritt abgebrochen: ' + message)
     log(`Neuplanung ${this.stalledReplans}/${MAX_STALLED_REPLANS} ohne Fortschritt (gesamt ${this.world.navigation.replans}), verbleibende Wegpunkte ${this.world.navigation.path.length}: ${message}`)
     this.world.navigation.message = message
     const p = this.world.position!
@@ -425,6 +559,7 @@ export class Navigator {
 
   step (send: Send, now: number) {
     if (this.world.status !== 'spawned') return
+    this.clock = now
     const waitingForDoors = this.closeDoors(send, now)
     if (waitingForDoors) {
       this.velocity = { x: 0, z: 0 }
@@ -483,8 +618,11 @@ export class Navigator {
     const nav = this.world.navigation; const p = this.world.position
     if (!['planning', 'moving'].includes(nav.status) || !p) return
     if (this.world.worldSession !== this.session) return this.fail('Weltsitzung geändert; Navigation gestoppt.')
-    if (nav.status === 'planning' && now - this.progressAt > 15000) return this.fail('Zeitlimit der Wegsuche erreicht (15 Sekunden).')
+    if (this.long?.coarse) return this.stepCoarse(now)
+    if (this.long && !this.long.subgoal && nav.status === 'planning') return this.nextSegment(now)
+    if (nav.status === 'planning' && now - this.progressAt > 15000) return this.segmentFailed('Zeitlimit der Wegsuche erreicht (15 Sekunden).')
     if (nav.status === 'planning') {
+      if (!this.planner) return
       try {
         const path = this.planner!.step()
         if (!path) return
@@ -499,7 +637,7 @@ export class Navigator {
           log(`Kein Weg; Türen/Tore im Umkreis von 8 Blöcken (Türöffnen ${this.world.openDoors ? 'an' : 'aus'}): ${doors.length ? '' : 'keine'}`)
           for (const line of doors) log('  ' + line)
         }
-        this.fail(message)
+        this.segmentFailed(message)
       }
       return
     }
@@ -539,6 +677,11 @@ export class Navigator {
       path.shift(); nav.remaining = path.length
       this.bestDistance = Infinity; this.progressAt = now
       this.previousWaypoint = { ...waypoint }; this.stalledReplans = 0
+      if (!path.length && this.long && this.long.subgoal !== this.long.target) {
+        // Intermediate goal of a long route: continue with the next segment, the run goes on.
+        this.long.subgoal = null; this.velocity = { x: 0, z: 0 }; this.neutral = this.inputActive
+        return this.nextSegment(now)
+      }
       if (!path.length) {
         this.stop('Ziel laut Client-Prognose erreicht.'); nav.status = 'arrived'
       }
@@ -554,8 +697,9 @@ export class Navigator {
         `Geschwindigkeit ${fixed(Math.hypot(this.velocity.x, this.velocity.z))}, vorheriger Wegpunkt (${fixed(previous.x)}, ${fixed(previous.y)}, ${fixed(previous.z)}), ` +
         `Wegpunkt (${fixed(waypoint.x)}, ${fixed(waypoint.y)}, ${fixed(waypoint.z)}) Art ${this.waypointKind(previous, waypoint, next)} Abstand ${fixed(d)}, ` +
         `nächster ${next ? `(${fixed(next.x)}, ${fixed(next.y)}, ${fixed(next.z)})` : 'keiner'}, verbleibend ${path.length}`)
-      return this.fail('Kein ausreichender Fortschritt; Navigation gestoppt.')
+      return this.segmentFailed('Kein ausreichender Fortschritt; Navigation gestoppt.')
     }
+    if (this.long) this.stepLookahead()
     // Steps, jumps, drops and segments next to an edge keep the slow, careful approach; only safe level segments use walking speed.
     const previous = this.previousWaypoint!
     const careful = !this.grounded || Math.abs(previous.y - waypoint.y) > 1e-4 || this.nearDrop(previous) || this.nearDrop(waypoint)
