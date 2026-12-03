@@ -895,6 +895,7 @@ export class BotController {
   }
 
   private failed (message: string) {
+    console.error('[connection] ' + message)
     this.closeClient()
     this.state.lastError = message
     this.attempts++

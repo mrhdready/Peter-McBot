@@ -44,6 +44,22 @@ test('commands wait for the tick; duplicate connect does not create another clie
   bot.stop()
 })
 
+test('connection failures log the original reason once and ignore stale client events', t => {
+  const log = t.mock.method(console, 'error', () => {})
+  const { bot, clients, advance } = setup()
+  t.after(() => bot.stop())
+  bot.enqueue('connect'); bot.step()
+  const message = 'BDS operator key changed; verify the server before replacing its pin'
+  clients[0].emit('error', new Error(message))
+  assert.equal(bot.state.lastError, message)
+  assert.deepEqual(log.mock.calls.map(call => call.arguments), [['[connection] ' + message]])
+  advance(1000)
+  clients[0].emit('error', new Error('stale error'))
+  clients[0].emit('close')
+  bot.enqueue('disconnect'); bot.step()
+  assert.equal(log.mock.calls.length, 1)
+})
+
 test('disconnect cancels a scheduled reconnect and clears stale world data', () => {
   const { bot, clients, advance } = setup()
   bot.enqueue('connect'); bot.step()
