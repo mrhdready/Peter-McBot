@@ -50,6 +50,8 @@ export const NAV_HAZARD = 4
 const NAV_SKIP = /^minecraft:(?:.*_leaves|leaves2?|.*_log|log2?|mangrove_roots)$/
 const NAV_WATER_NAMES = new Set(['minecraft:water', 'minecraft:flowing_water'])
 const NAV_LAVA_NAMES = new Set(['minecraft:lava', 'minecraft:flowing_lava'])
+// Blocks the player climbs while standing in them (scaffolding has its own physics and is not modelled).
+const CLIMBABLE = /^minecraft:(?:ladder|vine|twisting_vines|weeping_vines|cave_vines(?:_body_with_berries|_head_with_berries)?)$/
 // Standing on or in these hurts; the cell is blocked.
 const NAV_HAZARD_NAMES = new Set(['minecraft:magma', 'minecraft:cactus', 'minecraft:campfire', 'minecraft:soul_campfire', 'minecraft:fire',
   'minecraft:soul_fire', 'minecraft:sweet_berry_bush', 'minecraft:wither_rose', 'minecraft:powder_snow'])
@@ -95,6 +97,7 @@ export class ChunkWorld {
   private lightCache: { key: string; value: number | null } | null = null
   private walkFlags = new Uint8Array()
   private sourceWater = new Uint8Array()
+  private climbable = new Uint8Array()
   private collisionIds = new Int32Array()
   private collisionShapes: Record<number, Box[]> = {}
   private doorToggle = new Int32Array()
@@ -141,6 +144,7 @@ export class ChunkWorld {
     this.lightProperties = []; this.lightCache = null
     this.walkFlags = new Uint8Array()
     this.sourceWater = new Uint8Array()
+    this.climbable = new Uint8Array()
     this.collisionIds = new Int32Array()
     this.collisionShapes = {}
     this.doorToggle = new Int32Array()
@@ -186,6 +190,8 @@ export class ChunkWorld {
             this.lightProperties[id] = { emission: block.emission ?? 0, filter: block.filter ?? 15 }
           }
         }
+        this.climbable = new Uint8Array(this.stateNames.length)
+        this.stateNames.forEach((name, id) => { if (CLIMBABLE.test(name)) this.climbable[id] = 1 })
         this.air = message.air
         const pairs = message.runtimePairs as Uint32Array
         for (let i = 0; i < pairs.length; i += 2) { this.runtime.set(pairs[i], pairs[i + 1]); this.runtimeIds.set(pairs[i + 1], pairs[i]) }
@@ -718,7 +724,7 @@ export class ChunkWorld {
     const main = section.data?.[index] ?? this.air
     const extra = section.data?.[4096 + index] ?? this.air
     if (this.sourceWater[main] && extra === this.air) return { boxes: [], support: false, water: true }
-    const boxes: Box[] = []; let support = false
+    const boxes: Box[] = []; let support = false; let climbable = false
     for (let layer = 0; layer < 2; layer++) {
       let id = section.data?.[layer * 4096 + index] ?? this.air
       let baseY = y
@@ -746,8 +752,11 @@ export class ChunkWorld {
         }
       }
       support ||= this.walkFlags[id] === 2
+      climbable ||= this.climbable[id] === 1
+      // The top of a ladder panel carries the player (live: standing on the shaft edge until the box clears the panel).
+      if (this.climbable[id] === 1 && this.collisionShapes[shape].length) support = true
     }
-    return { boxes, support }
+    return climbable ? { boxes, support, climbable } : { boxes, support }
   }
 
   canStandAt (x: number, z: number, feetY: number) {

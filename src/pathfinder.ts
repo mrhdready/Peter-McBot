@@ -11,6 +11,11 @@ export const COST_EDGE = 2
 // Passing a closed door or fence gate means stopping to open it; an open detour of up to three extra blocks is preferred.
 export const COST_DOOR = 3
 export const COST_SWIM = 4
+// A climb edge (ladder or vine on a wall) costs this plus COST_CLIMB_BLOCK per block of height.
+export const COST_CLIMB = 3
+export const COST_CLIMB_BLOCK = 2
+// Highest climb edge in blocks.
+export const MAX_CLIMB = 32
 export const MAX_SEARCH_NODES = 16384
 const NEIGHBOURS = [[1, 0], [-1, 0], [0, 1], [0, -1]] as const
 export type Target = { x: number; z: number; y?: number; exactY?: boolean }
@@ -60,9 +65,17 @@ export class RoutePlanner {
       : world.terrain.surfaceAt(position.x, position.z, position.y - EYE_HEIGHT + .08, position.y - EYE_HEIGHT - .08)
     if (feetY === null) throw new Error('Startposition hat keine bekannte, sichere Standfläche mit ausreichend Freiraum.')
     if (!world.chunks.has(Math.floor(target.x / 16) + ':' + Math.floor(target.z / 16))) throw new Error('Ziel liegt außerhalb der geladenen Chunks.')
-    const centre = world.terrain.transition({x:position.x, y:feetY, z:position.z}, Math.floor(position.x) + .5, Math.floor(position.z) + .5)
-    if (!centre) throw new Error('Die Mitte des aktuellen Blocks ist ohne Sprung nicht erreichbar.')
-    const start = {x:Math.floor(position.x), y:Math.round(centre.y * 16) / 16, z:Math.floor(position.z)}
+    // The bot's own block first; standing on an edge with the centre over a shaft or drop (e.g. after climbing out), the
+    // neighbouring block it stands on.
+    const feet = { x: position.x, y: feetY, z: position.z }
+    let start: Feet | null = null
+    for (const [dx, dz] of [[0, 0], ...NEIGHBOURS]) {
+      const x = Math.floor(position.x) + dx; const z = Math.floor(position.z) + dz
+      if (Math.abs(position.x - x - .5) >= .8 || Math.abs(position.z - z - .5) >= .8) continue
+      const centre = world.terrain.transition(feet, x + .5, z + .5)
+      if (centre) { start = { x, y: Math.round(centre.y * 16) / 16, z }; break }
+    }
+    if (!start) throw new Error('Die Mitte des aktuellen Blocks ist ohne Sprung nicht erreichbar.')
     this.open.push({...start,g:0,f:Math.abs(start.x-target.x)+Math.abs(start.z-target.z)})
     this.costs.set(key(start),0)
   }
@@ -104,8 +117,45 @@ export class RoutePlanner {
         this.costs.set(nextId, cost); this.parents.set(nextId, node)
         this.open.push({ ...next, g: cost, f: cost + Math.abs(next.x - target.x) + Math.abs(next.z - target.z) })
       }
+      // Restricted navigation (farming enclosures) never climbs.
+      if (!this.allowed) for (const next of this.climbs(node)) {
+        const nextId = key(next)
+        const cost = node.g + COST_CLIMB + COST_CLIMB_BLOCK * Math.abs(next.y - node.y)
+        if (this.closed.has(nextId) || (this.costs.get(nextId) ?? Infinity) <= cost) continue
+        this.costs.set(nextId, cost); this.parents.set(nextId, node)
+        this.open.push({ ...next, g: cost, f: cost + Math.abs(next.x - target.x) + Math.abs(next.z - target.z) })
+      }
     }
     return null
+  }
+
+  // Climb edges: up from a node standing in a ladder or vine column to a neighbouring column at the height above the column's
+  // top block, and down that way from a node next to the top. Only rises of more than one block (lower ones are walked or
+  // jumped), each confirmed by simulating the climbing controller, so free-hanging vines and dead ends get no edge.
+  private climbs (node: Node): Feet[] {
+    const terrain = this.world.planningTerrain
+    const at = (x: number, y: number, z: number) => terrain.climbableAt({ x: x + .5, y, z: z + .5 })
+    const level = Math.floor(node.y + 1e-4)
+    const centre = { x: node.x + .5, y: node.y, z: node.z + .5 }
+    const result: Feet[] = []
+    if (at(node.x, level, node.z)) {
+      let top = level
+      while (top - level < MAX_CLIMB && at(node.x, top + 1, node.z)) top++
+      for (const [dx, dz] of NEIGHBOURS) {
+        const exit = { x: node.x + dx, y: top + 1, z: node.z + dz }
+        if (exit.y - node.y > 1 + 1e-4 && terrain.canStandAt(exit.x + .5, exit.z + .5, exit.y) &&
+          terrain.climb(centre, { x: exit.x + .5, y: exit.y, z: exit.z + .5 })) result.push(exit)
+      }
+    }
+    for (const [dx, dz] of NEIGHBOURS) {
+      const x = node.x + dx; const z = node.z + dz
+      if (!at(x, level - 1, z) || at(x, level, z)) continue
+      let bottom = level - 1
+      while (level - bottom < MAX_CLIMB && at(x, bottom - 1, z)) bottom--
+      if (node.y - bottom > 1 + 1e-4 && terrain.canStandAt(x + .5, z + .5, bottom) &&
+        terrain.climb(centre, { x: x + .5, y: bottom, z: z + .5 })) result.push({ x, y: bottom, z })
+    }
+    return result
   }
 
   // Every step costs at least 1, so the Manhattan heuristic stays admissible.

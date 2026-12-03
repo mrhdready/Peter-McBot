@@ -59,6 +59,8 @@ const EMPTY_ITEM = { network_id: 0, count: 0, metadata: 0, has_stack_id: false, 
 const doorKey = (p: Position) => p.x + ':' + p.y + ':' + p.z
 // pass: straight, level and edge-free, keep walking speed; corner: level turn on safe ground; stop: brake to the waypoint.
 type WaypointKind = 'pass' | 'corner' | 'stop'
+// A climb edge being walked: the shaft is the column of its lower end, the exit the waypoint beside the top.
+type Climb = { up: boolean; shaft: { x: number; z: number }; exit: Position; from: Position; to: Position }
 // True once p has passed waypoint b on the line from a to b and is still within the same row of blocks.
 function crossed (p: Target, a: Target, b: Target) {
   const lx = b.x - a.x; const lz = b.z - a.z; const length = Math.hypot(lx, lz)
@@ -336,11 +338,17 @@ export class Navigator {
       this.velocityY = delta?.y ?? (this.grounded ? -.0784 : this.velocityY)
       this.world.navigation.feetY = feet
       if (this.grounded) { this.fallFrom = feet; this.waterExit = false }
-      const landing = this.world.terrain.surfaceAt(position.x, position.z, feet + .0001, this.fallFrom - MAX_DROP)
       const water = this.world.terrain.inWater({ ...position, y: feet })
+      // On a ladder or vine the server lifts or lowers the bot slowly and resets the fall distance; that is safe ground.
+      const climbing = !water && this.world.terrain.climbableAt({ ...position, y: feet })
+      if (climbing) { this.fallFrom = feet; this.jumping = true }
+      // On a planned climb edge the server's lift, slide and rise out of the top all stay within the edge.
+      const climb = this.climbSegment()
+      const onClimb = climb !== null && this.onClimb(climb, position, feet)
+      const landing = this.world.terrain.surfaceAt(position.x, position.z, feet + .0001, this.fallFrom - MAX_DROP)
       const waterLanding = this.world.terrain.swimFeetAt(position.x, position.z, feet)
       const waterFlight = !water && this.waterExit && waterLanding !== null
-      if (!water && ((this.velocityY > .0001 && !this.jumping && !this.waterExit) || this.velocityY > JUMP_SPEED + .0001 || feet > this.fallFrom + 1.26 || (!this.grounded && (feet < this.fallFrom - MAX_DROP - .0001 || (landing === null && !waterFlight))))) {
+      if (!water && !climbing && !onClimb && ((this.velocityY > .0001 && !this.jumping && !this.waterExit) || this.velocityY > JUMP_SPEED + .0001 || feet > this.fallFrom + 1.26 || (!this.grounded && (feet < this.fallFrom - MAX_DROP - .0001 || (landing === null && !waterFlight))))) {
         log(`Unsichere Serverkorrektur: Füße ${fixed(feet)}, Fallstart ${fixed(this.fallFrom)}, vertikal ${fixed(this.velocityY)}, Boden ${this.grounded}, Sprung ${this.jumping}, Wasserausstieg ${this.waterExit}, Landung ${landing}.`)
         this.fail('Serverkorrektur verlässt den sicheren Bereich; Navigation gestoppt.')
         this.settling = false; this.neutral = false
@@ -364,14 +372,30 @@ export class Navigator {
         const waypoint = this.world.navigation.path[0]; const previous = this.previousWaypoint
         const offPath = waypoint && previous ? segmentDistance(position, previous, waypoint) : Infinity
         const height = waypoint && previous ? Math.min(Math.abs(feet - previous.y), Math.abs(feet - waypoint.y)) : Infinity
-        const keep = this.world.navigation.status === 'moving' && (this.grounded || waterFlight || (water && this.world.terrain.canFloatAt(position.x, position.z, feet))) &&
-          offPath <= CORRECTION_PATH_TOLERANCE && height <= (waterFlight ? 1.26 : water ? 1.1 : CORRECTION_HEIGHT_TOLERANCE)
+        const keep = onClimb || this.world.navigation.status === 'moving' && (this.grounded || climbing || waterFlight || (water && this.world.terrain.canFloatAt(position.x, position.z, feet))) &&
+          offPath <= CORRECTION_PATH_TOLERANCE && height <= (waterFlight || climbing ? 1.26 : water ? 1.1 : CORRECTION_HEIGHT_TOLERANCE)
         log(`Serverkorrektur: Abstand zum Weg ${fixed(offPath)}, Höhenabweichung ${fixed(height)}, ${keep ? 'übernommen' : 'Neuplanung'}`)
         if (keep) this.velocity = { x: 0, z: 0 }
         else this.replan('Serverkorrektur übernommen; Weg wird neu geplant.')
       }
     }
     return true
+  }
+
+  // The climb edge the bot is on: the previous waypoint and the next one are more than a block apart vertically (walked steps,
+  // jumps and drops never are). The shaft is the column of the lower end.
+  private climbSegment (): Climb | null {
+    const previous = this.previousWaypoint; const waypoint = this.world.navigation.path[0]
+    if (this.world.navigation.status !== 'moving' || !previous || !waypoint || Math.abs(waypoint.y - previous.y) <= 1 + 1e-4) return null
+    const up = waypoint.y > previous.y; const low = up ? previous : waypoint
+    return { up, shaft: { x: Math.floor(low.x), z: Math.floor(low.z) }, exit: up ? waypoint : previous, from: previous, to: waypoint }
+  }
+
+  // True while p is inside the climb: within the shaft and exit columns and between the two heights.
+  private onClimb (climb: Climb, p: Position, feet: number) {
+    const { from, to } = climb
+    return feet >= Math.min(from.y, to.y) - .5 && feet <= Math.max(from.y, to.y) + 1.5 &&
+      p.x >= Math.min(from.x, to.x) - 1 && p.x <= Math.max(from.x, to.x) + 1 && p.z >= Math.min(from.z, to.z) - 1 && p.z <= Math.max(from.z, to.z) + 1
   }
 
   // A blocked or unknown next waypoint makes this one a stop, so the bot brakes before the replan instead of running into it.
@@ -536,7 +560,9 @@ export class Navigator {
     const water = this.world.terrain.inWater({ ...p, y: p.y - EYE_HEIGHT })
     const damping = this.world.terrain.waterPhysicsAt({ ...p, y: p.y - EYE_HEIGHT }) ? .8 : this.grounded ? .546 : .91
     const motion = this.world.terrain.move({ x: p.x, y: p.y - EYE_HEIGHT, z: p.z }, dx, dz, jump ? JUMP_SPEED : this.velocityY, jump ? false : this.grounded, this.fallFrom)
-    if (!motion || (!water && input > 0 && Math.hypot(dx, dz) > .001 && Math.hypot(motion.dx, motion.dz) < .0001 && motion.onGround)) return false
+    // Pushing against the wall of a ladder or vine is blocked horizontally on purpose: the collision lifts the bot.
+    if (!motion || (!water && input > 0 && Math.hypot(dx, dz) > .001 && Math.hypot(motion.dx, motion.dz) < .0001 && motion.onGround &&
+      !this.world.terrain.climbableAt({ ...p, y: p.y - EYE_HEIGHT }))) return false
     if (this.allowed && !this.allowed(motion.position)) return false
     this.velocity = { x: motion.dx, z: motion.dz }; this.velocityY = motion.velocityY; this.grounded = motion.onGround
     const stillWet = this.world.terrain.inWater(motion.position)
@@ -546,6 +572,8 @@ export class Navigator {
       if (!['planning', 'moving'].includes(this.world.navigation.status)) this.session = this.world.worldSession
     }
     if (jump) this.jumping = true
+    // Climbing resets the fall distance and leaves upward momentum like a jump.
+    if (!stillWet && this.world.terrain.climbableAt(motion.position)) { this.fallFrom = motion.position.y; this.jumping = true }
     if (this.grounded) {
       if (!stillWet) this.fallFrom = motion.position.y
       this.jumping = false; this.waterExit = stillWet
@@ -643,7 +671,8 @@ export class Navigator {
     }
     const path = this.world.navigation.path
     if (!path[0]) return
-    if (!water && !this.world.canStandAt(p.x, p.z, p.y - EYE_HEIGHT) && this.world.terrain.surfaceAt(p.x, p.z, p.y - EYE_HEIGHT + .0001, this.fallFrom - MAX_DROP) === null && this.world.terrain.swimFeetAt(p.x, p.z, p.y - EYE_HEIGHT) === null) return this.fail('Aktuelle Position ist nicht mehr sicher begehbar; Navigation gestoppt.')
+    const climb = this.climbSegment()
+    if (!water && !climb && !this.world.canStandAt(p.x, p.z, p.y - EYE_HEIGHT) && !this.world.terrain.climbableAt({ ...p, y: p.y - EYE_HEIGHT }) && this.world.terrain.surfaceAt(p.x, p.z, p.y - EYE_HEIGHT + .0001, this.fallFrom - MAX_DROP) === null && this.world.terrain.swimFeetAt(p.x, p.z, p.y - EYE_HEIGHT) === null) return this.fail('Aktuelle Position ist nicht mehr sicher begehbar; Navigation gestoppt.')
     // Waypoints the bot passes through or rounds are consumed in the same tick, so it keeps sending input without a pause.
     for (;;) {
       const waypoint = path[0]
@@ -700,6 +729,18 @@ export class Navigator {
       return this.segmentFailed('Kein ausreichender Fortschritt; Navigation gestoppt.')
     }
     if (this.long) this.stepLookahead()
+    // A climb edge is driven by the shared climbing controller until the bot stands at the height of its end; the last bit to
+    // the end's centre is walked carefully like any step.
+    const edge = this.climbSegment()
+    if (edge && !(this.grounded && Math.abs(p.y - EYE_HEIGHT - waypoint.y) < .08)) {
+      const feet = { x: p.x, y: p.y - EYE_HEIGHT, z: p.z }
+      if (!this.onClimb(edge, p, feet.y)) return this.replan('Bot hat den Kletterweg verlassen.')
+      const control = this.world.terrain.climbControl(feet, this.velocity, this.grounded, edge.shaft, edge.exit, edge.up)
+      if (!control) return this.replan('Kletterweg hat keine Wand mehr zum Hochdrücken.')
+      if (control.input > 0) this.yaw = Math.atan2(-control.dirX, control.dirZ) * 180 / Math.PI
+      if (!this.move(send, control.x, control.z, control.input)) this.replan('Kletterschritt ist nicht sicher.')
+      return
+    }
     // Steps, jumps, drops and segments next to an edge keep the slow, careful approach; only safe level segments use walking speed.
     const previous = this.previousWaypoint!
     const careful = !this.grounded || Math.abs(previous.y - waypoint.y) > 1e-4 || this.nearDrop(previous) || this.nearDrop(waypoint)
