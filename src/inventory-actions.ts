@@ -2,6 +2,7 @@ import type { BotController, ChestResult, ChestStop } from './bot.js'
 import type { Position } from './state.js'
 import { WorldError } from './world.js'
 import { CHEST_CONTAINER, nextTransfer, playerContainer, shortName, type Slot, type TransferStep } from './inventory.js'
+import { jobResult, type JobReason } from './jobs.js'
 
 // A put/get run over up to MAX_CHESTS chests. `name` is the full item name; get resolves exact IDs from the registry before chest prefixes,
 // and null for "put all". `query` is what the player typed.
@@ -45,6 +46,8 @@ export class InventoryActions {
   private moved = 0
   private activity = ''
   private lastSummary = ''
+  // The scheduler's token of the running give/put/get/drop command.
+  private command: number | null = null
 
   constructor (private bot: BotController, private reach: number) {}
 
@@ -58,9 +61,15 @@ export class InventoryActions {
     this.report(text)
   }
 
-  private complete () { this.busy = false }
+  // Ends the command with the last summary; `reason` says why it ended early.
+  private complete (reason: JobReason = 'finished', message = this.lastSummary || this.activity) {
+    if (!this.busy) return
+    this.busy = false
+    const command = this.command; this.command = null
+    this.bot.jobs.finishCommand(command, jobResult(reason, message, { moved: this.moved }))
+  }
 
-  private begin (action: 'put' | 'get' | 'drop' | 'give', item: string, count: number | null, report = (_text: string) => {}) {
+  private begin (action: 'put' | 'get' | 'drop' | 'give', item: string, count: number | null, report = (_text: string) => {}, player = 'Web-UI') {
     if (this.busy) throw new WorldError('Es läuft bereits eine Inventaraktion.', 409)
     if (this.bot.state.status !== 'spawned' || !this.bot.state.position) throw new WorldError('Bot ist nicht verbunden.', 409)
     if (!this.bot.state.inventory.known) throw new WorldError('Mein Inventar ist noch unbekannt.', 409)
@@ -68,14 +77,15 @@ export class InventoryActions {
     this.busy = true; this.action = action; this.item = item; this.requested = count; this.moved = 0
     this.activity = action === 'give' ? 'Übergabe an Spieler läuft …' : action === 'drop' ? 'Abwerfen läuft …' : 'Suche nahe Kisten …'
     this.lastSummary = ''
-    this.bot.sleep.manualWork(); this.bot.farm.pause(); this.bot.lumberjack.pause(); this.bot.collector.pause(); this.bot.cook.pause(); this.bot.breeder.pause()
+    this.bot.sleep.manualWork()
+    this.command = this.bot.jobs.beginCommand(action, player)
   }
 
-  beginGive (item: string, count: number | null) { this.begin('give', item, count) }
+  beginGive (item: string, count: number | null, player = '') { this.begin('give', item, count, undefined, player) }
 
-  finishGive (message: string, moved = 0) {
+  finishGive (message: string, moved = 0, reason: JobReason = 'finished') {
     if (!this.busy || this.action !== 'give') return
-    this.moved = moved; this.say(message); this.complete()
+    this.moved = moved; this.say(message); this.complete(reason)
   }
 
   /** Starts a UI action; null means all of this item, never the whole inventory. */
@@ -103,22 +113,22 @@ export class InventoryActions {
     void this.bot.dropItems(name, requested ?? 2304).then(dropped => {
       this.moved = dropped
       this.say(requested !== null && dropped < requested ? `Nur ${dropped} von ${requested} ${shortName(name)} abgeworfen.` : `${dropped} ${shortName(name)} abgeworfen.`)
-    }, (error: unknown) => this.say('Abwerfen fehlgeschlagen: ' + (error instanceof Error ? error.message : String(error))))
+    }, (error: unknown) => { this.say('Abwerfen fehlgeschlagen: ' + (error instanceof Error ? error.message : String(error))); this.complete('inventory_error') })
       .finally(() => this.complete())
   }
 
   async transfer (base: Pick<ChestRun, 'player' | 'mode' | 'all' | 'query' | 'name' | 'requested'>, report?: (text: string) => void) {
-    this.begin(base.mode, base.query, base.requested, report)
+    this.begin(base.mode, base.query, base.requested, report, base.player)
     this.search = new AbortController()
     try { await this.startChestRun(base) }
-    catch (error) { this.search = null; this.complete(); throw error }
+    catch (error) { this.search = null; this.complete('error'); throw error }
   }
 
   /** Stops a search immediately; an open chest settles its pending transfer before reporting. */
   cancel () {
     if (this.search) {
       this.search.abort(); this.search = null
-      this.say('Abgebrochen. 0 Gegenstände bewegt.'); this.complete()
+      this.say('Abgebrochen. 0 Gegenstände bewegt.'); this.complete('stopped')
     }
     if (this.chestRun && !this.bot.chestBusy) this.finishChestRun(this.chestRun, 'Abgebrochen.')
   }
@@ -164,7 +174,7 @@ export class InventoryActions {
     const best = chestStandSpot(this.bot.state, chest, p)
     if (!best) { log(`[chest] Kein Standplatz an (${chest.x}, ${chest.y}, ${chest.z}); nächste Kiste.`); return this.nextChest(run) }
     run.candidates.unshift(chest)
-    if (!this.bot.enqueue({ type: 'navigate', x: best.x, z: best.z, origin: { player: run.player, label: `Kiste ${chest.x} ${chest.y} ${chest.z}`, chest: run.token } })) {
+    if (!this.bot.enqueue({ type: 'navigate', x: best.x, z: best.z, origin: { player: run.player, label: `Kiste ${chest.x} ${chest.y} ${chest.z}`, job: { id: 'chest', token: run.token } } })) {
       return this.finishChestRun(run, 'Ich bin gerade beschäftigt, versuch es gleich nochmal.')
     }
   }
@@ -239,8 +249,8 @@ export class InventoryActions {
   private finishChestRun (run: ChestRun, reason?: string, summarize = true) {
     if (this.chestRun !== run) return
     this.chestRun = null
-    this.complete()
-    if (!summarize) { log(`[chest] Ende: ${reason}`); return this.say(reason ?? '') }
+    const code: JobReason = reason?.startsWith('Abgebrochen') ? 'stopped' : !run.opened ? 'unreachable' : reason ? 'error' : 'finished'
+    if (!summarize) { log(`[chest] Ende: ${reason}`); this.complete(code, reason ?? ''); return this.say(reason ?? '') }
     const item = run.name ? shortName(run.name) : run.query
     const chests = chestLabel(run.opened)
     let summary: string
@@ -255,7 +265,9 @@ export class InventoryActions {
     else if (run.requested !== null && run.moved < run.requested) summary = `Nur ${run.moved} von ${run.requested} ${item} geholt (${chests} durchsucht).`
     else summary = `${run.moved} ${item} aus ${chests} geholt.`
     log(`[chest] Ende: ${summary}${reason ? ' (' + reason + ')' : ''}`)
-    this.say(reason ? `${reason} ${summary}` : summary)
+    const text = reason ? `${reason} ${summary}` : summary
+    this.complete(code, text)
+    this.say(text)
   }
 
 }

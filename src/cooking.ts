@@ -1,5 +1,6 @@
 import type { Command } from './bot.js'
-import { FARM_RADIUS, PAUSE_MS, type FarmAnchor } from './farming.js'
+import { FARM_RADIUS, type FarmAnchor } from './farming.js'
+import { jobResult, type JobReason, type JobResult, type ModeJob, type SuspendReason } from './jobs.js'
 import { playerContainer, shortName, type Move, type StackResponse } from './inventory.js'
 import { nearestDrop, dropColumn, PICKUP_MS } from './item-collection.js'
 import type { Navigator } from './navigation.js'
@@ -21,19 +22,19 @@ type Send = (name: string, params: unknown) => void
 type Host = {
   readonly state: WorldState; readonly reach: number; readonly navigator: Pick<Navigator, 'lookAt' | 'clickBlock'>
   now (): number; entityId (): unknown; enqueue (command: Command): boolean
-  activate (): void; stopNavigation (): void; publish (): void
+  activate (): void; stopNavigation (): void; publish (): void; holdUntil? (): number | null
 }
 type Phase = 'scan' | 'fire' | 'walkFire' | 'walkDrop' | 'pickup' | 'opening' | 'moving' | 'moveWait' | 'equip' | 'click' | 'confirm'
 
 /** One server-confirmed action at a time, driven by the bot's heartbeat. */
-export class Cook {
+export class Cook implements ModeJob {
   onReport: (text: string) => void = text => console.log('[cook] ' + text)
+  onEnded: (result: JobResult) => void = result => console.log('[cook] ' + result.message)
+  private suspended = new Set<SuspendReason>()
   private enabled = false
   private anchor: FarmAnchor | null = null
   private activity = 'Aus'
   private lastSummary: string | null = null
-  private pausedUntil = 0
-  private sleeping = false
   private phase: Phase = 'scan'
   private fire: Position | null = null
   private candidates: Position[] = []
@@ -75,45 +76,48 @@ export class Cook {
     if (Math.hypot(anchor.x - p.x, anchor.z - p.z) > this.host.reach) return `${anchor.label} ist zu weit weg.`
     this.cancel(); this.host.activate()
     this.enabled = true; this.anchor = { ...anchor }; this.fire = null; this.candidates = []; this.searched = false; this.dimension = this.host.state.dimension
-    this.pausedUntil = 0; this.placed = 0; this.collected = 0; this.lastSummary = null
+    this.placed = 0; this.collected = 0; this.lastSummary = null
     this.pickupCounts.clear()
     this.setActivity('Sucht Lagerfeuer'); this.onReport(`Koch an: ${anchor.label}, Radius ${this.radius}.`)
     return null
   }
-  off (reason: string | null = null) {
+  off (reason: string | null = null, code: JobReason = 'manual') {
     if (!this.enabled) return false
     const warning = this.fire ? ' Eventuell noch aufgelegte Lebensmittel bleiben liegen.' : ''
     this.enabled = false; this.cancel(); this.fire = null; this.setActivity('Aus')
     this.lastSummary = `Koch beendet: ${reason ?? 'manuell'}; ${this.placed} aufgelegt, ${this.collected} eingesammelt.${warning}`
-    this.onReport(this.lastSummary); this.host.publish()
+    this.onEnded(jobResult(code, this.lastSummary, { placed: this.placed, collected: this.collected })); this.host.publish()
     return true
   }
-  pause () {
-    if (!this.enabled) return
-    this.cancel(); this.pausedUntil = this.host.now() + PAUSE_MS; this.host.publish()
+  get on () { return this.enabled }
+  interruptible () { return !this.inventoryBusy }
+  private get paused () { return this.suspended.size > 0 }
+  suspend (reason: SuspendReason) {
+    if (this.suspended.has(reason)) return
+    this.suspended.add(reason)
+    if (this.suspended.size === 1 && (reason === 'sleep' || this.enabled)) { this.cancel(); this.host.publish() }
   }
-  suspendForSleep (pause: boolean) { this.sleeping = pause; if (pause) this.cancel() }
+  resume (reason: SuspendReason) { if (this.suspended.delete(reason) && !this.suspended.size) this.host.publish() }
   disconnected () { this.cancel(); this.window = null; this.opening = false; this.closing = false }
   acceptsNavigation (token: number) { return this.enabled && this.navToken === token && ['walkFire', 'walkDrop'].includes(this.phase) }
-  exactNavigation (token: number) { return this.acceptsNavigation(token) }
   navigationEnded (token: number, status: string) { if (this.acceptsNavigation(token)) this.navEnd = status }
   inventoryOpened (windowId: string | number, windowType: unknown) {
     if (!this.opening || (windowType !== 'inventory' && windowType !== -1)) return
     this.window = { windowId, windowType }; this.opening = false
-    if (this.phase !== 'opening' || !this.enabled || this.sleeping || this.host.now() < this.pausedUntil) this.closing = true
+    if (this.phase !== 'opening' || !this.enabled || this.paused) this.closing = true
   }
   inventoryClosed (windowId: string | number) {
     if (this.window?.windowId === windowId) {
       this.window = null
-      if (['moving', 'moveWait'].includes(this.phase)) this.off('Inventarfenster unerwartet geschlossen')
+      if (['moving', 'moveWait'].includes(this.phase)) this.off('Inventarfenster unerwartet geschlossen', 'inventory_error')
     }
   }
   pickedUp (item: { name: string; count: number; position: Position }) {
-    if (this.enabled && !this.sleeping && this.host.now() >= this.pausedUntil && this.nearFire(item.position)) this.recordPickup(item.name, item.count, 'entities')
+    if (this.enabled && !this.paused && this.nearFire(item.position)) this.recordPickup(item.name, item.count, 'entities')
   }
   inventoryPickedUp (name: string, count: number) {
     const p = this.host.state.position
-    if (this.enabled && !this.sleeping && this.host.now() >= this.pausedUntil && p && this.nearFire({ ...p, y: p.y - 1.62 })) this.recordPickup(name, count, 'inventory')
+    if (this.enabled && !this.paused && p && this.nearFire({ ...p, y: p.y - 1.62 })) this.recordPickup(name, count, 'inventory')
   }
   private recordPickup (name: string, count: number, source: 'entities' | 'inventory') {
     name = shortName(name)
@@ -126,10 +130,10 @@ export class Cook {
     this.host.publish()
   }
   status () {
-    const paused = this.enabled && this.host.now() < this.pausedUntil
+    const paused = this.enabled && this.suspended.has('command')
     return { enabled: this.enabled, anchor: this.anchor && { ...this.anchor }, radius: this.radius,
-      activity: !this.enabled ? 'Aus' : this.sleeping ? 'Pausiert (Schlafen)' : this.host.state.status !== 'spawned' ? 'Wartet auf Verbindung' : paused ? 'Pausiert (Chat-Befehl)' : this.activity,
-      pausedUntil: paused ? this.pausedUntil : null, lastSummary: this.lastSummary,
+      activity: !this.enabled ? 'Aus' : this.suspended.has('sleep') ? 'Pausiert (Schlafen)' : this.host.state.status !== 'spawned' ? 'Wartet auf Verbindung' : paused ? 'Pausiert (Chat-Befehl)' : this.activity,
+      pausedUntil: paused ? this.host.holdUntil?.() ?? null : null, lastSummary: this.lastSummary,
       fire: this.fire && { ...this.fire }, placed: this.placed, collected: this.collected }
   }
 
@@ -140,8 +144,8 @@ export class Cook {
     }
     const state = this.host.state; const now = this.host.now(); const p = state.position
     if (this.opening && now >= this.deadline) this.opening = false
-    if (!this.enabled || this.sleeping || now < this.pausedUntil || state.status !== 'spawned' || !p) return
-    if (state.dimension !== this.dimension) { this.off('Dimension gewechselt'); return }
+    if (!this.enabled || this.paused || state.status !== 'spawned' || !p) return
+    if (state.dimension !== this.dimension) { this.off('Dimension gewechselt', 'world_changed'); return }
     if (!state.inventory.known) { this.waitForData('Inventardaten fehlen'); return }
     if (['walkFire', 'walkDrop'].includes(this.phase)) {
       if (this.phase === 'walkDrop' && !this.currentDrop()) { this.cancel(); return }
@@ -174,7 +178,7 @@ export class Cook {
     }
     const fire = this.fire && state.campfireAt(this.fire)
     if (!fire) { this.waitForData('Lagerfeuerdaten fehlen oder das Feuer wurde entfernt'); return }
-    if (!fire.lit) { this.off('Lagerfeuer ist erloschen'); return }
+    if (!fire.lit) { this.off('Lagerfeuer ist erloschen', 'fire_out'); return }
     if (fire.occupied === null) { this.waitForData('Lagerfeuerbelegung unbekannt'); return }
     this.unknownSince = null
     if (fire.revision !== this.fireRevision) {
@@ -183,11 +187,11 @@ export class Cook {
     }
     if (this.phase === 'opening') {
       if (this.window) this.phase = 'moving'
-      else if (now >= this.deadline) this.off('Inventarfenster wurde nicht geöffnet')
+      else if (now >= this.deadline) this.off('Inventarfenster wurde nicht geöffnet', 'inventory_error')
       return
     }
     if (this.phase === 'moving') {
-      if (!this.window || !this.move) { this.off('Inventar ist nicht bereit'); return }
+      if (!this.window || !this.move) { this.off('Inventar ist nicht bereit', 'inventory_error'); return }
       this.phase = 'moveWait'; this.moveResult = undefined; this.deadline = now + ACTION_MS
       const token = this.token
       const result = this.swap ? state.inventory.swap(send, this.move, now) : state.inventory.place(send, this.move, now)
@@ -197,16 +201,16 @@ export class Cook {
     if (this.phase === 'moveWait') {
       if (this.moveResult === undefined && now < this.deadline) return
       this.closing = true
-      if (!this.moveResult || !['ok', 0].includes(this.moveResult.status!)) { this.off('Hotbar-Umlagerung nicht bestätigt'); return }
+      if (!this.moveResult || !['ok', 0].includes(this.moveResult.status!)) { this.off('Hotbar-Umlagerung nicht bestätigt', 'inventory_error'); return }
       this.phase = 'fire'; return
     }
     if (this.phase === 'equip') { if (now < this.deadline) return; this.phase = 'click' }
     if (this.phase === 'click') {
       const slot = state.inventory.slotList()[this.selectedSlot]
       if (!slot || shortName(slot.name) !== this.ingredient || fire.occupied >= 4) { this.phase = 'fire'; return }
-      if (!this.canInteract()) { this.off('Lagerfeuer ist nicht sicher erreichbar'); return }
+      if (!this.canInteract()) { this.off('Lagerfeuer ist nicht sicher erreichbar', 'unreachable'); return }
       const runtime = state.blockRuntimeIdAt(this.fire!.x, this.fire!.y, this.fire!.z)
-      if (runtime === null) { this.off('Lagerfeuerdaten fehlen'); return }
+      if (runtime === null) { this.off('Lagerfeuerdaten fehlen', 'data_missing'); return }
       this.beforeCount = this.count(this.ingredient!); this.beforeRevision = fire.revision
       this.host.navigator.clickBlock(send, this.fire!, runtime, state.inventory.packetItem(this.selectedSlot), { hotbarSlot: this.selectedSlot, face: 1, clickPos: { x: .5, y: .4375, z: .5 } })
       this.host.navigator.lookAt(send, this.look())
@@ -216,12 +220,12 @@ export class Cook {
       if (this.count(this.ingredient!) < this.beforeCount && fire.revision > this.beforeRevision) {
         this.placed++; this.lastProgress = now; this.phase = 'fire'
       } else {
-        if (now >= this.deadline) this.off('Auflegen nicht durch Inventar und Feuerbelegung bestätigt')
+        if (now >= this.deadline) this.off('Auflegen nicht durch Inventar und Feuerbelegung bestätigt', 'inventory_error')
         return
       }
     }
     if (this.phase !== 'fire') return
-    if (!state.inventory.slotList().some(slot => slot === null)) { this.off('Inventar voll'); return }
+    if (!state.inventory.slotList().some(slot => slot === null)) { this.off('Inventar voll', 'inventory_full'); return }
     const drop = nearestDrop(state, (_, item) => this.nearFire(item.position) && COOKED.has(shortName(item.name)))
     if (drop) {
       this.emptySince = null
@@ -233,14 +237,14 @@ export class Cook {
     if (ingredientSlot < 0 && fire.occupied === 0) {
       // Give the item-entity packets following the empty block-entity update time to arrive.
       this.emptySince ??= now; this.setActivity('Prüft auf fertige Lebensmittel')
-      if (now - this.emptySince >= PICKUP_MS) { this.fire = null; this.off('Fertig: keine garbaren Zutaten mehr und Lagerfeuer leer') }
+      if (now - this.emptySince >= PICKUP_MS) { this.fire = null; this.off('Fertig: keine garbaren Zutaten mehr und Lagerfeuer leer', 'finished') }
       return
     }
     this.emptySince = null
     if (ingredientSlot >= 0 && fire.occupied < 4) {
       if (!this.canInteract()) {
         const stand = this.standFor(this.fire!)
-        if (!stand) { this.off('Lagerfeuer ist nicht sicher erreichbar'); return }
+        if (!stand) { this.off('Lagerfeuer ist nicht sicher erreichbar', 'unreachable'); return }
         this.walk(stand, 'walkFire', 'Lagerfeuer'); return
       }
       if (ingredientSlot >= 9) {
@@ -259,7 +263,7 @@ export class Cook {
     }
     this.setActivity(`Wartet auf Grillgut (${fire.occupied}/4)`)
     this.host.navigator.lookAt(send, this.look())
-    if (now - this.lastProgress >= 90000) this.off('Kein Garfortschritt bestätigt')
+    if (now - this.lastProgress >= 90000) this.off('Kein Garfortschritt bestätigt', 'no_progress')
   }
 
   private scan () {
@@ -276,7 +280,7 @@ export class Cook {
     }, error => {
       if (this.token !== token) return
       this.search = null
-      this.off('Lagerfeuersuche fehlgeschlagen: ' + (error instanceof Error ? error.message : String(error)))
+      this.off('Lagerfeuersuche fehlgeschlagen: ' + (error instanceof Error ? error.message : String(error)), 'error')
     })
   }
   private tryFire () {
@@ -287,7 +291,7 @@ export class Cook {
       this.fire = fire; this.lastProgress = this.host.now(); this.unknownSince = null
       this.walk(stand, 'walkFire', 'Lagerfeuer'); return
     }
-    this.off('Kein erreichbares brennendes Lagerfeuer im geladenen Arbeitsbereich')
+    this.off('Kein erreichbares brennendes Lagerfeuer im geladenen Arbeitsbereich', 'no_fire')
   }
   private standFor (fire: Position, p = this.host.state.position!) {
     const state = this.host.state
@@ -306,23 +310,23 @@ export class Cook {
     const item = this.currentDrop()
     if (!item) { this.cancel(); return }
     this.host.stopNavigation()
-    if (!this.host.state.inventory.slotList().some(slot => slot === null)) { this.off('Inventar voll'); return }
+    if (!this.host.state.inventory.slotList().some(slot => slot === null)) { this.off('Inventar voll', 'inventory_full'); return }
     if (this.targetDrop!.attempts >= PICKUP_ATTEMPTS) {
       console.log('[cook] pickup-unconfirmed ' + JSON.stringify({ id: this.targetDrop!.id, item, bot: this.host.state.position, server: this.host.state.lastServerPosition, inventoryCount: this.count(shortName(item.name)), collected: this.collected, navigation: this.host.state.navigation.message }))
-      this.off('Fertige Lebensmittel konnten nicht eingesammelt werden'); return
+      this.off('Fertige Lebensmittel konnten nicht eingesammelt werden', 'pickup_failed'); return
     }
     const column = dropColumn(item)
     const y = this.host.state.terrain.surfaceAt(column.x + .5, column.z + .5, item.position.y + 1, item.position.y - 1)
     // A cooking stand can be on the wrong side of the fire for a drop at its far edge.
     const target = y === null ? this.standFor(this.fire!, { ...item.position, y: item.position.y + 1.62 }) : { ...column, y }
-    if (!target) { this.off('Kein sicherer Sammelplatz am Lagerfeuer'); return }
+    if (!target) { this.off('Kein sicherer Sammelplatz am Lagerfeuer', 'unreachable'); return }
     this.targetDrop!.attempts++; this.targetDrop!.position = { ...item.position }
     this.walk(target, 'walkDrop', 'Fertiges Essen')
   }
   private walk (target: Target, phase: 'walkFire' | 'walkDrop', label: string) {
     this.phase = phase; this.navEnd = null; this.deadline = this.host.now() + 130000
     this.setActivity(phase === 'walkFire' ? 'Läuft zum Lagerfeuer' : 'Sammelt fertige Lebensmittel')
-    if (!this.host.enqueue({ type: 'navigate', ...target, origin: { player: '', label, cook: ++this.navToken } })) this.off('Navigation konnte nicht gestartet werden')
+    if (!this.host.enqueue({ type: 'navigate', ...target, origin: { player: '', label, job: { id: 'cook', token: ++this.navToken }, exactY: true } })) this.off('Navigation konnte nicht gestartet werden', 'navigation_failed')
   }
   private look () { return { x: this.fire!.x + .5, y: this.fire!.y + .4375, z: this.fire!.z + .5 } }
   private canInteract () {
@@ -334,7 +338,7 @@ export class Cook {
   private count (name: string) { return this.host.state.inventory.slotList().reduce((sum, slot) => sum + (slot && shortName(slot.name) === name ? slot.count : 0), 0) }
   private waitForData (reason: string) {
     this.unknownSince ??= this.host.now(); this.setActivity('Wartet: ' + reason)
-    if (this.host.now() - this.unknownSince >= DATA_MS) this.off(reason + ' (Zeitüberschreitung)')
+    if (this.host.now() - this.unknownSince >= DATA_MS) this.off(reason + ' (Zeitüberschreitung)', 'data_missing')
   }
   private cancel () {
     this.token++; this.navToken++; this.search?.abort(); this.search = null

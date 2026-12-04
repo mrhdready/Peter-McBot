@@ -530,7 +530,7 @@ test('a double chest counts once; a chest out of reach is walked to without an a
 })
 
 test('farming on/once/off and status via chat; places as anchor, reach check, stop switches it off, other commands pause it', async t => {
-  const { bot, places, said, command } = setup(t)
+  const { bot, places, said, command, advance } = setup(t)
   await places.add({ name: 'Feld', icon: 'farm', x: 4, z: 2, dimension: 0 })
   await places.add({ name: 'Ferne', icon: 'star', x: 500, z: 0, dimension: 0 })
   await command('Peter Bot farming')
@@ -551,11 +551,14 @@ test('farming on/once/off and status via chat; places as anchor, reach check, st
   assert.deepEqual(bot.farm.status().anchor, { x: 4.5, z: 2.5, label: 'Feld' })
   await command('Peter Bot farming')
   assert.equal(said().at(-1), 'Farming an bei Feld (Radius 24): Startet.')
-  // Moving commands pause farming for a minute; harmless ones do not.
+  // Moving commands become scheduler commands and pause farming; harmless ones do not.
   await command('Peter Bot inventory')
+  advance(50)
   assert.equal(bot.farm.status().pausedUntil, null)
-  await command('Peter Bot come')
-  assert.ok(bot.farm.status().pausedUntil > 0)
+  assert.notEqual(bot.farm.status().activity, 'Pausiert (Chat-Befehl)')
+  await command('Peter Bot go feld')
+  advance(50)
+  assert.deepEqual(bot.jobs.snapshot().command, { id: 'navigate', player: 'Alex' })
   assert.equal(bot.farm.status().activity, 'Pausiert (Chat-Befehl)')
   await command('Peter Bot stop')
   assert.equal(said().at(-1), 'Farming aus (Stopp).')
@@ -569,7 +572,8 @@ test('farming on/once/off and status via chat; places as anchor, reach check, st
 
 
 test('collect starts all or one exact item, replaces the anchor/filter, pauses for manual commands and stops', async t => {
-  const { bot, command, said } = setup(t)
+  const { bot, client, command, said, advance } = setup(t)
+  client.emit('add_player', { runtime_id: 20n, unique_id: 200n, uuid: 'u-alex', username: 'Alex', position: { x: 7.5, y: 72.62, z: .5 } })
   await command('Peter Bot collect')
   assert.equal(bot.collector.status().enabled, true)
   assert.equal(bot.collector.status().item, null)
@@ -581,6 +585,7 @@ test('collect starts all or one exact item, replaces the anchor/filter, pauses f
   assert.match(said().at(-1), /Ungültige Item-ID/)
   assert.equal(bot.collector.status().item, 'wheat')
   await command('Peter Bot come')
+  advance(50)
   assert.match(bot.collector.status().activity, /Pausiert/)
   await command('Peter Bot collect off')
   assert.equal(bot.collector.status().enabled, false)
@@ -776,7 +781,8 @@ test('unacknowledged inventory opening times out without a drop and a new reques
 
 
 test('cook and koch support status, named anchors, manual pause and stop', async t => {
-  const {bot,command,said,places} = setup(t)
+  const {bot,client,command,said,places,advance} = setup(t)
+  client.emit('add_player', { runtime_id: 20n, unique_id: 200n, uuid: 'u-alex', username: 'Alex', position: { x: 7.5, y: 72.62, z: .5 } })
   await places.add({name:'Küche',x:3,z:2,dimension:0,icon:'home'})
   await command('Peter Bot cook on Küche')
   assert.equal(bot.cook.status().enabled, true)
@@ -784,6 +790,7 @@ test('cook and koch support status, named anchors, manual pause and stop', async
   await command('Peter Bot cook')
   assert.match(said().at(-1), /Koch:/)
   await command('Peter Bot come')
+  advance(50)
   assert.match(bot.cook.status().activity, /Pausiert/)
   await command('Peter Bot koch off')
   assert.equal(bot.cook.status().enabled, false)

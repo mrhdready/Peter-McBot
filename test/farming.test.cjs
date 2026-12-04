@@ -4,6 +4,7 @@ const { EventEmitter } = require('node:events')
 const { BotController } = require('../dist/bot.js')
 const { readConfig } = require('../dist/config.js')
 const { Terrain } = require('../dist/terrain.js')
+const { HOLD_MS } = require('../dist/jobs.js')
 
 const config = readConfig({ BEDROCK_HOST: 'localhost', BOT_NAME: 'Peter Bot' })
 const key = (x, y, z) => x + ':' + y + ':' + z
@@ -118,6 +119,7 @@ function setup (t, { inventory = [item(300, 5, 11)], openInventory = true, moveS
   }
   const reports = []
   bot.farm.onReport = text => reports.push(text)
+  bot.jobs.onEnded = (id, result) => { if (id === 'farm') reports.push(result.message) }
   // Runs ticks until `done` holds (or `limit` ticks passed); each tick lets the farm loop's promises settle.
   const run = async (done = () => false, limit = 2000) => {
     for (let i = 0; i < limit && !done(); i++) { time += 50; bot.step(); await flush() }
@@ -169,7 +171,7 @@ test('without seed a harvested spot stays empty and is reported once; the summar
   assert.equal(client.sent.filter(([name]) => name === 'inventory_transaction').length, 0)
 })
 
-test('rounds repeat every 30 s; a chat pause delays the next one by a minute; UI navigation and stop switch farming off, chat targets do not', async t => {
+test('rounds repeat every 30 s; a chat command holds the next one until 30 s after it; UI navigation and stop switch farming off, chat targets do not', async t => {
   const { bot, reports, run, scans, now } = setup(t)
   bot.farm.start({ x: .5, z: .5, label: 'Bot' })
   assert.ok(await run(() => scans() === 1 && bot.farm.status().activity === 'Wartet auf reife Pflanzen', 20))
@@ -177,11 +179,15 @@ test('rounds repeat every 30 s; a chat pause delays the next one by a minute; UI
   await run(() => now() - first >= 29000)
   assert.equal(scans(), 1)
   assert.ok(await run(() => scans() === 2, 60))
-  bot.farm.pause()
+  // A short chat target: farming waits while the bot walks, and the hold time starts on arrival.
+  bot.enqueue({ type: 'navigate', x: 2, z: 0, origin: { player: 'Alex', label: 'Alex' } })
+  await run(undefined, 1)
   assert.equal(bot.farm.status().activity, 'Pausiert (Chat-Befehl)')
+  assert.ok(await run(() => bot.state.navigation.status === 'arrived', 100))
+  assert.ok(await run(() => bot.farm.status().pausedUntil !== null, 5))
   const paused = now()
-  await run(() => now() - paused >= 59000)
-  assert.equal(scans(), 2, 'No round during the pause')
+  await run(() => now() - paused >= HOLD_MS - 1000)
+  assert.equal(scans(), 2, 'No round during the hold time')
   assert.ok(await run(() => scans() === 3, 60))
   bot.enqueue({ type: 'navigate', x: 3, z: 3, origin: { player: 'Alex', label: 'Alex' } })
   await run(undefined, 1)
@@ -506,13 +512,13 @@ test('sleep suspension preserves a harvested cluster and replants once after res
   crops.set(key(1, 71, 0), { kind: 'wheat', growth: 7 })
   bot.farm.start({ x: .5, z: .5, label: 'Basis' }, true)
   assert.ok(await run(() => !crops.has(key(1, 71, 0))), 'Crop is harvested before the pause')
-  bot.farm.suspendForSleep(true)
+  bot.farm.suspend('sleep')
   const sent = client.sent.length
   await run(() => false, 400)
   assert.equal(client.sent.length, sent, 'The paused round emits no work packets')
   assert.equal(bot.farm.status().activity, 'Pausiert (Schlafen)')
   bot.state.position = { x: 8.5, y: 72.62, z: .5 }
-  bot.farm.suspendForSleep(false)
+  bot.farm.resume('sleep')
   assert.ok(await run(() => !bot.farm.status().enabled))
   assert.equal(crops.get(key(1, 71, 0))?.growth, 0)
   assert.equal(client.sent.filter(([name, p]) => name === 'inventory_transaction' && p.transaction?.transaction_data?.held_item?.network_id === 300).length, 1)
@@ -613,7 +619,7 @@ test('stopping cancels queued lumberjack navigation and other jobs exclude it', 
   bot.farm.start({x:.5,z:.5,label:'Farm'})
   bot.lumberjack.start({x:.5,z:.5,label:'Basis'})
   assert.equal(bot.farm.status().enabled,false)
-  await run(() => bot.commands.some(command => command.origin?.lumberjack !== undefined))
+  await run(() => bot.commands.some(command => command.origin?.job?.id === 'lumberjack'))
   bot.lumberjack.off()
   await run(() => false,100)
   assert.ok(crops.has(key(8,72,0)))
@@ -627,11 +633,11 @@ test('lumberjack pauses for sleep and chat, resumes after reconnect, and stops o
   const {bot,client,clients,crops,run} = setup(t)
   for (const y of [71,72]) crops.set(key(2,y,0),{kind:'bamboo',growth:0})
   bot.lumberjack.start({x:.5,z:.5,label:'Basis'})
-  bot.lumberjack.suspendForSleep(true)
+  bot.lumberjack.suspend('sleep')
   await run(() => false,50)
   assert.ok(crops.has(key(2,72,0)))
-  bot.lumberjack.suspendForSleep(false)
-  bot.lumberjack.pause()
+  bot.lumberjack.resume('sleep')
+  bot.jobs.beginCommand('navigate', 'Alex')
   await run(() => false,50)
   assert.ok(crops.has(key(2,72,0)))
   client.emit('close')

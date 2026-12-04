@@ -80,6 +80,7 @@ function setup (t, { count = 6, occupied = 0, main = false, fullHotbar = false, 
   }
   bot.enqueue('connect'); bot.step(); spawn()
   bot.cook.onReport = text => reports.push(text)
+  bot.jobs.onEnded = (id, result) => { if (id === 'cook') reports.push(result.message) }
   const tick = async (ms = 50) => { now += ms; bot.step(); await new Promise(resolve => setImmediate(resolve)) }
   const run = async (done, limit = 1800) => {
     for (let i = 0; i < limit && !done(); i++) await tick()
@@ -182,11 +183,11 @@ test('full inventory and missing click acknowledgements stop without repeated pl
 test('pause, sleep and reconnect retain the managed fire and resume by collecting food first', async t => {
   const s = setup(t, { count: 1 })
   s.start(); await s.run(() => s.clicks.length === 1)
-  s.bot.cook.pause(); s.finish()
+  s.bot.cook.suspend('command'); s.finish()
   await s.tick(59000); assert.equal(s.bot.cook.status().collected, 0)
-  s.bot.cook.suspendForSleep(true); await s.tick(2000)
+  s.bot.cook.resume('command'); s.bot.cook.suspend('sleep'); await s.tick(2000)
   assert.equal(s.bot.cook.status().collected, 0)
-  s.bot.cook.suspendForSleep(false)
+  s.bot.cook.resume('sleep')
   s.clients[0].emit('close'); assert.equal(s.bot.cook.status().enabled, true)
   await s.tick(1000); s.spawn(); s.drop('after-reconnect')
   await s.run(() => !s.bot.cook.status().enabled)
@@ -197,10 +198,10 @@ test('pause, sleep and reconnect retain the managed fire and resume by collectin
 test('starting another job, UI navigation and stop invalidate queued cook navigation', async t => {
   const s = setup(t)
   s.start(); await s.tick()
-  assert.equal(s.bot.commands[0].origin.cook !== undefined, true)
+  assert.equal(s.bot.commands[0].origin.job?.id === 'cook', true)
   s.bot.collector.start({ x: .5, z: .5, label: 'Basis' })
   assert.equal(s.bot.cook.status().enabled, false)
-  assert.ok(s.bot.commands.every(command => !command.origin?.cook))
+  assert.ok(s.bot.commands.every(command => command.origin?.job?.id !== 'cook'))
   s.start(); assert.equal(s.bot.collector.status().enabled, false)
   s.bot.farm.start({ x: .5, z: .5, label: 'Feld' })
   assert.equal(s.bot.cook.status().enabled, false)
@@ -339,7 +340,7 @@ test('cook counts credited inventory quantities once regardless of pickup packet
 test('world-to-inventory transfers while paused do not count as cook pickups', async t => {
   const s = setup(t, {count:0,occupied:1})
   s.start(); await s.run(() => s.bot.cook.status().activity.startsWith('Wartet auf Grillgut'))
-  s.bot.cook.pause()
+  s.bot.cook.suspend('command')
   s.clients[0].emit('inventory_transaction', {transaction:{actions:pickupActions(3)}})
   assert.equal(s.bot.cook.status().collected, 0)
 })

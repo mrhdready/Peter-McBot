@@ -38,6 +38,8 @@ export class ChatCommands {
     bot.collector.onReport = text => this.say(text)
     bot.cook.onReport = text => this.say(text)
     bot.breeder.onReport = text => this.say(text)
+    // A mode's end is announced from its result; commands report through their own replies (navigation end, chest summary).
+    bot.jobs.onEnded = (id, result, player) => { if (player === null) this.say(result.message) }
   }
 
   async handle (sender: string, message: string) {
@@ -53,14 +55,14 @@ export class ChatCommands {
     try {
       switch (word.toLowerCase()) {
         case 'hallo': case 'hi': case 'hey': return this.say(`Hallo ${sender}!`)
-        // Commands that move the bot or use a chest pause farming; it resumes a minute after the last one.
-        case 'go': this.bot.farm.pause(); this.bot.lumberjack.pause(); this.bot.collector.pause(); this.bot.cook.pause(); this.bot.breeder.pause(); return await this.go(sender, argument)
-        case 'come': this.bot.farm.pause(); this.bot.lumberjack.pause(); this.bot.collector.pause(); this.bot.cook.pause(); this.bot.breeder.pause(); return this.come(sender)
+        // Commands that move the bot or use a chest become scheduler commands: the mode waits until 30 s after them.
+        case 'go': return await this.go(sender, argument)
+        case 'come': return this.come(sender)
         case 'find': return await this.find(sender, argument)
         case 'inventory': case 'inv': return this.inventory()
-        case 'give': this.bot.farm.pause(); this.bot.lumberjack.pause(); this.bot.collector.pause(); this.bot.cook.pause(); this.bot.breeder.pause(); return this.give(sender, rest)
-        case 'put': this.bot.farm.pause(); this.bot.lumberjack.pause(); this.bot.collector.pause(); this.bot.cook.pause(); this.bot.breeder.pause(); return await this.put(sender, rest)
-        case 'get': this.bot.farm.pause(); this.bot.lumberjack.pause(); this.bot.collector.pause(); this.bot.cook.pause(); this.bot.breeder.pause(); return await this.get(sender, rest)
+        case 'give': return this.give(sender, rest)
+        case 'put': return await this.put(sender, rest)
+        case 'get': return await this.get(sender, rest)
         case 'farming': case 'farm': return await this.farming(sender, rest)
         case 'collect': return this.collect(rest)
         case 'cook': case 'koch': return await this.cooking(rest)
@@ -171,13 +173,13 @@ export class ChatCommands {
     const p = this.bot.state.position
     if (!player) return this.say(`Ich sehe dich nicht, ${sender}.`)
     if (!p) return this.say('Meine Position ist gerade unbekannt.')
-    this.bot.inventoryActions.beginGive(item.name, requested)
+    this.bot.inventoryActions.beginGive(item.name, requested, sender)
     const pending = { token: ++this.giveToken, player: sender, name: item.name, count: requested ?? item.count, requested }
     const dx = player.position.x - p.x; const dz = player.position.z - p.z; const d = Math.hypot(dx, dz)
     if (d <= COME_DISTANCE + .5) return this.handOver(pending)
     const x = Math.floor(player.position.x - dx / d * COME_DISTANCE); const z = Math.floor(player.position.z - dz / d * COME_DISTANCE)
     this.pendingGive = pending
-    if (!this.navigate(x, z, { player: sender, label: sender, give: pending.token })) {
+    if (!this.navigate(x, z, { player: sender, label: sender, job: { id: 'give', token: pending.token } })) {
       this.pendingGive = null
       this.bot.inventoryActions.finishGive('Übergabe konnte nicht gestartet werden.')
     }
@@ -319,12 +321,9 @@ export class ChatCommands {
   }
 
   private stop () {
-    // Stop switches farming off; the farmer announces that itself.
-    if (this.bot.breeder.off('Stopp')) { this.bot.enqueue('stop_navigation'); return }
-    if (this.bot.cook.off('Stopp')) { this.bot.enqueue('stop_navigation'); return }
-    if (this.bot.collector.off('Stopp')) { this.bot.enqueue('stop_navigation'); return }
-    if (this.bot.lumberjack.off('Stopp')) { this.bot.enqueue('stop_navigation'); return }
-    if (this.bot.farm.off('Stopp')) { this.bot.enqueue('stop_navigation'); return }
+    // Stop switches the mode off; its end is announced from the mode's result.
+    const mode = this.bot.jobs.activeMode()
+    if (mode && this.bot.jobs.modes[mode].off('Stopp', 'stopped')) { this.bot.enqueue('stop_navigation'); return }
     // A put/get run ends via its navigation or chest callbacks, which report what was moved.
     if (this.bot.inventoryActions.status().busy) { this.bot.enqueue('stop_navigation'); return }
     const active = ['planning', 'moving'].includes(this.bot.state.navigation.status)
@@ -337,12 +336,12 @@ export class ChatCommands {
 
   private navigationEnded (origin: NavigationOrigin | null, status: string, message: string | null) {
     if (!origin) return
-    if (origin.give !== undefined) {
+    if (origin.job?.id === 'give') {
       // Only the newest give run may still hand over; it ends with the hand-over instead of an arrival line.
-      const pending = this.pendingGive?.token === origin.give ? this.pendingGive : null
+      const pending = this.pendingGive?.token === origin.job.token ? this.pendingGive : null
       if (pending) this.pendingGive = null
       if (pending && status === 'arrived') return this.handOver(pending)
-      if (pending) this.bot.inventoryActions.finishGive(`Übergabe an ${origin.label} abgebrochen.`)
+      if (pending) this.bot.inventoryActions.finishGive(`Übergabe an ${origin.label} abgebrochen.`, 0, status === 'error' ? 'unreachable' : 'stopped')
     }
     if (status === 'arrived') this.say(`Angekommen bei ${origin.label}.`)
     else if (status === 'error') this.say(`Weg zu ${origin.label} fehlgeschlagen: ${message ?? 'unbekannter Fehler'}`)

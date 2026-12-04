@@ -19,6 +19,7 @@ import { FARM_CROPS, WorldError, type CropKind } from './world.js'
 import { isDeepStrictEqual } from 'node:util'
 import { CHEST_CONTAINER, nextTransfer, playerContainer, shortName, stackSize, type Move, type Inventory, type Slot, type StackResponse, type TransferStep } from './inventory.js'
 import { CHEST_IDS, chestStandSpot } from './chat-commands.js'
+import { jobResult, type JobReason, type JobResult, type ModeJob, type SuspendReason } from './jobs.js'
 
 import { WoodSettings, type WoodTypes } from './wood-settings.js'
 import { FarmSettings, CROP_GROUP } from './farm-settings.js'
@@ -39,7 +40,6 @@ export const DEPOSIT = ['wheat', 'poisonous_potato', 'wheat_seeds', 'carrot', 'p
 const CROP_LABELS: Record<CropKind, string> = { wheat: 'Weizen', carrots: 'Karotten', potatoes: 'Kartoffeln', beetroot: 'Rote Bete', melon_block: 'Melonen', pumpkin: 'Kürbisse', reeds: 'Zuckerrohr', cocoa: 'Kakao', sweet_berry_bush: 'Süßbeeren', bamboo: 'Bambushalme' }
 export const FARM_RADIUS = 24
 const SCAN_MS = 30000
-export const PAUSE_MS = 60000
 // Interaction reach from the eyes to a crop or chest centre, with some margin below the vanilla 6 blocks.
 const REACH = 4.5
 const PICKUP_WALKS = 4
@@ -61,7 +61,10 @@ export interface FarmHost {
   /** Loaded radius in blocks. */
   readonly reach: number
   readonly navigator: Pick<Navigator, 'lookAt' | 'clickBlock'>
+  /** Tells the scheduler that this mode starts; it switches any other mode off. */
   activate? (): void
+  /** End of the hold time after a command, while the mode waits for it. */
+  holdUntil? (): number | null
   now (): number
   enqueue (command: Command): boolean
   entityId (): unknown
@@ -81,21 +84,33 @@ export type FarmStatus = {
 type Wait = { done: () => boolean; until: number; each?: (send: Send) => void; resolve: (ok: boolean) => void; reject: (error: Error) => void }
 type Tally = { harvested: Record<CropKind, number>; planted: number; unplanted: number }
 
-export class Farmer {
-  private sleepPausedAt: number | null = null
+export class Farmer implements ModeJob {
+  private suspended = new Set<SuspendReason>()
   private pendingReplants = new Map<string, Spot>()
 
-  suspendForSleep (pause: boolean) {
-    if (pause && this.sleepPausedAt === null) {
-      this.sleepPausedAt = this.host.now()
-      for (const spot of this.pendingReplants.values()) {
-        if (!this.unplanted.some(p => p.x === spot.x && p.y === spot.y && p.z === spot.z)) this.unplanted.push({ ...spot })
-      }
-      this.cancel()
-    } else if (!pause && this.sleepPausedAt !== null) {
-      this.sleepPausedAt = null; this.nextScanAt = 0; this.equipped = null
+  /** A command or sleep interrupts the round; spots harvested but not yet replanted are remembered. */
+  suspend (reason: SuspendReason) {
+    if (this.suspended.has(reason)) return
+    this.suspended.add(reason)
+    if (this.suspended.size > 1 || (reason === 'command' && !this.enabled)) return
+    if (reason === 'command') log('Pause für Auftrag.')
+    for (const spot of this.pendingReplants.values()) {
+      if (!this.unplanted.some(p => p.x === spot.x && p.y === spot.y && p.z === spot.z)) this.unplanted.push({ ...spot })
     }
+    this.nextScanAt = 0
+    this.cancel()
+    this.host.publish()
   }
+
+  resume (reason: SuspendReason) {
+    if (!this.suspended.delete(reason) || this.suspended.size) return
+    this.nextScanAt = 0; this.equipped = null
+    this.host.publish()
+  }
+
+  get on () { return this.enabled }
+  interruptible () { return !this.inventoryBusy }
+  onEnded: (result: JobResult) => void = () => {}
 
   get inventoryBusy () { return this.inventoryOpening || this.inventoryWindow !== null }
   /** Chat output: on/off, problems and one summary per round. Without chat commands it only goes to the log. */
@@ -106,7 +121,6 @@ export class Farmer {
   private token = 0
   private running = false
   private wait: Wait | null = null
-  private pausedUntil = 0
   private nextScanAt = 0
   private activity = 'Aus'
   private lastSummary: string | null = null
@@ -168,7 +182,7 @@ export class Farmer {
     this.host.activate?.()
     this.enabled = true; this.once = once; this.anchor = { ...anchor, ...(anchor.y === undefined && Math.floor(anchor.x) === Math.floor(p.x) && Math.floor(anchor.z) === Math.floor(p.z) ? { y: p.y - EYE_HEIGHT } : {}) }
     this.returnBlocked = false
-    this.pausedUntil = 0; this.nextScanAt = 0; this.lastSummary = null
+    this.nextScanAt = 0; this.lastSummary = null
     this.unplanted = []; this.reported.clear()
     this.setActivity('Startet')
     log(`An${once ? ' (ein Durchgang)' : ''}: Anker ${anchor.label} (${fixed(anchor.x)}, ${fixed(anchor.z)}), Radius ${this.radius}.`)
@@ -177,25 +191,15 @@ export class Farmer {
   }
 
   /** Switches farming off; returns false when it was already off. */
-  off (reason: string | null = null) {
+  off (reason: string | null = null, code: JobReason = 'manual') {
     if (!this.enabled) return false
     this.enabled = false
     this.cancel()
     this.unplanted = []
     this.setActivity('Aus')
     log('Aus' + (reason ? ': ' + reason : '') + '.')
-    this.onReport(this.label + ' aus' + (reason ? ` (${reason})` : '') + '.')
+    this.onEnded(jobResult(code, this.label + ' aus' + (reason ? ` (${reason})` : '') + '.'))
     return true
-  }
-
-  /** A chat command interrupts farming; it resumes PAUSE_MS after the last one. */
-  pause () {
-    if (!this.enabled) return
-    if (this.host.now() >= this.pausedUntil) log(`Pause für Chat-Befehl; weiter in ${PAUSE_MS / 1000} s.`)
-    this.pausedUntil = this.host.now() + PAUSE_MS
-    this.nextScanAt = 0
-    this.cancel()
-    this.host.publish()
   }
 
   /** The connection is gone: the running action ends, farming stays on and continues after the next spawn. */
@@ -217,7 +221,7 @@ export class Farmer {
     if (!this.inventoryOpening || (windowType !== 'inventory' && windowType !== -1)) return
     this.inventoryWindow = { windowId, windowType }
     this.inventoryOpening = false
-    if (this.sleepPausedAt !== null) this.inventoryClosing = true
+    if (this.suspended.has('sleep')) this.inventoryClosing = true
   }
 
   inventoryClosed (windowId: string | number) {
@@ -227,15 +231,14 @@ export class Farmer {
   acceptsNavigation (token: number) { return this.enabled && this.running && this.navToken === token }
 
   status (): FarmStatus {
-    const now = this.host.now()
-    const paused = this.enabled && now < this.pausedUntil
+    const paused = this.enabled && this.suspended.has('command')
     let activity = this.activity
     if (!this.enabled) activity = 'Aus'
-    else if (this.sleepPausedAt !== null) activity = 'Pausiert (Schlafen)'
+    else if (this.suspended.has('sleep')) activity = 'Pausiert (Schlafen)'
     else if (paused) activity = 'Pausiert (Chat-Befehl)'
     else if (this.host.state.status !== 'spawned') activity = 'Wartet auf Verbindung'
     return { enabled: this.enabled, once: this.once, anchor: this.anchor && { ...this.anchor }, radius: this.radius, activity,
-      pausedUntil: paused ? this.pausedUntil : null, lastSummary: this.lastSummary, groups: { ...this.settings.groups }, ...(this.mode === 'lumberjack' ? { woods: { ...this.woodSettings.woods } } : {}) }
+      pausedUntil: paused ? this.host.holdUntil?.() ?? null : null, lastSummary: this.lastSummary, groups: { ...this.settings.groups }, ...(this.mode === 'lumberjack' ? { woods: { ...this.woodSettings.woods } } : {}) }
   }
 
   /** One tick while the bot is spawned: starts a round when due and advances the running wait. */
@@ -246,13 +249,13 @@ export class Farmer {
       this.inventoryClosing = false
       send('container_close', { window_id: windowId, window_type: windowType, server: false })
     }
-    if (this.sleepPausedAt !== null) return
+    if (this.suspended.has('sleep')) return
     if (this.haltNavigation) { this.haltNavigation = false; this.host.stopNavigation() }
     if (!this.enabled) return
-    if (this.mode === 'lumberjack' && this.host.state.dimension !== this.dimension) { this.off('Welt gewechselt'); return }
+    if (this.mode === 'lumberjack' && this.host.state.dimension !== this.dimension) { this.off('Welt gewechselt', 'world_changed'); return }
     const now = this.host.now()
     if (!this.running) {
-      if (now < this.pausedUntil || now < this.nextScanAt || !this.host.state.inventory.known || !this.host.state.position) return
+      if (this.suspended.size || now < this.nextScanAt || !this.host.state.inventory.known || !this.host.state.position) return
       this.running = true
       const token = this.token
       this.round().catch((error: unknown) => {
@@ -265,7 +268,7 @@ export class Farmer {
         this.pendingReplants.clear()
         this.running = false
         this.nextScanAt = this.host.now() + SCAN_MS
-        if (this.once && this.enabled && !this.returnBlocked) this.off('ein Durchgang erledigt')
+        if (this.once && this.enabled && !this.returnBlocked) this.off('ein Durchgang erledigt', 'finished')
         else if (this.enabled) this.setActivity(this.returnBlocked ? 'Anker nicht erreichbar; wartet' : this.mode === 'lumberjack' ? (!this.hasFreeSlot() ? 'Pausiert (Inventar voll)' : 'Wartet auf Bambus') : 'Wartet auf reife Pflanzen')
       })
     }
@@ -326,7 +329,7 @@ export class Farmer {
   private async walk (x: number, z: number, label: string, y?: number): Promise<string> {
     const token = ++this.navToken
     this.navEnd = null
-    if (!this.host.enqueue({ type: 'navigate', x, z, ...(y === undefined ? {} : { y }), origin: { player: '', label, [this.mode]: token } })) return 'busy'
+    if (!this.host.enqueue({ type: 'navigate', x, z, ...(y === undefined ? {} : { y }), origin: { player: '', label, job: { id: this.mode, token }, exactY: true } })) return 'busy'
     await this.ticks(130000, () => this.navEnd !== null)
     if (this.navEnd === null) this.host.stopNavigation()
     return this.navEnd ?? 'timeout'

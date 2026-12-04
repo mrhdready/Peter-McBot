@@ -115,6 +115,9 @@ export class ChunkWorld {
   readonly blockedDoors = new Set<string>()
   // Terrain for route planning: closed openable doors count as open unless disabled or blocked.
   readonly planningTerrain = new Terrain((x, y, z) => this.collisionAt(x, y, z, this.openDoors))
+  // Terrain for the persistent navigation knowledge (raster and trail): closed openable doors count as open, and doors
+  // blocked for one navigation are ignored, so a closed gate does not wall off an area for good.
+  private readonly knowledgeTerrain = new Terrain((x, y, z) => this.collisionAt(x, y, z, this.openDoors, true))
   private mapCache: { key: string; data: SurfaceMap } | null = null
   private mapping = false
   private runtime = new Map<number, number>()
@@ -501,11 +504,11 @@ export class ChunkWorld {
           // The chunk worker gives these no collision shape on purpose, so they must be classified before collisionAt.
           if (NAV_LAVA_NAMES.has(name) || NAV_HAZARD_NAMES.has(name)) { cells[z * 16 + x] = [NAV_HAZARD, y + 1]; break scan }
           if (NAV_SKIP.test(name)) continue
-          const cell = this.collisionAt(bx, y, bz)
+          const cell = this.collisionAt(bx, y, bz, this.openDoors, true)
           if (!cell) break scan
           if (!cell.support || !cell.boxes.length) continue
           const tops = [...new Set(cell.boxes.map(b => y + b[4]))].sort((a, b) => b - a)
-          const top = tops.find(t => this.terrain.canStandAt(bx + .5, bz + .5, t))
+          const top = tops.find(t => this.knowledgeTerrain.canStandAt(bx + .5, bz + .5, t))
           cells[z * 16 + x] = top === undefined ? [0, tops[0]] : [NAV_WALK, top]
           break scan
         }
@@ -514,10 +517,13 @@ export class ChunkWorld {
     return cells
   }
 
-  /** Whether a player fits on the centre of block column (x, z) at feet height y; null while that space is unknown. */
+  /**
+   * Whether a player fits on the centre of block column (x, z) at feet height y, with openable doors counted as open
+   * (navigation knowledge); null while that space is unknown.
+   */
   standableAt (x: number, y: number, z: number): boolean | null {
-    if (!this.terrain.isKnownAt(x + .5, z + .5, y)) return null
-    return this.terrain.canStandAt(x + .5, z + .5, y)
+    if (!this.knowledgeTerrain.isKnownAt(x + .5, z + .5, y)) return null
+    return this.knowledgeTerrain.canStandAt(x + .5, z + .5, y)
   }
 
   private surfaceCells (column: Pick<WorldColumn, 'sections'>): Array<SurfaceCell | null> {
@@ -716,7 +722,7 @@ export class ChunkWorld {
     return lines
   }
 
-  collisionAt (x: number, y: number, z: number, assumeOpen = false): CollisionCell | null {
+  collisionAt (x: number, y: number, z: number, assumeOpen = false, ignoreBlocked = false): CollisionCell | null {
     if (!this.blocks) return null
     const section = this.chunks.get(Math.floor(x / 16) + ':' + Math.floor(z / 16))?.sections.get(Math.floor(y / 16))
     if (!section) return null
@@ -732,7 +738,7 @@ export class ChunkWorld {
         const base = this.doorBase(x, y, z)
         if (base) { id = base.id; baseY = base.y }
       }
-      if (assumeOpen && layer === 0 && this.doorToggle[id] >= 0 && !this.doorOpen[id] && !this.blockedDoors.has(x + ':' + baseY + ':' + z)) id = this.doorToggle[id]
+      if (assumeOpen && layer === 0 && this.doorToggle[id] >= 0 && !this.doorOpen[id] && (ignoreBlocked || !this.blockedDoors.has(x + ':' + baseY + ':' + z))) id = this.doorToggle[id]
       const shape = this.collisionIds[id]
       if (shape === undefined || shape < 0 || !this.collisionShapes[shape]) return null
       boxes.push(...this.collisionShapes[shape])
