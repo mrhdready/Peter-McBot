@@ -53,7 +53,7 @@ export interface ModeJob {
   onEnded: (result: JobResult) => void
 }
 
-type Command = { id: CommandId; player: string; token: number }
+type Command = { id: CommandId; player: string; token: number; label?: string }
 type Hooks = {
   /** True while the sleep automation owns the bot. */
   sleepActive (): boolean
@@ -61,6 +61,10 @@ type Hooks = {
   interruptSleep (): void
   /** True while any job still holds an inventory window, chest or request open. */
   inventoryBusy (): boolean
+  /** A mode started (`player` null) or a command began; the bot turns it into an event. */
+  started (id: ModeId | CommandId, player: string | null, label?: string): void
+  /** Called once for every ended mode or command; `player` names who gave a command, null for a mode. */
+  ended (id: ModeId | CommandId, result: JobResult, player: string | null, label?: string): void
 }
 const log = (message: string) => console.log('[jobs] ' + message)
 
@@ -70,11 +74,9 @@ export class JobScheduler {
   private held = false
   private tokens = 0
   private busySince: number | null = null
-  /** Called once for every ended mode or command; `player` names who gave a command. */
-  onEnded: (id: ModeId | CommandId, result: JobResult, player: string | null) => void = (id, result) => log(`${id}: ${result.message}`)
 
   constructor (readonly modes: Readonly<Record<ModeId, ModeJob>>, private now: () => number, private hooks: Hooks) {
-    for (const id of Object.keys(modes) as ModeId[]) modes[id].onEnded = result => this.onEnded(id, result, null)
+    for (const id of Object.keys(modes) as ModeId[]) modes[id].onEnded = result => this.hooks.ended(id, result, null)
   }
 
   /** The mode that is switched on, if any. */
@@ -86,6 +88,7 @@ export class JobScheduler {
   activate (id: ModeId) {
     for (const other of Object.keys(this.modes) as ModeId[]) if (other !== id) this.modes[other].off(MODE_LABELS[id] + ' gestartet', 'replaced')
     if (!this.command) this.holdUntil = 0
+    this.hooks.started(id, null)
     this.update()
   }
 
@@ -94,12 +97,13 @@ export class JobScheduler {
     for (const mode of Object.values(this.modes)) mode.off(reason, code)
   }
 
-  /** Starts a command; a running one ends as replaced. Returns the token that finishes it. */
-  beginCommand (id: CommandId, player: string) {
+  /** Starts a command; a running one ends as replaced. Returns the token that finishes it. `label` names its target or item. */
+  beginCommand (id: CommandId, player: string, label?: string) {
     if (this.command) this.endCommand(jobResult('replaced', 'Durch einen neuen Auftrag ersetzt.'))
     const token = ++this.tokens
-    this.command = { id, player, token }
+    this.command = { id, player, token, ...(label ? { label } : {}) }
     log(`Auftrag ${id} von ${player || 'Web-UI'}.`)
+    this.hooks.started(id, player, label)
     if (this.hooks.sleepActive()) this.hooks.interruptSleep()
     this.update()
     return token
@@ -176,6 +180,6 @@ export class JobScheduler {
     const command = this.command!
     this.command = null
     log(`Auftrag ${command.id} beendet: ${result.status}${result.reason ? ' (' + result.reason + ')' : ''}.`)
-    this.onEnded(command.id, result, command.player)
+    this.hooks.ended(command.id, result, command.player, command.label)
   }
 }

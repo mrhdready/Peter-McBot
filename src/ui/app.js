@@ -1570,7 +1570,7 @@ if (wideChat) {
   wideChat.onchange = () => { if (wideChat.matches) byId('chat-panel').open = true; };
 }
 byId('chat-panel').ontoggle = () => { const log = byId('chat-log'); log.scrollTop = log.scrollHeight; };
-const events = new EventSource('/api/events');
+const events = new EventSource('/api/stream');
 events.onmessage = event => {
   const state = JSON.parse(event.data);
   showConnection(state.status);

@@ -224,7 +224,7 @@ test('absolute and delta entity movement update live item positions; obsolete cl
 test('round summary totals confirmed pickups by item, includes incidental drops and stays silent while idle', async t => {
   const { bot, start, drop, run, tick, clients } = setup(t)
   const reports = []
-  bot.collector.onReport = text => reports.push(text)
+  bot.events.subscribe(event => { if (event.type === 'job_report' && event.job === 'collect') reports.push(event.text) })
   start('wheat')
   drop('1', 4.5); drop('2', 4.5, 2)
   bot.state.items.get('1').count = 12
@@ -245,7 +245,7 @@ test('round summary totals confirmed pickups by item, includes incidental drops 
 test('other players, despawns and paused pickups do not count; interrupted rounds report confirmed pickups once', async t => {
   const { bot, start, drop, tick, clients } = setup(t)
   const reports = []
-  bot.collector.onReport = text => reports.push(text)
+  bot.events.subscribe(event => { if (event.type === 'job_report' && event.job === 'collect') reports.push(event.text) })
   const client = clients[0]
   start()
   drop('other', 6.5); client.emit('take_item_entity', {runtime_entity_id:'other',target:99n})

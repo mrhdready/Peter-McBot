@@ -50,7 +50,7 @@ function setup (t) {
 test('player chat lines reach the handler; own, system and translated lines do not; say sends an authored chat packet', t => {
   const { bot, client } = setup(t)
   const seen = []
-  bot.onChat = (sender, message) => seen.push([sender, message])
+  bot.events.subscribe(event => { if (event.type === 'chat' && event.kind !== 'bot') seen.push([event.name, event.text]) })
   client.emit('text', { type: 'chat', source_name: 'Alex', message: 'hi' })
   client.emit('text', { type: 'whisper', source_name: 'Bea', message: 'psst' })
   client.emit('text', { type: 'chat', source_name: 'Peter Bot', message: 'echo' })

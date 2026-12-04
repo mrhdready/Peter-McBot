@@ -79,8 +79,8 @@ function setup (t, { count = 6, occupied = 0, main = false, fullHotbar = false, 
     bot.state.searchBlocks = async () => ({ hits: [...fires.keys()].map(k => { const [x, y, z] = k.split(':').map(Number); return { x, y, z } }) })
   }
   bot.enqueue('connect'); bot.step(); spawn()
-  bot.cook.onReport = text => reports.push(text)
-  bot.jobs.onEnded = (id, result) => { if (id === 'cook') reports.push(result.message) }
+  bot.events.subscribe(event => { if (event.type === 'job_report' && event.job === 'cook') reports.push(event.text) })
+  bot.events.subscribe(event => { if (event.type === 'job_ended' && event.job === 'cook') reports.push(event.message) })
   const tick = async (ms = 50) => { now += ms; bot.step(); await new Promise(resolve => setImmediate(resolve)) }
   const run = async (done, limit = 1800) => {
     for (let i = 0; i < limit && !done(); i++) await tick()

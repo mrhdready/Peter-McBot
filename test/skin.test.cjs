@@ -137,7 +137,7 @@ test('skin HTTP API validates uploads, serves the preview and publishes the stat
 
   const abort = new AbortController()
   t.after(() => abort.abort())
-  const events = await fetch(base + '/api/events', { signal: abort.signal })
+  const events = await fetch(base + '/api/stream', { signal: abort.signal })
   const reader = events.body.getReader()
   assert.match(new TextDecoder().decode((await reader.read()).value), new RegExp(`"skin":\\{"saved":"${status.saved}"`))
   await reader.cancel()

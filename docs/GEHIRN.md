@@ -81,7 +81,7 @@ Zielbild: Considerations mit Antwortkurven, Gewichte in einer Konfiguration. Das
 | # | Inhalt | Abnahme |
 |---|---|---|
 | **M1** | **Job-Scheduler + `JobResult`** (umgesetzt 03.12.2026). Hülle um die bestehenden Jobs, Prioritätsstufen, Verdrängen und Fortsetzen. Ersetzt `activate`, `PAUSE_MS`, `busy()`, `suspendForSleep`. | Bestehende Tests grün; neue Tests für Verdrängen und Fortsetzen; die Farm setzt nach `come` von selbst fort |
-| **M2** | **Ereignisbus + `/api/events?since=`** | Tests für Ringpuffer und Cursor; `job_ended` mit `reason` |
+| **M2** | **Ereignisbus + `/api/events?since=`** (umgesetzt 04.12.2026, siehe Detailplan) | Tests für Ringpuffer und Cursor; `job_ended` mit `reason` |
 | **M3** | **Aktionskatalog.** Chat und Web laufen über den Katalog, `GET /api/actions` liefert die Schemas. | Chat-Befehle verhalten sich wie bisher; Katalogtest |
 | **M4** | **Rollen und Regeln** in `data/rules.json`, geprüft beim Aufruf über den Katalog | Gast wird bei `give` abgelehnt (`forbidden`); Test |
 | **M5** | **Überlebenswahrnehmung:** Hunger und Sättigung, Schadensereignisse, feindliche Mobs in der Nähe, automatischer Respawn | Tests mit Fixtures; Smoke-Test |
@@ -145,6 +145,64 @@ Ergebnis einer zweiten Befragung (03.12.2026). Umgesetzt am 03.12.2026 in `src/j
 - In `bot.ts` gibt es keine `activate`-Lambdas, keine Origin-if-Ketten und kein `PAUSE_MS` mehr.
 - Die Farm setzt 30 s nach `come` von selbst fort.
 
+## M2 – Detailplan
+
+Ergebnis einer dritten Befragung (04.12.2026).
+
+### Bus und API
+
+- Das neue Modul `src/events.ts` enthält den `EventBus`. Er gehört dem `BotController` (`bot.events`) und nimmt die Zeit aus dessen injiziertem `now()`.
+- Der Bus bietet `emit`, `subscribe(fn) → unsubscribe` und einen Ring mit 500 Einträgen, der nur im Speicher liegt. Dazu kommen `read(since, limit)` und `wait(since, ms)` für den Long-Poll. `seq` zählt über Verbindungsabbrüche hinweg weiter und beginnt nur bei einem Prozessneustart von vorn. Jeder Prozessstart bekommt eine zufällige `bootId`.
+- Ein Ereignis ist flach aufgebaut: `{ seq, time, type, …Felder }`. In TypeScript ist es eine diskriminierte Union (`BotEvent`).
+- `GET /api/events?since=N&limit=&wait=&bootId=` antwortet mit `{ events, next, dropped, bootId, reset? }`:
+  - Ohne `since` kommt nur `next`, also der aktuelle Stand.
+  - `dropped` zählt die Ereignisse, die zwischen `since` und dem ältesten noch gehaltenen fehlen.
+  - Eine fremde `bootId` liefert alles ab dem Anfang und `reset: true`.
+  - `limit` ist standardmäßig 100, höchstens 500.
+  - `wait` (Sekunden, höchstens 25) hält die Antwort offen, bis ein Ereignis kommt. Es warten höchstens 10 Clients gleichzeitig, sonst kommt 429.
+- Der bisherige SSE-Snapshot zieht von `/api/events` nach `/api/stream` um, das UI zieht mit. Es gibt kein UI-Panel und kein Token: Wie `/api/chat` ist der Endpunkt nur für ein vertrauenswürdiges Netz gedacht.
+
+### Ereignisse
+
+| Typ | Felder | Quelle |
+|---|---|---|
+| `job_started` | `job`, `player`, `label?` | Modusstart (`player: null`), Auftragsbeginn |
+| `job_ended` | `job`, `player`, `label?`, `status`, `reason?`, `message`, `data?` | `JobResult` jedes Modus und Auftrags |
+| `job_report` | `job`, `text` | Zwischenstände der Modi (früher `onReport`) |
+| `chat` | `kind` (`chat`/`whisper`/`bot`), `name`, `text` | Chat-Log, §-Codes entfernt |
+| `spawned` | `dimension`, `position`, `roster` | Spawn; die Roster-Einträge vor dem Spawn erzeugen kein `player_joined` |
+| `disconnected` | `reason` | Ende einer gespawnten Verbindung |
+| `health_changed` | `health`, `previous` | jede Änderung des gerundeten Werts |
+| `died` | – | einmal pro Tod (`halt('dead')`); `respawned` kommt mit M5 |
+| `player_joined` / `player_left` | `name` | `player_list` |
+| `player_seen` / `player_lost` | `name` | Entity-Reichweite (`add_player` bzw. `remove_entity`/Verlassen) |
+| `player_near` / `player_far` | `name`, `distance` | näher als 8 bzw. weiter als 12 Blöcke, im Tick geprüft |
+| `time_phase` | `phase` (`day`/`night`) | Wechsel; Nacht ist das Schlaffenster 12542–23460 |
+| `weather_changed` | `rain`, `thunder` | Wechsel |
+| `item_picked` | `name`, `count` | eigene Aufsammel-Aktionen |
+
+- `player` ist bei Modi `null` und bei Aufträgen aus dem Web-UI `'Web-UI'`.
+- `label` nennt das Ziel eines Auftrags (Navigation: Ortsname, Inventar: Item).
+- Navigationen innerhalb von Modi erzeugen kein Ereignis.
+- Den Erstzustand nach dem Spawn (Tageszeit, Wetter, Nähe) meldet der Bus nicht.
+
+### Umbau
+
+- `bot.onChat`, `bot.onNavigationEnd` und `jobs.onEnded` entfallen. Die Modi behalten `onReport`/`onEnded` als interne Ausgänge, die nur der Bot bzw. der Scheduler verdrahtet.
+- Der Scheduler meldet Beginn und Ende über seine Hooks `started`/`ended`.
+- `ChatCommands` abonniert den Bus:
+  - `chat` startet die Befehlsauswertung.
+  - `job_report` und die Endmeldungen der Modi gehen in den Chat.
+  - Bei `job_ended` einer Chat-Navigation wird die Ankunfts- bzw. Abbruchzeile aus dem Ergebnis und dem `label` gebaut.
+- Das Navigationsende einer `give`-Übergabe geht an `InventoryActions`, das den Rückruf aus `beginGive` aufruft.
+- `onTrail`, `onSurfaceTile` und `onNavTile` bleiben Properties.
+
+### Abnahme
+
+- Alle Tests sind grün, einschließlich der neuen `test/events.test.cjs`.
+- `job_ended` trägt einen `reason`.
+- `curl /api/events?since=0&wait=25` zeigt während `come` die Ereignisse `job_started` und `job_ended`.
+
 ## Chat-Ablauf mit Gehirn (M8)
 
 1. Der Bot wird wie heute über seinen Namen angesprochen.
@@ -186,3 +244,4 @@ Verbindlich ab M1, auch in `AGENTS.md` festgehalten:
 - Zonenregeln: Datenmodell und UI (mit der ersten freien Bau-/Abbauaktion, frühestens M9).
 - Wahl des ersten LLM-Anbieters und des Kostenbudgets (M8).
 - Ob Schadensursachen aus `entity_event` zuverlässig ableitbar sind (Smoke-Test in M5).
+- Ein Ereignis `item_lost { name, count, by: 'player'|'despawn' }` für Items, die der Collector gerade ansteuert und die ein anderer aufnimmt oder die verschwinden. In M2 bewusst weggelassen; frühestens in M8, wenn das Gehirn erklären soll, warum ein Sammeljob nichts bringt.

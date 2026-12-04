@@ -19,14 +19,15 @@ function fakeMode () {
 
 function setup () {
   let now = 1000; let sleeping = false
-  const interrupts = []; const ended = []
+  const interrupts = []; const ended = []; const started = []
   const modes = { farm: fakeMode(), lumberjack: fakeMode(), collect: fakeMode(), cook: fakeMode(), breed: fakeMode() }
   const jobs = new JobScheduler(modes, () => now, {
     sleepActive: () => sleeping, interruptSleep: () => interrupts.push(now),
-    inventoryBusy: () => Object.values(modes).some(mode => mode.busy)
+    inventoryBusy: () => Object.values(modes).some(mode => mode.busy),
+    started: (id, player, label) => started.push({ id, player, ...(label ? { label } : {}) }),
+    ended: (id, result, player) => ended.push({ id, ...result, player })
   })
-  jobs.onEnded = (id, result, player) => ended.push({ id, ...result, player })
-  return { jobs, modes, ended, interrupts, now: () => now, advance (ms) { now += ms; jobs.update() }, sleeping (value) { sleeping = value } }
+  return { jobs, modes, ended, started, interrupts, now: () => now, advance (ms) { now += ms; jobs.update() }, sleeping (value) { sleeping = value } }
 }
 
 test('jobResult derives the status from the reason', () => {
@@ -165,4 +166,15 @@ test('the snapshot names what works, what waits and the end of the hold time', (
   s.advance(HOLD_MS)
   s.sleeping(true)
   assert.deepEqual(s.jobs.snapshot(), { active: 'sleep', command: null, suspended: ['farm'], holdUntil: null })
+})
+
+test('mode starts and command begins are reported with player and label; the command end carries the label', () => {
+  const s = setup()
+  s.modes.farm.on = true
+  s.jobs.activate('farm')
+  const token = s.jobs.beginCommand('navigate', 'Alex', 'Haus')
+  s.jobs.finishCommand(token, jobResult('finished', 'Angekommen bei Haus.'))
+  s.jobs.beginCommand('drop', 'Web-UI')
+  assert.deepEqual(s.started, [{ id: 'farm', player: null }, { id: 'navigate', player: 'Alex', label: 'Haus' }, { id: 'drop', player: 'Web-UI' }])
+  assert.equal(s.ended[0].id, 'navigate')
 })

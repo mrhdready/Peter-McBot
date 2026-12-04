@@ -18,6 +18,7 @@ import { WorldConditions } from './world-conditions.js'
 import { AutoSleeper } from './sleep.js'
 import { applyMetadata, applyPlayerMetadata, byteAngle, type Entity } from './entities.js'
 import { JobScheduler, jobResult, type JobResult, type ModeId, type NavigationJob } from './jobs.js'
+import { EventBus, type DayPhase } from './events.js'
 
 export interface BotClient extends EventEmitter {
   queue(name: string, params: unknown): void
@@ -31,11 +32,13 @@ export interface BotClient extends EventEmitter {
  */
 export type NavigationOrigin = { player: string; label: string; job?: NavigationJob; exactY?: boolean; restrict?: (p: Position) => boolean }
 export type Command = 'connect' | 'disconnect' | 'stop_navigation' | { type: 'navigate'; x: number; z: number; y?: number; origin?: NavigationOrigin }
-export type NavigationEnd = (origin: NavigationOrigin | null, status: string, message: string | null) => void
 export type ClientFactory = (config: Config) => BotClient
 /** One line of the web UI's chat log; `event` lines mark connects and disconnects. */
 export type ChatLine = { at: number; kind: 'chat' | 'whisper' | 'bot' | 'event'; name: string; text: string }
 const CHAT_LOG_SIZE = 100
+// A player closer than NEAR_DISTANCE is reported as near, and as far again only beyond FAR_DISTANCE (hysteresis).
+const NEAR_DISTANCE = 8
+const FAR_DISTANCE = 12
 const isPosition = (position: Position | undefined): position is Position =>
   Boolean(position) && [position!.x, position!.y, position!.z].every(Number.isFinite)
 const finite = (value?: number) => Number.isFinite(value) ? value! : 0
@@ -125,10 +128,13 @@ export class BotController {
   private drops: DropJob[] = []
   private dropWindow: DropWindow | null = null
   private chestJob: ChestJob | null = null
-  /** Called for every chat or whisper line from another player. */
-  onChat: (sender: string, message: string) => void = () => {}
-  /** Called once when a navigation run ends: arrived, failed, stopped, replaced or lost with the connection. */
-  onNavigationEnd: NavigationEnd = () => {}
+  // Last reported surroundings of this connection; the first value after a spawn is taken silently.
+  private nearPlayers = new Set<string>()
+  private nearKnown = false
+  private dayPhase: DayPhase | null = null
+  private weather: string | null = null
+  /** Typed events (chat, job ends, health, players, …) with a ring buffer for /api/events; see events.ts. */
+  readonly events = new EventBus(() => this.now())
   /** Called for every step between two neighbouring standable positions the bot walked (the persistent trail). */
   onTrail: ((dimension: number, from: TrailNode, to: TrailNode) => void) | null = null
   private trail = new TrailRecorder()
@@ -169,8 +175,14 @@ export class BotController {
     this.jobs = new JobScheduler({ farm: this.farm, lumberjack: this.lumberjack, collect: this.collector, cook: this.cook, breed: this.breeder }, () => this.now(), {
       sleepActive: () => this.sleep?.active ?? false,
       interruptSleep: () => this.sleep.interrupt(),
-      inventoryBusy: () => this.inventoryBusy()
+      inventoryBusy: () => this.inventoryBusy(),
+      started: (job, player, label) => this.events.emit({ type: 'job_started', job, player, ...(label ? { label } : {}) }),
+      ended: (job, result, player, label) => this.events.emit({ type: 'job_ended', job, player, ...(label ? { label } : {}), ...result })
     })
+    const reporters: Record<ModeId, { onReport: (text: string) => void }> = { farm: this.farm, lumberjack: this.lumberjack, collect: this.collector, cook: this.cook, breed: this.breeder }
+    for (const [id, mode] of Object.entries(reporters) as [ModeId, { onReport: (text: string) => void }][]) {
+      mode.onReport = text => this.events.emit({ type: 'job_report', job: id, text })
+    }
     this.sleep = new AutoSleeper({
       get state () { return bot.state }, get navigator () { return bot.navigator }, conditions: this.conditions,
       now: () => this.now(), send: (name, params) => this.client?.queue(name, params), entityId: () => this.client?.entityId,
@@ -247,7 +259,7 @@ export class BotController {
         // A new target replaces the running one; report that run as stopped first.
         if (this.runActive) { this.runActive = false; this.endRun(this.runOrigin, this.runCommand, 'stopped', 'Neues Ziel gesetzt.') }
         // Chat and web UI targets are commands; a job's own targets belong to that job's command or mode.
-        this.runCommand = job ? null : this.jobs.beginCommand('navigate', command.origin?.player || 'Web-UI')
+        this.runCommand = job ? null : this.jobs.beginCommand('navigate', command.origin?.player || 'Web-UI', command.origin?.label)
         this.navigator.restrictTo(command.origin?.restrict)
         this.navigator.start({ x: command.x, z: command.z, ...(command.y !== undefined ? { y: command.y, ...(command.origin?.exactY ? { exactY: true } : {}) } : {}) }, this.now())
         this.runActive = true; this.runOrigin = command.origin ? { ...command.origin } : null
@@ -267,7 +279,7 @@ export class BotController {
         this.settleNavigation()
       } else if (command === 'disconnect') {
         this.wanted = false
-        this.closeClient()
+        this.closeClient('Getrennt auf Befehl')
         this.state.status = 'disconnected'
       } else if (!this.wanted) {
         this.wanted = true
@@ -303,6 +315,7 @@ export class BotController {
         }
         this.state.inventory.expire(this.now())
         this.recordTrail()
+        this.observeSurroundings()
       }
       catch (error) { this.failed(error instanceof Error ? error.message : String(error)) }
       this.settleNavigation()
@@ -352,6 +365,7 @@ export class BotController {
   private connect () {
     this.conditions.reset()
     this.state.resetWorld()
+    this.nearPlayers.clear(); this.nearKnown = false; this.dayPhase = null; this.weather = null
     this.state.status = 'connecting'
     this.connectDeadline = this.now() + 30000
     try {
@@ -437,6 +451,9 @@ export class BotController {
         client.queue('request_chunk_radius', { chunk_radius: this.config.radius, max_radius: this.config.radius })
         finishLoading()
         this.logChat('event', '', 'Verbunden')
+        // Players already on the server come with the spawn, not as player_joined.
+        const position = this.state.position && { ...this.state.position }
+        this.events.emit({ type: 'spawned', dimension: this.state.dimension, position, roster: [...this.state.roster.values()] })
         this.publish()
       })
       client.on('respawn', (packet: { state: number; position: Position }) => {
@@ -463,7 +480,9 @@ export class BotController {
         if (active() && id !== String(client.entityId) && isPosition(packet.position)) {
           const player: Player = { name: String(packet.username ?? ''), position: { ...packet.position }, uniqueId: String(packet.unique_id ?? id), uuid: String(packet.uuid ?? '') }
           applyPlayerMetadata(player, packet.metadata ?? [])
+          const known = this.state.players.has(id)
           this.state.players.set(id, player)
+          if (!known && this.state.status === 'spawned') this.events.emit({ type: 'player_seen', name: player.name })
           this.movePlayer(id, packet.position, packet.yaw, packet.pitch)
         }
       })
@@ -523,7 +542,7 @@ export class BotController {
       client.on('remove_entity', (packet: { entity_id_self: bigint | string }) => {
         if (!active()) return
         const uniqueId = String(packet.entity_id_self)
-        for (const [id, player] of this.state.players) if (player.uniqueId === uniqueId) { this.conditions.remove(id); this.state.players.delete(id) }
+        for (const [id, player] of this.state.players) if (player.uniqueId === uniqueId) this.dropPlayer(id)
         for (const [id, item] of this.state.items) if (item.uniqueId === uniqueId) this.state.items.delete(id)
         for (const [id, entity] of this.state.entities) if (entity.uniqueId === uniqueId) this.state.entities.delete(id)
       })
@@ -536,12 +555,16 @@ export class BotController {
           const uuid = String(record.uuid)
           if (record.type === 'add') {
             if (String(record.entity_unique_id) === selfUniqueId || record.username === this.config.username) continue
+            const joined = !this.state.roster.has(uuid)
             this.state.roster.set(uuid, String(record.username ?? ''))
+            // The list before the spawn names who is already there; spawned carries it.
+            if (joined && this.state.status === 'spawned') this.events.emit({ type: 'player_joined', name: String(record.username ?? '') })
           } else if (record.type === 'remove') {
             const name = this.state.roster.get(uuid)
             if (name) this.conditions.offline(name)
             this.state.roster.delete(uuid)
-            for (const [id, player] of this.state.players) if (player.uuid === uuid) { this.conditions.remove(id); this.state.players.delete(id) }
+            for (const [id, player] of this.state.players) if (player.uuid === uuid) this.dropPlayer(id)
+            if (name !== undefined && this.state.status === 'spawned') this.events.emit({ type: 'player_left', name })
           }
         }
       })
@@ -550,10 +573,8 @@ export class BotController {
         if (!active() || (packet.type !== 'chat' && packet.type !== 'whisper')) return
         // Servers append formatting codes such as §r to sender names, also to the echo of the bot's own lines.
         const sender = String(packet.source_name ?? '').replace(/§./g, '').trim()
-        if (sender && sender !== this.config.username && typeof packet.message === 'string') {
-          this.logChat(packet.type, sender, packet.message)
-          this.onChat(sender, packet.message)
-        }
+        // The chat log emits the chat event, which the chat commands subscribe to.
+        if (sender && sender !== this.config.username && typeof packet.message === 'string') this.logChat(packet.type, sender, packet.message)
       })
       // Item names arrive once per login; the inventory (window 0) arrives complete after spawning and slot by slot afterwards.
       client.on('item_registry', (packet: { itemstates?: unknown }) => { if (active()) this.state.inventory.setRegistry(packet.itemstates) })
@@ -613,7 +634,11 @@ export class BotController {
         for (const action of packet.transaction?.actions ?? []) {
           if (action.source_type === 'container' && isInventoryWindow(action.window_id)) { this.state.inventory.setSlot(action.slot, action.new_item); this.publishAt = 0 }
         }
-        for (const pickup of inventoryPickups(packet.transaction?.actions ?? [])) this.cook.inventoryPickedUp(this.state.inventory.itemName(pickup.id), pickup.count)
+        for (const pickup of inventoryPickups(packet.transaction?.actions ?? [])) {
+          const name = this.state.inventory.itemName(pickup.id)
+          this.cook.inventoryPickedUp(name, pickup.count)
+          this.events.emit({ type: 'item_picked', name, count: pickup.count })
+        }
       })
       client.on('item_stack_response',(packet: { responses?: unknown }) => {
         if (active()) { this.state.inventory.response(packet.responses); this.publishAt = 0 }
@@ -628,13 +653,13 @@ export class BotController {
         if (active()) this.halt('Dimension changed; reconnect manually', 'error')
       })
       client.on('set_health', (packet: { health: number }) => {
-        if (active() && Number.isFinite(packet.health)) this.state.health = packet.health
+        if (active() && Number.isFinite(packet.health)) this.setHealth(packet.health)
         if (active() && packet.health <= 0) this.halt('Bot died; intervene manually', 'dead')
       })
       client.on('update_attributes', (packet: { runtime_entity_id: bigint | string; attributes?: { name: string; current: number }[] }) => {
         if (!active()) return
         for (const attribute of packet.attributes ?? []) if (attribute.name === 'minecraft:health' && Number.isFinite(attribute.current)) {
-          if (String(packet.runtime_entity_id) === String(client.entityId)) this.state.health = attribute.current
+          if (String(packet.runtime_entity_id) === String(client.entityId)) this.setHealth(attribute.current)
           else { const entity = this.state.entities.get(String(packet.runtime_entity_id)); if (entity) entity.health = attribute.current }
         }
       })
@@ -673,6 +698,49 @@ export class BotController {
     const link = this.trail.observe(this.state.worldSession, this.state.tick,
       this.state.standableAt(node.x, node.y, node.z) ? node : null)
     if (link) this.onTrail(dimension, link[0], link[1])
+  }
+
+  // A player left the bot's entity range or the server.
+  private dropPlayer (id: string) {
+    const player = this.state.players.get(id)
+    this.conditions.remove(id)
+    this.state.players.delete(id)
+    this.nearPlayers.delete(id)
+    if (player && this.state.status === 'spawned') this.events.emit({ type: 'player_lost', name: player.name })
+  }
+
+  private setHealth (value: number) {
+    const previous = this.state.health
+    this.state.health = value
+    if (previous === null || this.state.status !== 'spawned' || Math.round(previous) === Math.round(value)) return
+    this.events.emit({ type: 'health_changed', health: Math.round(value), previous: Math.round(previous) })
+  }
+
+  // Reports changes of player nearness, day phase and weather; the first value of a connection is taken silently.
+  private observeSurroundings () {
+    const p = this.state.position
+    if (p) {
+      for (const [id, player] of this.state.players) {
+        const distance = Math.hypot(player.position.x - p.x, player.position.y - p.y, player.position.z - p.z)
+        const near = this.nearPlayers.has(id)
+        const rounded = Math.round(distance * 10) / 10
+        if (!near && distance < NEAR_DISTANCE) {
+          this.nearPlayers.add(id)
+          if (this.nearKnown) this.events.emit({ type: 'player_near', name: player.name, distance: rounded })
+        } else if (near && distance > FAR_DISTANCE) {
+          this.nearPlayers.delete(id)
+          this.events.emit({ type: 'player_far', name: player.name, distance: rounded })
+        }
+      }
+      this.nearKnown = true
+    }
+    const now = this.now()
+    const phase = this.conditions.dayPhase(now)
+    if (phase !== null && this.dayPhase !== null && phase !== this.dayPhase) this.events.emit({ type: 'time_phase', phase })
+    if (phase !== null) this.dayPhase = phase
+    const weather = `${this.conditions.rain},${this.conditions.thunder}`
+    if (this.weather !== null && weather !== this.weather) this.events.emit({ type: 'weather_changed', rain: this.conditions.rain, thunder: this.conditions.thunder })
+    this.weather = weather
   }
 
   private movePlayer (runtimeId: bigint | string, position: Position, yaw?: number, pitch?: number) {
@@ -847,6 +915,8 @@ export class BotController {
     this.chatLogRevision++
     // The next tick publishes, so a burst of lines costs one broadcast.
     this.publishAt = 0
+    // Connection marks are the spawned and disconnected events.
+    if (kind !== 'event') this.events.emit({ type: 'chat', kind, name: plain(name), text: plain(text) })
   }
 
   /** The chat origin of the running navigation, or null when none runs or it came from the web UI. */
@@ -858,18 +928,18 @@ export class BotController {
     this.endRun(this.runOrigin, this.runCommand, this.state.navigation.status, this.state.navigation.message)
   }
 
-  // A job's own runs go back to that job; chat, web UI and give runs end their command and go to onNavigationEnd.
+  // A job's own runs go back to that job; chat and web UI runs end their command (a job_ended event).
   private endRun (origin: NavigationOrigin | null, command: number | null, status: string, message: string | null) {
     const job = origin?.job
     if (job?.id === 'chest') return this.inventoryActions.navigationEnded(job.token, status)
-    if (job && job.id !== 'give') return this.jobs.modes[job.id as ModeId].navigationEnded(job.token, status)
-    if (!job) this.jobs.finishCommand(command, navigationResult(origin, status, message))
-    this.onNavigationEnd(origin, status, message)
+    if (job?.id === 'give') return this.inventoryActions.giveNavigationEnded(job.token, status, message)
+    if (job) return this.jobs.modes[job.id as ModeId].navigationEnded(job.token, status)
+    this.jobs.finishCommand(command, navigationResult(origin, status, message))
   }
 
   private failed (message: string) {
     console.error('[connection] ' + message)
-    this.closeClient()
+    this.closeClient(message)
     this.state.lastError = message
     this.attempts++
     if (!this.wanted || this.attempts >= 5) {
@@ -884,13 +954,14 @@ export class BotController {
 
   private halt (message: string, status: 'dead' | 'error') {
     this.wanted = false
-    this.closeClient()
+    if (status === 'dead' && this.state.status === 'spawned') this.events.emit({ type: 'died' })
+    this.closeClient(message)
     this.state.status = status
     this.state.lastError = message
     this.publish()
   }
 
-  private closeClient () {
+  private closeClient (reason: string) {
     // First, so the cancellations below end no command a second time and start no hold time.
     this.jobs.disconnected()
     this.inventoryActions.cancel()
@@ -898,7 +969,10 @@ export class BotController {
     this.jobs.resumeModes('sleep')
     for (const job of this.deferredChest.splice(0)) job.reject(new Error('Verbindung getrennt.'))
     this.previewJob?.cancel()
-    if (this.state.status === 'spawned') this.logChat('event', '', 'Verbindung getrennt')
+    if (this.state.status === 'spawned') {
+      this.logChat('event', '', 'Verbindung getrennt')
+      this.events.emit({ type: 'disconnected', reason })
+    }
     const old = this.client
     this.client = null
     for (const job of this.drops.splice(0)) job.reject(new Error('Verbindung getrennt.'))
@@ -922,7 +996,7 @@ export class BotController {
     if (this.timer) clearInterval(this.timer)
     this.timer = null
     this.commands = []
-    this.closeClient()
+    this.closeClient('Bot gestoppt')
     this.state.status = 'disconnected'
   }
 

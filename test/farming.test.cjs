@@ -118,8 +118,8 @@ function setup (t, { inventory = [item(300, 5, 11)], openInventory = true, moveS
     return [...crops].filter(([at, crop]) => (!kinds || kinds.includes(crop.kind)) && bot.state.harvestable(...at.split(':').map(Number), crop)).map(([at, crop]) => { const [x, y, z] = at.split(':').map(Number); return { x, y, z, kind: crop.kind, ...(crop.direction === undefined ? {} : {direction:crop.direction}) } })
   }
   const reports = []
-  bot.farm.onReport = text => reports.push(text)
-  bot.jobs.onEnded = (id, result) => { if (id === 'farm') reports.push(result.message) }
+  bot.events.subscribe(event => { if (event.type === 'job_report' && event.job === 'farm') reports.push(event.text) })
+  bot.events.subscribe(event => { if (event.type === 'job_ended' && event.job === 'farm') reports.push(event.message) })
   // Runs ticks until `done` holds (or `limit` ticks passed); each tick lets the farm loop's promises settle.
   const run = async (done = () => false, limit = 2000) => {
     for (let i = 0; i < limit && !done(); i++) { time += 50; bot.step(); await flush() }

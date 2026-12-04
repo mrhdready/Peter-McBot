@@ -48,6 +48,9 @@ export class InventoryActions {
   private lastSummary = ''
   // The scheduler's token of the running give/put/get/drop command.
   private command: number | null = null
+  // The give walk under way and who gets its end; a newer give replaces it.
+  private give: { token: number; walked: (status: string, message: string | null) => void } | null = null
+  private giveToken = 0
 
   constructor (private bot: BotController, private reach: number) {}
 
@@ -78,12 +81,29 @@ export class InventoryActions {
     this.activity = action === 'give' ? 'Übergabe an Spieler läuft …' : action === 'drop' ? 'Abwerfen läuft …' : 'Suche nahe Kisten …'
     this.lastSummary = ''
     this.bot.sleep.manualWork()
-    this.command = this.bot.jobs.beginCommand(action, player)
+    this.command = this.bot.jobs.beginCommand(action, player, item)
   }
 
-  beginGive (item: string, count: number | null, player = '') { this.begin('give', item, count, undefined, player) }
+  /**
+   * Starts a give command; `walked` gets the end of its walk to the receiver (navigation origin `job: {id: 'give', token}`
+   * with the returned token).
+   */
+  beginGive (item: string, count: number | null, player = '', walked: (status: string, message: string | null) => void = () => {}) {
+    this.begin('give', item, count, undefined, player)
+    this.give = { token: ++this.giveToken, walked }
+    return this.give.token
+  }
+
+  /** The give walk with `token` ended; only the newest one is handed on. */
+  giveNavigationEnded (token: number, status: string, message: string | null) {
+    const give = this.give
+    if (give?.token !== token) return
+    this.give = null
+    give.walked(status, message)
+  }
 
   finishGive (message: string, moved = 0, reason: JobReason = 'finished') {
+    this.give = null
     if (!this.busy || this.action !== 'give') return
     this.moved = moved; this.say(message); this.complete(reason)
   }

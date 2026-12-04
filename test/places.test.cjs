@@ -107,7 +107,7 @@ test('HTTP places API validates requests, records navigation and announces revis
   assert.deepEqual((await fetch(base + '/api/pois?dimension=0').then(r => r.json())).pois, [saved])
   const abort = new AbortController()
   t.after(() => abort.abort())
-  const events = await fetch(base + '/api/events', { signal: abort.signal })
+  const events = await fetch(base + '/api/stream', { signal: abort.signal })
   const reader = events.body.getReader()
   assert.match(new TextDecoder().decode((await reader.read()).value), /"placesRevision":1/)
   await reader.cancel()

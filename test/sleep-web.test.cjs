@@ -24,7 +24,7 @@ test('sleep HTTP settings validate trust boundaries and appear in status and SSE
   assert.equal(state.sleep.enabled, true); assert.equal(state.sleep.onlyWithPlayers, true)
   assert.equal(state.environment.clock, null); assert.equal(state.environment.light, null)
   const abort = new AbortController(); t.after(() => abort.abort())
-  const reader = (await fetch(base + '/api/events', { signal: abort.signal })).body.getReader()
+  const reader = (await fetch(base + '/api/stream', { signal: abort.signal })).body.getReader()
   const snapshot = JSON.parse(new TextDecoder().decode((await reader.read()).value).replace(/^data: /, ''))
   await reader.cancel()
   assert.equal(snapshot.sleep.enabled, true)
