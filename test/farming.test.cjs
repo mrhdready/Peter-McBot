@@ -571,19 +571,25 @@ test('bamboo selection stops new harvests, survives settings reload and keeps jo
   const file = path.join(dir,'settings.json')
   const {bot,crops,run} = setup(t)
   bot.lumberjack.loadSettings(file)
-  assert.deepEqual(bot.lumberjack.status().woods,{bamboo:true})
-  bot.lumberjack.configure({bamboo:false})
+  assert.deepEqual(bot.lumberjack.status().woods,{bamboo:true,birch:false})
+  bot.lumberjack.configure({bamboo:false,birch:false})
   for (const y of [71,72]) crops.set(key(2,y,0),{kind:'bamboo',growth:0})
   bot.lumberjack.start({x:.5,z:.5,label:'Basis'})
   assert.ok(await run(() => bot.lumberjack.status().activity === 'Wartet auf Bambus'))
   assert.ok(crops.has(key(2,72,0)))
-  for (const bad of [null, [], {}, {bamboo:'yes'}, {bamboo:true,oak:false}]) assert.throws(() => bot.lumberjack.configure(bad),/boolean/)
+  for (const bad of [null, [], {}, {bamboo:'yes',birch:false}, {bamboo:true}, {bamboo:true,birch:false,oak:false}]) assert.throws(() => bot.lumberjack.configure(bad),/boolean/)
   const next = new BotController(config, () => {throw new Error('No automatic connection')})
   t.after(() => next.stop())
   next.lumberjack.loadSettings(file)
-  assert.deepEqual(next.lumberjack.status().woods,{bamboo:false})
+  assert.deepEqual(next.lumberjack.status().woods,{bamboo:false,birch:false})
   assert.equal(next.lumberjack.status().enabled,false)
-  bot.lumberjack.configure({bamboo:true})
+  // Files from before the birch switch hold only bamboo; birch is read as off.
+  require('node:fs').writeFileSync(file,JSON.stringify({bamboo:false}))
+  const old = new BotController(config, () => {throw new Error('No automatic connection')})
+  t.after(() => old.stop())
+  old.lumberjack.loadSettings(file)
+  assert.deepEqual(old.lumberjack.status().woods,{bamboo:false,birch:false})
+  bot.lumberjack.configure({bamboo:true,birch:false})
   assert.ok(await run(() => !crops.has(key(2,72,0))))
 })
 
@@ -658,7 +664,7 @@ test('lumberjack pauses for sleep and chat, resumes after reconnect, and stops o
 test('disabling bamboo during a harvest finishes that stalk but leaves the next stalk untouched', async t => {
   const {bot,client,crops,run} = setup(t)
   for (const x of [1,2]) for (const y of [71,72,73]) crops.set(key(x,y,1),{kind:'bamboo',growth:0})
-  client.once('harvest',() => bot.lumberjack.configure({bamboo:false}))
+  client.once('harvest',() => bot.lumberjack.configure({bamboo:false,birch:false}))
   bot.lumberjack.start({x:.5,z:.5,label:'Basis'})
   assert.ok(await run(() => bot.lumberjack.status().activity === 'Wartet auf Bambus'))
   const second = [1,2].filter(x => crops.has(key(x,72,1)))
@@ -689,4 +695,175 @@ test('reconnecting to a different server world in the same dimension does not re
   clients[1].emit('start_game',{player_position:{x:.5,y:72.62,z:.5},dimension:0,level_id:'other-world'})
   clients[1].emit('spawn')
   assert.equal(bot.lumberjack.status().enabled,false)
+})
+
+// A birch with eight logs at (3, 71..78, 0) on grass and a fake server for it: logs, leaves and dirt break after a number of
+// continue_break ticks (the server's break time), a top-face click with dirt or a sapling places that block, and the leaves
+// decay once every log is gone.
+// `refuse` maps a block key to the number of break attempts the server ignores.
+function birchSetup (t, inventory, { grass = false, refuse = new Map(), neighbour = new Map() } = {}) {
+  const env = setup(t, { inventory })
+  const { bot, client, blocks } = env
+  client.emit('item_registry', { itemstates: [{ name: 'minecraft:wheat_seeds', runtime_id: 300 }, { name: 'minecraft:wheat', runtime_id: 301 }, { name: 'minecraft:dirt', runtime_id: 302 }, { name: 'minecraft:beetroot_seeds', runtime_id: 303 }, { name: 'minecraft:beetroot', runtime_id: 304 }, { name: 'minecraft:cocoa_beans', runtime_id: 305 }, { name: 'minecraft:bamboo', runtime_id: 306 }, { name: 'minecraft:birch_sapling', runtime_id: 307 }, { name: 'minecraft:birch_log', runtime_id: 308 }] })
+  client.emit('inventory_content', { window_id: 'inventory', input: Array.from({ length: 36 }, (_, i) => inventory[i] ?? { network_id: 0 }) })
+  blocks.set(key(3, 70, 0), 'minecraft:grass_block')
+  for (let y = 71; y <= 78; y++) blocks.set(key(3, y, 0), 'minecraft:birch_log')
+  for (const [x, y, z] of [[2, 78, 0], [4, 78, 0], [3, 78, 1], [3, 78, -1], [3, 79, 0]]) blocks.set(key(x, y, z), 'minecraft:birch_leaves')
+  // `neighbour`: blocks of another tree; its leaves never decay.
+  for (const [at, name] of neighbour) blocks.set(at, name)
+  const cell = (x, y, z) => {
+    if (Math.abs(x) >= 10 || Math.abs(z) >= 10) return null
+    const name = blocks.get(key(x, y, z))
+    const solid = y === 70 || (name !== undefined && !/air$|sapling$/.test(name))
+    return { boxes: solid ? [[0, 0, 0, 1, 1, 1]] : [], support: solid }
+  }
+  bot.state.terrain = new Terrain(cell)
+  bot.state.planningTerrain = bot.state.terrain
+  bot.state.collisionAt = cell
+  bot.state.treeFlagsAt = () => 0
+  bot.state.blockRuntimeIdAt = (x, y, z) => { const name = bot.state.blockNameAt(x, y, z); return name === null ? null : [...name].reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 7) }
+  bot.state.searchBlocks = async ids => ({ hits: [].concat(ids).includes('minecraft:birch_log')
+    ? [...blocks].filter(([, name]) => name === 'minecraft:birch_log').map(([at]) => { const [x, y, z] = at.split(':').map(Number); return { x, y, z, distance: 0 } })
+    : [] })
+  const needed = { 'minecraft:birch_log': 50, 'minecraft:birch_leaves': 5, 'minecraft:oak_leaves': 5, 'minecraft:dirt': 14, 'minecraft:grass_block': 17 }
+  const progress = new Map()
+  const broken = []
+  const heldCounts = []
+  const push = client.sent.push.bind(client.sent)
+  client.sent.push = (...entries) => {
+    for (const [name, params] of entries) {
+      if (name === 'player_auth_input') for (const action of params.block_action ?? []) {
+        const at = key(action.position.x, action.position.y, action.position.z)
+        if (action.action === 'start_break' && refuse.get(at)) refuse.set(at, refuse.get(at) - 1)
+        else if (action.action === 'start_break') progress.set(at, 0)
+        else if (action.action === 'continue_break' && progress.has(at)) {
+          progress.set(at, progress.get(at) + 1)
+          if (progress.get(at) >= (needed[blocks.get(at)] ?? Infinity)) { progress.delete(at); broken.push([at, blocks.get(at)]); blocks.set(at, 'minecraft:air') }
+        } else if (action.action === 'abort_break' || action.action === 'stop_break') progress.delete(at)
+      }
+      const data = name === 'inventory_transaction' ? params.transaction.transaction_data : null
+      if (data?.action_type === 'click_block' && data.face === 1) {
+        const above = key(data.block_position.x, data.block_position.y + 1, data.block_position.z)
+        // With `grass`, the placed dirt is overgrown at once (live: within seconds next to grass).
+        if (data.held_item.network_id === 302) { heldCounts.push(data.held_item.count); blocks.set(above, grass ? 'minecraft:grass_block' : 'minecraft:dirt') }
+        if (data.held_item.network_id === 307) blocks.set(above, 'minecraft:birch_sapling')
+      }
+    }
+    if (![...blocks.values()].includes('minecraft:birch_log')) for (const [at, name] of blocks) if (name === 'minecraft:birch_leaves' && !neighbour.has(at)) blocks.set(at, 'minecraft:air')
+    return push(...entries)
+  }
+  const lumberReports = []
+  bot.events.subscribe(event => { if (event.type === 'job_report' && event.job === 'lumberjack') lumberReports.push(event.text) })
+  bot.lumberjack.configure({ bamboo: true, birch: true })
+  return { ...env, broken, heldCounts, lumberReports }
+}
+
+test('lumberjack fells a birch: six logs from the ground, two from a dirt pillar, climbs down and replants a sapling', async t => {
+  const { bot, client, blocks, broken, heldCounts, lumberReports, run } = birchSetup(t, [item(302, 32, 11), item(307, 4, 12)])
+  assert.equal(bot.lumberjack.start({ x: .5, z: .5, label: 'Wald' }), null)
+  assert.ok(await run(() => bot.lumberjack.status().activity === 'Wartet auf Holz', 6000))
+  for (let y = 71; y <= 78; y++) assert.equal(blocks.get(key(3, y, 0)), y === 71 ? 'minecraft:birch_sapling' : 'minecraft:air', 'y=' + y)
+  const logs = broken.filter(([, name]) => name === 'minecraft:birch_log').map(([at]) => Number(at.split(':')[1]))
+  assert.deepEqual(logs, [71, 72, 73, 74, 75, 76, 77, 78], 'Bottom up')
+  assert.deepEqual(broken.filter(([, name]) => name === 'minecraft:dirt').map(([at]) => at), [key(3, 72, 0), key(3, 71, 0)], 'Pillar removed top-down')
+  assert.deepEqual(heldCounts, [32, 31], 'The held dirt count is predicted between clicks')
+  assert.equal(bot.lumberjack.pillar.size, 0)
+  assert.equal(bot.lumberjack.elevated, false)
+  assert.equal(client.sent.some(([name, p]) => name === 'player_auth_input' && p.block_action?.some(a => a.action === 'predict_break' && a.position.y === 77)), false, 'The server broke the log before any prediction')
+  assert.equal(bot.lumberjack.status().lastSummary, '1 Birke gefällt (8 Stämme), 1 Setzling gepflanzt.')
+  assert.ok(lumberReports.includes('1 Birke gefällt (8 Stämme), 1 Setzling gepflanzt.'))
+  assert.equal(Math.floor(bot.state.position.x), 0, 'Back at the anchor')
+})
+
+test('a chat target while the lumberjack stands on its pillar waits until the bot has climbed down', async t => {
+  const { bot, blocks, run } = birchSetup(t, [item(302, 32, 11), item(307, 4, 12)])
+  bot.lumberjack.start({ x: .5, z: .5, label: 'Wald' })
+  assert.ok(await run(() => bot.state.position.y - 1.62 > 72.95 && !bot.navigator.airborne, 6000), 'On top of two dirt blocks')
+  assert.equal(bot.lumberjack.elevated, true)
+  assert.equal(bot.lumberjack.interruptible(), false)
+  assert.ok(bot.enqueue({ type: 'navigate', x: 0, z: 0, origin: { player: 'Alex', label: 'Alex' } }))
+  let early = false
+  assert.ok(await run(() => {
+    if (['planning', 'moving'].includes(bot.state.navigation.status) && bot.lumberjack.pillar.size) early = true
+    return bot.state.navigation.status === 'arrived' && Math.floor(bot.state.position.x) === 0 && Math.floor(bot.state.position.z) === 0
+  }, 3000))
+  assert.equal(early, false, 'No navigation while dirt is under the feet')
+  assert.equal(bot.lumberjack.pillar.size, 0)
+  assert.equal(blocks.get(key(3, 71, 0)), 'minecraft:air')
+  assert.equal(blocks.get(key(3, 72, 0)), 'minecraft:air')
+  assert.equal(bot.lumberjack.status().activity, 'Pausiert (Chat-Befehl)')
+})
+
+test('without dirt a birch too tall for the ground is left standing and reported once', async t => {
+  const { bot, blocks, lumberReports, run } = birchSetup(t, [item(307, 4, 12)])
+  bot.lumberjack.start({ x: .5, z: .5, label: 'Wald' })
+  assert.ok(await run(() => bot.lumberjack.status().activity === 'Wartet auf Holz', 3000))
+  for (let y = 71; y <= 78; y++) assert.equal(blocks.get(key(3, y, 0)), 'minecraft:birch_log')
+  assert.equal(lumberReports.filter(text => /fehlt Erde/.test(text)).length, 1)
+  assert.equal(bot.lumberjack.status().lastSummary, null)
+})
+
+test('a top log left standing is finished first in the next round, from a pillar in the empty trunk column', async t => {
+  const refuse = new Map([[key(3, 78, 0), 4]])
+  const { bot, blocks, broken, heldCounts, run } = birchSetup(t, [item(302, 32, 11), item(307, 4, 12)], { refuse })
+  bot.lumberjack.start({ x: .5, z: .5, label: 'Wald' })
+  assert.ok(await run(() => bot.lumberjack.status().activity === 'Wartet auf Holz', 6000))
+  assert.equal(blocks.get(key(3, 78, 0)), 'minecraft:birch_log', 'Refused on each try from the pillar: left for the next round')
+  assert.equal(blocks.get(key(3, 71, 0)), 'minecraft:air', 'No sapling under an unfinished tree')
+  assert.equal(bot.lumberjack.pillar.size, 0)
+  const climbed = heldCounts.length
+  assert.ok(climbed > 0)
+  assert.ok(await run(() => bot.lumberjack.status().lastSummary === '1 Birke gefällt (1 Stamm), 1 Setzling gepflanzt.', 6000))
+  assert.equal(blocks.get(key(3, 78, 0)), 'minecraft:air')
+  assert.equal(heldCounts[climbed], 32, 'A new climb takes the count from the inventory again, not the old prediction')
+  assert.equal(blocks.get(key(3, 71, 0)), 'minecraft:birch_sapling')
+  assert.equal(broken.filter(([, name]) => name === 'minecraft:birch_log').length, 8)
+  assert.equal(bot.lumberjack.pillar.size, 0)
+})
+
+test('leaves kept by a neighbouring tree are not waited for after felling', async t => {
+  const neighbour = new Map([[key(5, 78, 0), 'minecraft:birch_leaves'], [key(6, 78, 0), 'minecraft:oak_log']])
+  const { bot, blocks, run, now } = birchSetup(t, [item(302, 32, 11), item(307, 4, 12)], { neighbour })
+  bot.lumberjack.start({ x: .5, z: .5, label: 'Wald' })
+  const start = now()
+  assert.ok(await run(() => bot.lumberjack.status().activity === 'Wartet auf Holz', 6000))
+  assert.equal(blocks.get(key(3, 71, 0)), 'minecraft:birch_sapling')
+  assert.equal(blocks.get(key(5, 78, 0)), 'minecraft:birch_leaves', 'Still there')
+  assert.ok(now() - start < 90000, `Round took ${now() - start} ms; the decay wait alone would be 120 s`)
+})
+
+test('a drop under a low bush is reached by breaking the leaves over the nearest edge column', async t => {
+  // A bush over x 7..9 at head height; a wall on its near side leaves no standing place around the drop at its edge.
+  const neighbour = new Map()
+  for (let x = 7; x <= 9; x++) for (let z = -1; z <= 1; z++) neighbour.set(key(x, 72, z), 'minecraft:oak_leaves')
+  for (let z = -1; z <= 1; z++) neighbour.set(key(6, 71, z), 'minecraft:stone')
+  const { bot, client, blocks, pickups, run } = birchSetup(t, [item(302, 32, 11), item(307, 4, 12)], { neighbour })
+  client.emit('add_item_entity', { runtime_entity_id: 70n, entity_id_self: 71n, item: item(307, 1, 70), position: { x: 7.5, y: 71.1, z: .5 } })
+  bot.lumberjack.start({ x: .5, z: .5, label: 'Wald' })
+  assert.ok(await run(() => pickups.includes('70'), 6000), 'The sapling under the bush is picked up')
+  assert.equal(blocks.get(key(7, 72, 0)), 'minecraft:air', 'The leaf over the drop is gone')
+  assert.equal(blocks.get(key(8, 72, 0)), 'minecraft:oak_leaves', 'The rest of the bush stays')
+})
+
+test('the sapling is planted right after felling, before the leaves have decayed', async t => {
+  const neighbour = new Map([[key(3, 79, 0), 'minecraft:birch_leaves']])   // never decays, no log near it
+  const { bot, blocks, run, now } = birchSetup(t, [item(302, 32, 11), item(307, 4, 12)], { neighbour })
+  bot.lumberjack.start({ x: .5, z: .5, label: 'Wald' })
+  assert.ok(await run(() => bot.lumberjack.status().activity === 'Wartet auf Laubzerfall', 6000))
+  assert.equal(blocks.get(key(3, 71, 0)), 'minecraft:birch_sapling', 'Planted before the decay wait')
+  const waiting = now()
+  assert.ok(await run(() => bot.lumberjack.status().activity === 'Wartet auf Holz', 6000))
+  assert.ok(now() - waiting >= 110000, 'The bot still waits for the leaves')
+  assert.equal(bot.lumberjack.status().lastSummary, '1 Birke gefällt (8 Stämme), 1 Setzling gepflanzt.')
+})
+
+test('pillar dirt overgrown with grass is still climbed down and the sapling is planted', async t => {
+  const { bot, blocks, broken, run } = birchSetup(t, [item(302, 32, 11), item(307, 4, 12)], { grass: true })
+  bot.lumberjack.start({ x: .5, z: .5, label: 'Wald' })
+  assert.ok(await run(() => bot.lumberjack.status().activity === 'Wartet auf Holz', 6000))
+  assert.deepEqual(broken.filter(([, name]) => name === 'minecraft:grass_block').map(([at]) => at), [key(3, 72, 0), key(3, 71, 0)])
+  assert.equal(blocks.get(key(3, 71, 0)), 'minecraft:birch_sapling')
+  assert.equal(blocks.get(key(3, 72, 0)), 'minecraft:air')
+  assert.equal(bot.lumberjack.pillar.size, 0)
+  assert.equal(bot.lumberjack.status().lastSummary, '1 Birke gefällt (8 Stämme), 1 Setzling gepflanzt.')
 })

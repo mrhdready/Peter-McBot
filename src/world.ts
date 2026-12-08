@@ -107,6 +107,7 @@ export class ChunkWorld {
   private campfireStates = new Uint8Array()
   private cropGrowth = new Int8Array()
   private cropDirection = new Int8Array()
+  private treeFlags = new Uint8Array()
   private runtimeIds = new Map<number, number>()
   readonly terrain = new Terrain((x, y, z) => this.collisionAt(x, y, z))
   // When true, routes may pass closed hand-openable doors and fence gates; navigation opens them on the way.
@@ -156,6 +157,7 @@ export class ChunkWorld {
     this.campfireStates = new Uint8Array()
     this.cropGrowth = new Int8Array()
     this.cropDirection = new Int8Array()
+    this.treeFlags = new Uint8Array()
     this.runtimeIds.clear()
     this.blockedDoors.clear()
     this.mapCache = null
@@ -187,6 +189,7 @@ export class ChunkWorld {
         this.campfireStates = message.campfireStates
         this.cropGrowth = message.cropGrowth
         this.cropDirection = message.cropDirection
+        this.treeFlags = message.treeFlags
         for (const [name, block] of Object.entries(this.blocks!)) {
           for (let id = block.min; id <= block.max; id++) {
             this.stateNames[id] = name
@@ -612,6 +615,12 @@ export class ChunkWorld {
       if (!cell || cell.boxes.some(b => p.x > x + b[0] && p.x < x + b[3] && p.y > y + b[1] && p.y < y + b[4] && p.z > z + b[2] && p.z < z + b[5])) return false
     }
     return true
+  }
+
+  /** Tree flags of the block at (x, y, z), or null while unknown: 1 = log not upright, 2 = leaves placed by a player. */
+  treeFlagsAt (x: number, y: number, z: number): number | null {
+    const id = this.stateAt(x, y, z)
+    return id === null ? null : this.treeFlags[id] ?? 0
   }
 
   /** The crop at (x, y, z) and its growth 0..7, or null. `growth` is a crop's only state, so it is the offset in its state range. */

@@ -60,6 +60,15 @@ port.on('message', async message => {
         const direction = stateValue(states, 'direction')
         if (typeof direction === 'number') cropDirection[id] = direction
       }
+      // Tree felling: bit 1 = a log that does not stand upright (pillar_axis x/z), bit 2 = leaves placed by a player.
+      const treeFlags = new Uint8Array(registry.blockStates.length)
+      for (let id = 0; id < registry.blockStates.length; id++) {
+        const states = registry.blockStates[id]?.states
+        const axis = stateValue(states, 'pillar_axis')
+        if (axis !== undefined && axis !== 'y') treeFlags[id] |= 1
+        const persistent = stateValue(states, 'persistent_bit')
+        if (persistent === true || persistent === 1) treeFlags[id] |= 2
+      }
       // 1 lower, 2 upper door half. Bedrock keeps facing and open state on the lower half; the world model resolves upper halves to it.
       const doorHalf = new Uint8Array(registry.blockStates.length)
       for (const block of Object.values(registry.blocksByName) as any[]) {
@@ -94,8 +103,8 @@ port.on('message', async message => {
           doorToggle[closed] = open; doorToggle[open] = closed; doorOpen[open] = 1
         }
       }
-      port.postMessage({ type: 'ready', campfireStates, blocks, air: registry.blocksByName.air.defaultState, runtimePairs, walkFlags, collisionIds, collisionShapes: shapes, doorToggle, doorOpen, doorHalf, cropGrowth, cropDirection, sourceWater },
-        [campfireStates.buffer, runtimePairs.buffer, walkFlags.buffer, collisionIds.buffer, doorToggle.buffer, doorOpen.buffer, doorHalf.buffer, cropGrowth.buffer, cropDirection.buffer, sourceWater.buffer])
+      port.postMessage({ type: 'ready', campfireStates, blocks, air: registry.blocksByName.air.defaultState, runtimePairs, walkFlags, collisionIds, collisionShapes: shapes, doorToggle, doorOpen, doorHalf, cropGrowth, cropDirection, treeFlags, sourceWater },
+        [campfireStates.buffer, runtimePairs.buffer, walkFlags.buffer, collisionIds.buffer, doorToggle.buffer, doorOpen.buffer, doorHalf.buffer, cropGrowth.buffer, cropDirection.buffer, treeFlags.buffer, sourceWater.buffer])
       return
     }
     const payload = Buffer.from(message.payload)

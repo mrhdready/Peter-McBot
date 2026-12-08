@@ -250,6 +250,8 @@ export class BotController {
         // A chat or web UI target wakes the bot; it starts once the sleeper has let go.
         if (this.sleep.active && !job) this.sleep.interrupt()
         if (this.sleep.active) { this.commands.push(command); continue }
+        // On its dirt pillar the lumberjack climbs down first; other targets wait for that.
+        if (this.lumberjack.climbing && job?.id !== 'lumberjack') { this.lumberjack.leavePillar(); this.commands.push(command); continue }
         if (job && !this.acceptsNavigation(job)) continue
         this.previewJob?.cancel()
         // A target from the web UI ends the running mode; a mode's own targets keep it running.

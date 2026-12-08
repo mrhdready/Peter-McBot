@@ -87,6 +87,9 @@ export class Navigator {
   private inputActive = false
   private teleportPending = false
   private jumping = false
+  // A jump in place requested for pillaring, and the pitch held from its take-off until the landing.
+  private jumpRequest: { pitch: number } | null = null
+  private jumpPitch: number | null = null
   private waterExit = false
   private jumpReleased = false
   private progressAt = 0
@@ -117,7 +120,7 @@ export class Navigator {
     this.doorPending = null; this.openedDoors = []
     this.velocity = { x: 0, z: 0 }; this.neutral = false; this.inputActive = false; this.teleportPending = false; this.tick = 0n; this.tickBase = 0n; this.lastCorrection = -1n
     this.velocityY = -.0784; this.grounded = true; this.fallFrom = 0; this.settling = false
-    this.jumping = false; this.jumpReleased = false
+    this.jumping = false; this.jumpReleased = false; this.jumpRequest = null; this.jumpPitch = null
     this.waterExit = false
     this.world.navigation = { status: 'idle', target: null, feetY: null, path: [], remaining: 0, replans: 0, corrections: 0, message: null }
   }
@@ -463,6 +466,19 @@ export class Navigator {
     this.lookAt(send, point)
   }
 
+  /**
+   * Jumps in place on the next tick (pillaring), looking down with `pitch` until the landing. Only while no navigation runs and
+   * the bot stands still on the ground; returns false otherwise. Gravity and the landing are the settling ticks of `step`.
+   */
+  jump (pitch = 0) {
+    if (['planning', 'moving'].includes(this.world.navigation.status) || this.settling || this.neutral || !this.grounded || !this.world.position) return false
+    this.jumpRequest = { pitch }
+    return true
+  }
+
+  /** True from a requested jump until the bot stands still on the ground again. */
+  get airborne () { return this.jumpRequest !== null || this.settling || this.neutral || !this.grounded }
+
   /** Turns the bot towards a point with one input packet without moving it. */
   face (send: Send, toward: Target) {
     const p = this.world.position
@@ -579,7 +595,8 @@ export class Navigator {
       this.jumping = false; this.waterExit = stillWet
     }
     const next = { ...motion.position, y: motion.position.y + EYE_HEIGHT }
-    this.sendInput(send, next, { x: motion.dx * damping, y: motion.velocityY, z: motion.dz * damping }, input, motion.onGround, jump, { ascend: motion.ascend })
+    this.sendInput(send, next, { x: motion.dx * damping, y: motion.velocityY, z: motion.dz * damping }, input, motion.onGround, jump,
+      { ascend: motion.ascend, ...(this.jumpPitch !== null ? { pitch: this.jumpPitch } : {}) })
     this.world.navigation.feetY = motion.position.y
     this.world.position = next; this.world.positionSource = 'predicted'; this.world.setCenter(next)
     return true
@@ -619,6 +636,14 @@ export class Navigator {
       if (wasSettling && this.world.navigation.status === 'planning') this.plan()
       if (waitingForDoors || this.world.navigation.status !== 'planning') return
     }
+    if (this.jumpRequest && this.world.position && !['planning', 'moving'].includes(this.world.navigation.status)) {
+      // Pillaring: one jump in place; the settling ticks below then carry the bot up and down until it lands.
+      this.jumpPitch = this.jumpRequest.pitch; this.jumpRequest = null
+      this.velocity = { x: 0, z: 0 }
+      if (this.move(send, 0, 0, 0, true)) this.settling = !this.grounded
+      else this.jumpPitch = null
+      return
+    }
     if (!this.settling && !['planning', 'moving'].includes(this.world.navigation.status)) this.settleFromRest()
     if (this.teleportPending && !this.settling && ['planning', 'moving'].includes(this.world.navigation.status) && this.world.position) {
       this.sendInput(send, this.world.position, { x: 0, y: -.0784, z: 0 }, 0, true)
@@ -632,7 +657,7 @@ export class Navigator {
           this.neutral = false; this.settling = false; return
         }
         if (this.grounded && this.world.canStandAt(this.world.position.x, this.world.position.z, this.world.position.y - EYE_HEIGHT)) {
-          this.settling = false; this.velocity = { x: 0, z: 0 }
+          this.settling = false; this.velocity = { x: 0, z: 0 }; this.jumpPitch = null
           if (this.world.navigation.status === 'planning') this.plan()
         }
       } else this.sendInput(send, this.world.position, { x: 0, y: -.0784, z: 0 }, 0, true)

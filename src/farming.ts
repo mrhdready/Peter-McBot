@@ -13,7 +13,7 @@
  *   mob_equipment with the seed's hotbar slot and a click_block on the farmland's top face.
  */
 import type { ChestPlanner, ChestResult, Command } from './bot.js'
-import type { Position, WorldState } from './state.js'
+import type { ItemEntity, Position, WorldState } from './state.js'
 import type { Navigator } from './navigation.js'
 import { FARM_CROPS, WorldError, type CropKind } from './world.js'
 import { isDeepStrictEqual } from 'node:util'
@@ -26,6 +26,7 @@ import { FarmSettings, CROP_GROUP } from './farm-settings.js'
 import { EYE_HEIGHT } from './pathfinder.js'
 
 import { dropColumn, nearestDrop, PICKUP_MS } from './item-collection.js'
+import { BREAK_MS as TREE_BREAK_MS, PILLAR_BLOCK, PillarLog, isPillarBlock, SPECIES, TREE_LEAVES_PERSISTENT, TREE_SOIL, isAir, key as blockKey, planTree, scanTree, sight, treeBases, type Aim, type Block, type Tree, type TreeSpecies } from './trees.js'
 
 type Send = (name: string, params: unknown) => void
 type Spot = Position & { kind: CropKind; direction?: number }
@@ -34,7 +35,20 @@ type Stand = { x: number; z: number; feetY: number }
 /** Crop → the item that plants it. */
 export const CROPS: Partial<Record<CropKind, string>> = { wheat: 'wheat_seeds', carrots: 'carrot', potatoes: 'potato', beetroot: 'beetroot_seeds', cocoa: 'cocoa_beans' }
 /** Seeds and fruits the bot keeps for replanting; everything above goes into a chest. */
-export const RESERVE: Record<string, number> = { wheat_seeds: 64, carrot: 16, potato: 16, beetroot_seeds: 64, cocoa_beans: 64 }
+export const RESERVE: Record<string, number> = { wheat_seeds: 64, carrot: 16, potato: 16, beetroot_seeds: 64, cocoa_beans: 64, birch_sapling: 16, dirt: 32 }
+/** What the lumberjack stores; dirt for pillars and the sapling reserve stay in the inventory. */
+const LUMBER_DEPOSIT = ['bamboo', 'birch_log', 'stick', 'birch_sapling']
+// How long the lumberjack waits for the leaves of a felled tree to decay (live: about 70 % within 145 s).
+const DECAY_MS = 120000
+// During the decay wait, drops given up are tried again this often.
+const DECAY_CHECK_MS = 30000
+// Leaves within this many blocks (Manhattan) of a log may be kept by it and are not waited for (vanilla decays beyond 6).
+const LEAF_RANGE = 6
+// A tree is started only with this many free slots.
+const TREE_FREE_SLOTS = 4
+const TREE_ATTEMPTS = 3
+// done: felled; later: try again next round (unknown blocks, no dirt); failed: counts towards TREE_ATTEMPTS; skip: never again.
+type FellResult = 'done' | 'later' | 'failed' | 'skip'
 /** Harvest items that are stored: wheat, beetroot and poisonous potatoes always, the others above their reserve. */
 export const DEPOSIT = ['wheat', 'poisonous_potato', 'wheat_seeds', 'carrot', 'potato', 'beetroot', 'beetroot_seeds', 'sugar_cane', 'melon_slice', 'melon_block', 'pumpkin', 'cocoa_beans', 'sweet_berries']
 const CROP_LABELS: Record<CropKind, string> = { wheat: 'Weizen', carrots: 'Karotten', potatoes: 'Kartoffeln', beetroot: 'Rote Bete', melon_block: 'Melonen', pumpkin: 'Kürbisse', reeds: 'Zuckerrohr', cocoa: 'Kakao', sweet_berry_bush: 'Süßbeeren', bamboo: 'Bambushalme' }
@@ -52,6 +66,9 @@ const DEPOSIT_THRESHOLD = 64
 const MAX_CHESTS = 3
 const log = (message: string) => console.log('[farm] ' + message)
 const fixed = (n: number) => Math.round(n * 10) / 10
+// Standing spots tried per drop before it is given up for the round; each failed walk can take up to the planner's 15 s.
+const DROP_SPOTS = 3
+const dropKey = (id: string, item: ItemEntity) => `${id}@${Math.floor(item.position.x)},${Math.floor(item.position.y)},${Math.floor(item.position.z)}`
 
 class Cancelled extends Error {}
 
@@ -60,7 +77,7 @@ export interface FarmHost {
   readonly state: WorldState
   /** Loaded radius in blocks. */
   readonly reach: number
-  readonly navigator: Pick<Navigator, 'lookAt' | 'clickBlock'>
+  readonly navigator: Pick<Navigator, 'lookAt' | 'clickBlock' | 'jump' | 'airborne'>
   /** Tells the scheduler that this mode starts; it switches any other mode off. */
   activate? (): void
   /** End of the hold time after a command, while the mode waits for it. */
@@ -82,7 +99,7 @@ export type FarmStatus = {
   pausedUntil: number | null; lastSummary: string | null; groups: import('./farm-settings.js').FarmGroups; woods?: WoodTypes
 }
 type Wait = { done: () => boolean; until: number; each?: (send: Send) => void; resolve: (ok: boolean) => void; reject: (error: Error) => void }
-type Tally = { harvested: Record<CropKind, number>; planted: number; unplanted: number }
+type Tally = { harvested: Record<CropKind, number>; planted: number; unplanted: number; trees: number; logs: number; saplings: number }
 
 export class Farmer implements ModeJob {
   private suspended = new Set<SuspendReason>()
@@ -99,6 +116,8 @@ export class Farmer implements ModeJob {
     }
     this.nextScanAt = 0
     this.cancel()
+    // A bot on its pillar first climbs down; commands wait for that (see BotController).
+    this.leavePillar()
     this.host.publish()
   }
 
@@ -109,7 +128,7 @@ export class Farmer implements ModeJob {
   }
 
   get on () { return this.enabled }
-  interruptible () { return !this.inventoryBusy }
+  interruptible () { return !this.inventoryBusy && !this.elevated }
   onEnded: (result: JobResult) => void = () => {}
 
   get inventoryBusy () { return this.inventoryOpening || this.inventoryWindow !== null }
@@ -142,16 +161,36 @@ export class Farmer implements ModeJob {
   private returnBlocked = false
 
   private woodSettings = new WoodSettings()
+  private pillar = new PillarLog()
+  // True while the bot climbs down its pillar after a pause, stop or switch-off; no round starts meanwhile.
+  private leaving = false
+  // Set when climbing down after an interruption failed; commands then go ahead although the bot is still up.
+  private stuck = false
+  // Tree bases that cannot be felled since the start (rejected, or failed TREE_ATTEMPTS times), failed attempts per base,
+  // trees whose upper logs were left standing (finished first in the next round), and empty trunk bases waiting for a sapling.
+  private skippedTrees = new Set<string>()
+  private treeFailures = new Map<string, number>()
+  private unfinished = new Map<string, Tree>()
+  private saplingSpots: Block[] = []
+  // Items fetched from a chest in this round, so each is tried once per round.
+  private fetched = new Set<string>()
+  // Drops given up in this round, by entity and block (`dropKey`).
+  private droppedOut = new Set<string>()
+  // Predicted count of the dirt stack in hand while pillaring (`model` is the inventory count it was derived from).
+  private dirtHand: { slot: number; model: number; count: number } | null = null
   private dimension: number | string | null = null
 
   // Both jobs share navigation, acknowledged inventory moves, cancellation and chest handling.
   constructor (private host: FarmHost, private mode: 'farm' | 'lumberjack' = 'farm') {}
 
   private get label () { return this.mode === 'lumberjack' ? 'Holzfäller' : 'Farming' }
-  private get depositItems () { return this.mode === 'lumberjack' ? ['bamboo'] : DEPOSIT }
+  private get depositItems () { return this.mode === 'lumberjack' ? LUMBER_DEPOSIT : DEPOSIT }
 
   loadSettings (file: string) {
-    if (this.mode === 'lumberjack') this.woodSettings = new WoodSettings(file)
+    if (this.mode === 'lumberjack') {
+      this.woodSettings = new WoodSettings(file)
+      this.pillar = new PillarLog(file.replace(/\.json$/, '') + '.pillar.json')
+    }
     else this.settings = new FarmSettings(file)
   }
 
@@ -183,7 +222,7 @@ export class Farmer implements ModeJob {
     this.enabled = true; this.once = once; this.anchor = { ...anchor, ...(anchor.y === undefined && Math.floor(anchor.x) === Math.floor(p.x) && Math.floor(anchor.z) === Math.floor(p.z) ? { y: p.y - EYE_HEIGHT } : {}) }
     this.returnBlocked = false
     this.nextScanAt = 0; this.lastSummary = null
-    this.unplanted = []; this.reported.clear()
+    this.unplanted = []; this.reported.clear(); this.skippedTrees.clear(); this.treeFailures.clear(); this.unfinished.clear(); this.saplingSpots = []
     this.setActivity('Startet')
     log(`An${once ? ' (ein Durchgang)' : ''}: Anker ${anchor.label} (${fixed(anchor.x)}, ${fixed(anchor.z)}), Radius ${this.radius}.`)
     this.onReport(`${this.label} ${once ? 'einmal' : 'an'}: ${anchor.label}, Radius ${this.radius}.`)
@@ -195,6 +234,7 @@ export class Farmer implements ModeJob {
     if (!this.enabled) return false
     this.enabled = false
     this.cancel()
+    this.leavePillar()
     this.unplanted = []
     this.setActivity('Aus')
     log('Aus' + (reason ? ': ' + reason : '') + '.')
@@ -249,6 +289,8 @@ export class Farmer implements ModeJob {
       this.inventoryClosing = false
       send('container_close', { window_id: windowId, window_type: windowType, server: false })
     }
+    // Climbing down a pillar goes on while the mode is paused or off.
+    if (this.leaving) { this.advance(send); return }
     if (this.suspended.has('sleep')) return
     if (this.haltNavigation) { this.haltNavigation = false; this.host.stopNavigation() }
     if (!this.enabled) return
@@ -269,13 +311,18 @@ export class Farmer implements ModeJob {
         this.running = false
         this.nextScanAt = this.host.now() + SCAN_MS
         if (this.once && this.enabled && !this.returnBlocked) this.off('ein Durchgang erledigt', 'finished')
-        else if (this.enabled) this.setActivity(this.returnBlocked ? 'Anker nicht erreichbar; wartet' : this.mode === 'lumberjack' ? (!this.hasFreeSlot() ? 'Pausiert (Inventar voll)' : 'Wartet auf Bambus') : 'Wartet auf reife Pflanzen')
+        else if (this.enabled) this.setActivity(this.returnBlocked ? 'Anker nicht erreichbar; wartet' : this.mode === 'lumberjack' ? (!this.hasFreeSlot() ? 'Pausiert (Inventar voll)' : this.woodSettings.woods.birch ? 'Wartet auf Holz' : 'Wartet auf Bambus') : 'Wartet auf reife Pflanzen')
       })
     }
+    this.advance(send)
+  }
+
+  /** Resolves the running wait once its condition holds or its time is up; otherwise runs its per-tick action. */
+  private advance (send: Send) {
     const wait = this.wait
     if (!wait) return
     if (wait.done()) { this.wait = null; wait.resolve(true) }
-    else if (now >= wait.until) { this.wait = null; wait.resolve(false) }
+    else if (this.host.now() >= wait.until) { this.wait = null; wait.resolve(false) }
     else wait.each?.(send)
   }
 
@@ -285,6 +332,7 @@ export class Farmer implements ModeJob {
     this.token++
     this.running = false
     this.haltNavigation = true
+    this.leaving = false
     if (this.chestOpen) { this.chestOpen = false; this.host.cancelChest() }
     const wait = this.wait
     this.wait = null
@@ -355,11 +403,14 @@ export class Farmer implements ModeJob {
     const anchor = this.anchor!
     const state = this.host.state
     const here = () => state.position!
+    // A pillar left standing on (error, restart) comes down before the bot walks anywhere.
+    if (this.elevated) await this.descendPillar()
     if (anchor.y === undefined || this.returnBlocked || Math.hypot(here().x - anchor.x, here().z - anchor.z) > this.radius) {
       if (!(await this.returnToAnchor())) return
     }
     this.reported.delete('anchor')
-    const tally: Tally = { harvested: Object.fromEntries(FARM_CROPS.map(kind => [kind, 0])) as Record<CropKind, number>, planted: 0, unplanted: 0 }
+    const tally: Tally = { harvested: Object.fromEntries(FARM_CROPS.map(kind => [kind, 0])) as Record<CropKind, number>, planted: 0, unplanted: 0, trees: 0, logs: 0, saplings: 0 }
+    this.fetched.clear(); this.droppedOut.clear()
     // Spots left without seed earlier come first, as long as a seed is there now.
     if (this.unplanted.length) {
       const waiting = this.unplanted.splice(0)
@@ -393,12 +444,15 @@ export class Farmer implements ModeJob {
       if (!choice.stand) { log(`Kein Standplatz für (${choice.members[0].x}, ${choice.members[0].y}, ${choice.members[0].z}).`); continue }
       await this.cluster(choice.stand, choice.members, tally)
     }
+    if (this.mode === 'lumberjack') await this.fellTrees(tally)
     const harvested = FARM_CROPS.reduce((sum, kind) => sum + tally.harvested[kind], 0)
     if (this.unplanted.length) await this.fetchSeeds(tally)
     if (this.surplus() > DEPOSIT_THRESHOLD || !this.hasFreeSlot()) await this.deposit()
-    if (harvested) {
+    if (harvested || tally.trees) {
       const parts = FARM_CROPS.filter(kind => tally.harvested[kind]).map(kind => `${tally.harvested[kind]} ${kind === 'bamboo' && tally.harvested[kind] === 1 ? 'Bambushalm' : CROP_LABELS[kind]}`)
-      const summary = `${parts.join(', ')} geerntet` + (this.mode === 'lumberjack' ? '' : `, ${tally.planted} neu gepflanzt`) + (this.unplanted.length ? `, ${this.unplanted.length} Stelle(n) ohne Saatgut` : '') + '.'
+      const trees = tally.trees ? `${tally.trees} ${tally.trees === 1 ? 'Birke' : 'Birken'} gefällt (${tally.logs} ${tally.logs === 1 ? 'Stamm' : 'Stämme'})` + `, ${tally.saplings} ${tally.saplings === 1 ? 'Setzling' : 'Setzlinge'} gepflanzt` : ''
+      const summary = [harvested ? `${parts.join(', ')} geerntet` + (this.mode === 'lumberjack' ? '' : `, ${tally.planted} neu gepflanzt`) : '', trees].filter(Boolean).join(', ') +
+        (this.unplanted.length ? `, ${this.unplanted.length} Stelle(n) ohne Saatgut` : '') + (this.saplingSpots.length ? `, ${this.saplingSpots.length} Stelle(n) ohne Setzling` : '') + '.'
       this.lastSummary = summary
       log('Runde: ' + summary)
       this.onReport(summary)
@@ -540,19 +594,19 @@ export class Farmer implements ModeJob {
     return -1
   }
 
-  // Bamboo bases obstruct their column, so collect from safe neighbouring positions as well.
-  private async collectBamboo () {
+  private collectBamboo () { return this.collectDrops(['bamboo'], 'Sammelt Bambus ein') }
+
+  // Bamboo bases and tree stumps obstruct their column, so collect from safe neighbouring positions as well. A drop that cannot
+  // be reached (one on leaves, say) is left for this round at that place; once it has fallen further it is tried again.
+  private async collectDrops (names: readonly string[], activity: string, where: (item: ItemEntity) => boolean = () => true) {
     const state = this.host.state
     const anchor = this.anchor!
-    const skipped = new Set<string>()
     for (let attempt = 0; attempt < 256 && this.hasFreeSlot(); attempt++) {
-      const drop = nearestDrop(state, (id, item) => !skipped.has(id) && shortName(item.name) === 'bamboo' &&
-        Math.hypot(item.position.x - anchor.x, item.position.z - anchor.z) <= this.radius)
+      const drop = this.openDrop(names, where)
       if (!drop) return
-      this.setActivity('Sammelt Bambus ein')
+      this.setActivity(activity)
       const [id, item] = drop
       const column = dropColumn(item)
-      const p = state.position!
       const spots: Stand[] = []
       for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
         const x = column.x + dx; const z = column.z + dz
@@ -561,16 +615,64 @@ export class Farmer implements ModeJob {
           if (state.canStandAt(x + .5, z + .5, feetY)) spots.push({ x, z, feetY })
         }
       }
-      spots.sort((a, b) => Math.hypot(a.x + .5 - p.x, a.z + .5 - p.z, a.feetY + EYE_HEIGHT - p.y) -
-        Math.hypot(b.x + .5 - p.x, b.z + .5 - p.z, b.feetY + EYE_HEIGHT - p.y))
-      let arrived = false
-      for (const spot of spots) {
-        if (await this.goTo(spot, 'Bambus-Drop')) { arrived = true; break }
+      // Nearest to the drop first: from a neighbouring column it can lie just out of pickup range (near the far edge of its
+      // block), so a failed pickup goes on to the next spot.
+      const away = (s: Stand) => Math.hypot(s.x + .5 - item.position.x, s.z + .5 - item.position.z, s.feetY - item.position.y)
+      spots.sort((a, b) => away(a) - away(b))
+      if (!spots.length) {
+        const freed = await this.clearLeavesAt(column, Math.floor(item.position.y))
+        if (freed) spots.push(freed)
       }
-      if (arrived) await this.ticks(PICKUP_MS, () => state.items.get(id)?.uniqueId !== item.uniqueId,
-        send => this.host.navigator.lookAt(send, state.items.get(id)?.position ?? item.position))
-      if (state.items.get(id)?.uniqueId === item.uniqueId) skipped.add(id)
+      const taken = () => state.items.get(id)?.uniqueId !== item.uniqueId
+      for (const spot of spots.slice(0, DROP_SPOTS)) {
+        if (taken()) break
+        if (!(await this.goTo(spot, 'Drop'))) continue
+        if (await this.ticks(PICKUP_MS, taken, send => this.host.navigator.lookAt(send, state.items.get(id)?.position ?? item.position))) break
+      }
+      if (state.items.get(id)?.uniqueId === item.uniqueId) {
+        log(`Drop ${shortName(item.name)} bei (${fixed(item.position.x)}, ${fixed(item.position.y)}, ${fixed(item.position.z)}) nicht erreicht.`)
+        this.droppedOut.add(dropKey(id, item))
+      }
     }
+  }
+
+  // A drop under a low crown or a bush has no standing place around it: breaks the natural leaves at the feet and head of the
+  // nearest neighbouring columns whose other blocks there have no collision, and returns the first that becomes standable.
+  private async clearLeavesAt (column: { x: number; z: number }, feetY: number): Promise<Stand | null> {
+    const state = this.host.state
+    const anchor = this.anchor!
+    const p = state.position!
+    const leaf = (b: Block) => /_leaves$/.test(state.blockNameAt(b.x, b.y, b.z) ?? '') &&
+      ((state.treeFlagsAt(b.x, b.y, b.z) ?? 0) & TREE_LEAVES_PERSISTENT) === 0
+    const free = (b: Block) => leaf(b) || state.collisionAt(b.x, b.y, b.z)?.boxes.length === 0
+    const columns: Block[] = []
+    for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
+      const x = column.x + dx; const z = column.z + dz
+      if (Math.hypot(x + .5 - anchor.x, z + .5 - anchor.z) > this.radius) continue
+      const body = [{ x, y: feetY, z }, { x, y: feetY + 1, z }]
+      if (body.some(leaf) && body.every(free)) columns.push({ x, y: feetY, z })
+    }
+    // Nearest to the bot first: that is the edge of the bush, where it can walk in; an inner column would stay walled in by
+    // the leaves around it. A neighbouring column is close enough to pick the drop up, as for the other spots.
+    columns.sort((a, b) => Math.hypot(a.x + .5 - p.x, a.z + .5 - p.z) - Math.hypot(b.x + .5 - p.x, b.z + .5 - p.z))
+    for (const c of columns.slice(0, DROP_SPOTS)) {
+      for (const b of [{ ...c, y: c.y + 1 }, c]) {
+        if (!leaf(b)) continue
+        const stand = this.standNear(b)
+        if (!stand || !(await this.goTo(stand, 'Laub'))) break
+        this.setActivity('Räumt Laub weg')
+        if (!(await this.breakBlock(b, TREE_BREAK_MS.leaves, sight(state, state.position!, b).aim))) break
+      }
+      if (state.canStandAt(c.x + .5, c.z + .5, c.y)) return { x: c.x, z: c.z, feetY: c.y }
+    }
+    return null
+  }
+
+  // The nearest drop of `names` within the radius that was not given up at its current place in this round.
+  private openDrop (names: readonly string[], where: (item: ItemEntity) => boolean = () => true) {
+    const anchor = this.anchor!
+    return nearestDrop(this.host.state, (id, item) => names.includes(shortName(item.name)) && where(item) && !this.droppedOut.has(dropKey(id, item)) &&
+      Math.hypot(item.position.x - anchor.x, item.position.z - anchor.z) <= this.radius)
   }
 
   // Walks onto the columns of drops around the standing place until they are picked up (at most PICKUP_WALKS walks).
@@ -687,6 +789,437 @@ export class Farmer implements ModeJob {
       this.equipped = { slot: index, stackId: slot.stackId }
     }
     return index
+  }
+
+  // ---- trees (lumberjack) ----
+
+  /** True while the bot stands on dirt it placed; commands and sleep wait until it is down again. */
+  get elevated () {
+    if (this.mode !== 'lumberjack' || !this.pillar.size) return false
+    const p = this.host.state.position
+    if (!p) return false
+    const blocks = this.pillar.list()
+    return blocks.some(b => b.x === Math.floor(p.x) && b.z === Math.floor(p.z)) && p.y - EYE_HEIGHT > blocks[0].y + .5
+  }
+
+  /** Whether other targets must wait: the bot is on its pillar and the descent has not failed. */
+  get climbing () { return this.leaving || (this.elevated && !this.stuck) }
+
+  /** Ends the running round and climbs down the pillar; runs on while the mode is paused or off. */
+  leavePillar () {
+    if (this.leaving || this.stuck || !this.elevated) return
+    this.cancel()
+    this.leaving = true
+    const token = this.token
+    log('Steigt vom Erdturm ab.')
+    this.descendPillar().catch((error: unknown) => {
+      if (!(error instanceof Cancelled) && this.token === token) log('Abstieg: ' + (error instanceof Error ? error.message : String(error)))
+    }).finally(() => {
+      if (this.token !== token) return
+      this.leaving = false
+      // A failed descent must not hold back commands for ever; the next round tries again.
+      this.stuck = this.elevated
+      this.host.publish()
+    })
+  }
+
+  // Breaks the placed dirt under the feet from the top down; the navigator lets the bot fall one block each time.
+  private async descendPillar () {
+    const state = this.host.state
+    this.stuck = false
+    for (let block = this.pillar.top(); block; block = this.pillar.top()) {
+      const name = state.blockNameAt(block.x, block.y, block.z)
+      if (name === null) return
+      if (!isPillarBlock(name)) { this.pillar.remove(block); continue }
+      const p = state.position!
+      if (Math.floor(p.x) !== block.x || Math.floor(p.z) !== block.z || Math.abs(p.y - EYE_HEIGHT - block.y - 1) > .05) return
+      this.setActivity('Baut ab')
+      const top = block
+      if (!(await this.breakBlock(top, TREE_BREAK_MS.dirt, { point: { x: top.x + .5, y: top.y + .999, z: top.z + .5 }, face: 1 }))) {
+        this.problem('descent', `Ich komme nicht von meinem Erdturm bei (${top.x}, ${top.y}, ${top.z}) herunter.`)
+        return
+      }
+      this.pillar.pop()
+      await this.ticks(2000, () => !this.host.navigator.airborne && Math.abs(state.position!.y - EYE_HEIGHT - top.y) < .05)
+    }
+  }
+
+  /** Breaks a block by hand: start, continue every tick until the server breaks it or `ms` passed, then predict and stop. */
+  private async breakBlock (block: Block, ms: number, aim: Aim) {
+    const state = this.host.state
+    const before = state.blockRuntimeIdAt(block.x, block.y, block.z)
+    if (before === null) return false
+    const changed = () => state.blockRuntimeIdAt(block.x, block.y, block.z) !== before
+    const position = { x: block.x, y: block.y, z: block.z }
+    const look = (send: Send, action: string) => this.host.navigator.lookAt(send, aim.point, { flags: ['block_action'], fields: { block_action: [{ action, position, face: aim.face }] } })
+    await this.act(send => look(send, 'start_break'))
+    await this.ticks(ms, changed, send => look(send, 'continue_break'))
+    if (!changed()) await this.act(send => look(send, 'predict_break'))
+    await this.act(send => look(send, 'stop_break'))
+    if (await this.ticks(1000, changed, send => this.host.navigator.lookAt(send, aim.point))) return true
+    await this.act(send => look(send, 'abort_break'))
+    log(`(${block.x}, ${block.y}, ${block.z}) nicht abgebaut.`)
+    return false
+  }
+
+  // Breaks one log of a tree if it is in reach, the leaves on the line of sight first. Logs already gone count as done.
+  private async breakTreeBlock (log: Block, species: TreeSpecies, gone: Set<string>) {
+    const state = this.host.state
+    const name = state.blockNameAt(log.x, log.y, log.z)
+    if (name === null) return false
+    if (name !== species.log) { gone.add(blockKey(log)); return true }
+    const eye = state.position!
+    const view = sight(state, eye, log, gone)
+    if (view.blocked || this.eyeDistance({ x: log.x + .5, y: log.y + .5, z: log.z + .5 }) > REACH) return false
+    for (const leaf of view.leaves) {
+      if (!/_leaves$/.test(state.blockNameAt(leaf.x, leaf.y, leaf.z) ?? '')) continue
+      await this.breakBlock(leaf, TREE_BREAK_MS.leaves, sight(state, eye, leaf, gone).aim)
+    }
+    if (!(await this.breakBlock(log, TREE_BREAK_MS.log, sight(state, eye, log, gone).aim))) return false
+    gone.add(blockKey(log))
+    return true
+  }
+
+  private async breakReachable (tree: Tree, gone: Set<string>) {
+    for (const log of tree.logs) {
+      if (!gone.has(blockKey(log))) await this.breakTreeBlock(log, tree.species, gone)
+    }
+  }
+
+  // Jumps and places dirt under the feet in the first tick the feet are a block higher (verified live). The held count is
+  // predicted, because the server does not always report the new count before the next click. Returns why it failed, or null.
+  private async placeUnderFeet (column: Block): Promise<string | null> {
+    const state = this.host.state
+    const feet = Math.round(state.position!.y - EYE_HEIGHT)
+    const target = { x: column.x, y: feet, z: column.z }
+    const below = { x: column.x, y: feet - 1, z: column.z }
+    const slot = await this.holdSeed(PILLAR_BLOCK, { x: column.x + .5, y: feet, z: column.z + .5 })
+    if (slot === null) { this.problem('dirt', 'Mir fehlt Erde zum Hochbauen; hohe Birken bleiben stehen.'); return 'keine Erde in der Hand' }
+    const runtime = state.blockRuntimeIdAt(below.x, below.y, below.z)
+    if (runtime === null) return 'Block unter den Füßen unbekannt'
+    const model = state.inventory.slotList()[slot]?.count ?? 0
+    if (!this.dirtHand || this.dirtHand.slot !== slot || this.dirtHand.model !== model) this.dirtHand = { slot, model, count: model }
+    const hand = this.dirtHand
+    if (!(await this.ticks(1000, () => !this.host.navigator.airborne))) return 'steht nicht still'
+    if (!this.host.navigator.jump(89)) return 'Sprung nicht möglich'
+    // Recorded before the click, so a pillar interrupted mid-jump is still cleaned up.
+    this.pillar.push(target)
+    const placed = () => isPillarBlock(state.blockNameAt(target.x, target.y, target.z))
+    let clicked = false
+    await this.ticks(2000, () => clicked && !this.host.navigator.airborne, send => {
+      if (clicked || state.position!.y - EYE_HEIGHT < feet + 1) return
+      this.host.navigator.clickBlock(send, below, runtime, { ...state.inventory.packetItem(slot), count: hand.count }, { face: 1, clickPos: { x: .5, y: 1, z: .5 }, hotbarSlot: slot })
+      clicked = true
+    })
+    if (!placed()) await this.ticks(1000, placed)
+    if (!placed()) {
+      this.pillar.remove(target)
+      this.dirtHand = null
+      return `Erde bei (${target.x}, ${target.y}, ${target.z}) nicht gesetzt${clicked ? '' : ' (Sprung zu niedrig)'}`
+    }
+    hand.count--
+    const height = state.position!.y - EYE_HEIGHT
+    return Math.abs(height - feet - 1) < .05 ? null : `steht nach dem Setzen auf ${height.toFixed(2)} statt ${feet + 1}`
+  }
+
+  // Why `log` cannot be broken from where the bot stands (for the log).
+  private whyNot (log: Block, gone: Set<string>) {
+    const view = sight(this.host.state, this.host.state.position!, log, gone)
+    const distance = this.eyeDistance({ x: log.x + .5, y: log.y + .5, z: log.z + .5 })
+    return `(${log.x}, ${log.y}, ${log.z}) ${view.blocked ? 'verdeckt von ' + view.blocked.name : `Abstand ${distance.toFixed(2)}`}`
+  }
+
+  // From the trunk column: breaks what is reachable, frees the headroom and builds one dirt block higher, until every log is
+  // gone. Returns why it stopped with logs left, or null.
+  private async pillarUp (tree: Tree, gone: Set<string>): Promise<string | null> {
+    const state = this.host.state
+    const { base, species } = tree
+    if (!(await this.goTo({ x: base.x, z: base.z, feetY: base.y }, 'Birkenstamm'))) return 'Stammspalte nicht erreicht'
+    // The prediction holds within one climb only: dirt picked up since (the descent's, say) can bring the count back to the
+    // model it was derived from, and a wrong count in the click makes the server refuse every placement.
+    this.dirtHand = null
+    const stop = (reason: string) => {
+      const left = tree.logs.filter(l => !gone.has(blockKey(l))).map(l => this.whyNot(l, gone))
+      return `${reason} auf Höhe ${(state.position!.y - EYE_HEIGHT).toFixed(2)}; ${left.join(', ')}`
+    }
+    for (;;) {
+      this.setActivity('Fällt Birke')
+      await this.breakReachable(tree, gone)
+      if (tree.logs.every(log => gone.has(blockKey(log)))) return null
+      // Higher only while a log is left above the eyes; the dirt in the inventory is the only other limit.
+      if (!tree.logs.some(l => !gone.has(blockKey(l)) && l.y + .5 > state.position!.y)) return stop('kein Stamm mehr über mir')
+      this.setActivity('Baut hoch')
+      const feet = Math.round(state.position!.y - EYE_HEIGHT)
+      for (const dy of [2, 3]) {
+        const b = { x: base.x, y: feet + dy, z: base.z }
+        const name = state.blockNameAt(b.x, b.y, b.z)
+        if (name === species.log) { if (!(await this.breakTreeBlock(b, species, gone))) return stop(`Stamm über dem Kopf (y ${b.y}) nicht abgebaut`) }
+        else if (name !== null && /_leaves$/.test(name)) { if (!(await this.breakBlock(b, TREE_BREAK_MS.leaves, { point: { x: b.x + .5, y: b.y + .001, z: b.z + .5 }, face: 0 }))) return stop(`Laub über dem Kopf (y ${b.y}) nicht abgebaut`) }
+        else if (name === null || !isAir(name)) return stop(`kein Platz über dem Kopf: ${name ?? 'unbekannt'}`)
+      }
+      const failed = await this.placeUnderFeet(base)
+      if (failed) return stop(failed)
+    }
+  }
+
+  // A standing column near `target` from which it is reachable with a free line of sight, nearest to the bot first.
+  private standNear (target: Block): Stand | null {
+    const state = this.host.state
+    const p = state.position!
+    let best: { stand: Stand; distance: number } | null = null
+    for (let dx = -2; dx <= 2; dx++) for (let dz = -2; dz <= 2; dz++) {
+      if (!dx && !dz) continue
+      const x = target.x + dx; const z = target.z + dz
+      for (const feetY of [target.y + 1, target.y + .5, target.y, target.y - .5, target.y - 1, target.y - 2, target.y - 3]) {
+        if (!state.canStandAt(x + .5, z + .5, feetY)) continue
+        // On top of leaves (a bush, a crown) there is rarely a way up; look lower in the column.
+        if (/_leaves$/.test(state.blockNameAt(x, Math.ceil(feetY) - 1, z) ?? '')) continue
+        const eye = { x: x + .5, y: feetY + EYE_HEIGHT, z: z + .5 }
+        if (Math.hypot(target.x + .5 - eye.x, target.y + .5 - eye.y, target.z + .5 - eye.z) > REACH || sight(state, eye, target).blocked) continue
+        const distance = Math.hypot(x + .5 - p.x, z + .5 - p.z)
+        if (!best || distance < best.distance) best = { stand: { x, z, feetY }, distance }
+        break
+      }
+    }
+    return best?.stand ?? null
+  }
+
+  // Removes dirt of a pillar left by a disconnect, restart or failed descent, only where dirt still stands.
+  private async clearPillarRemains () {
+    const state = this.host.state
+    if (this.elevated) await this.descendPillar()
+    for (const block of this.pillar.list().reverse()) {
+      const name = state.blockNameAt(block.x, block.y, block.z)
+      if (name === null) continue
+      if (!isPillarBlock(name)) { this.pillar.remove(block); continue }
+      const stand = this.standNear(block)
+      if (!stand || !(await this.goTo(stand, 'Erdturm'))) { this.problem('pillar:' + blockKey(block), `Alte Erde bei (${block.x}, ${block.y}, ${block.z}) erreiche ich nicht.`); continue }
+      this.setActivity('Räumt Erde ab')
+      if (await this.breakBlock(block, TREE_BREAK_MS.dirt, sight(state, state.position!, block).aim)) this.pillar.remove(block)
+    }
+  }
+
+  // Waits up to DECAY_MS for the natural leaves of a felled tree to decay, collects drops on the bot's level meanwhile (given-up ones
+  // again every DECAY_CHECK_MS) and calls `between` after each pass; at the end it collects the rest.
+  private async waitForDecay (tree: Tree, between: () => Promise<void>) {
+    const state = this.host.state
+    const { base, species } = tree
+    const top = (tree.logs.at(-1)?.y ?? base.y) + 3
+    // Only leaves without any other log within LEAF_RANGE decay; those of a neighbouring tree would keep the bot waiting.
+    const natural = () => {
+      const logs: Block[] = []
+      for (let x = base.x - 4 - LEAF_RANGE; x <= base.x + 4 + LEAF_RANGE; x++) for (let z = base.z - 4 - LEAF_RANGE; z <= base.z + 4 + LEAF_RANGE; z++) {
+        for (let y = base.y - LEAF_RANGE; y <= top + LEAF_RANGE; y++) if (/_(?:log|wood|stem|hyphae)$/.test(state.blockNameAt(x, y, z) ?? '')) logs.push({ x, y, z })
+      }
+      for (let x = base.x - 4; x <= base.x + 4; x++) for (let z = base.z - 4; z <= base.z + 4; z++) for (let y = base.y; y <= top; y++) {
+        if (state.blockNameAt(x, y, z) !== species.leaves || ((state.treeFlagsAt(x, y, z) ?? 0) & TREE_LEAVES_PERSISTENT) !== 0) continue
+        if (!logs.some(l => Math.abs(l.x - x) + Math.abs(l.y - y) + Math.abs(l.z - z) <= LEAF_RANGE)) return true
+      }
+      return false
+    }
+    const drops = [...species.drops, PILLAR_BLOCK]
+    // While waiting, only drops on the bot's level; those still on the leaves come down with them or are collected at the end.
+    const level = (item: ItemEntity) => Math.abs(item.position.y - (state.position!.y - EYE_HEIGHT)) <= 1.5
+    const lying = () => this.openDrop(drops, level) !== null
+    const until = this.host.now() + DECAY_MS
+    let retryAt = this.host.now() + DECAY_CHECK_MS
+    for (;;) {
+      await this.collectDrops(drops, 'Sammelt Holz ein', level)
+      await between()
+      const left = until - this.host.now()
+      if (!natural() || left <= 0 || !this.hasFreeSlot()) break
+      this.setActivity('Wartet auf Laubzerfall')
+      await this.ticks(Math.max(50, Math.min(retryAt - this.host.now(), left)), lying)
+      // Every DECAY_CHECK_MS drops given up before are tried again.
+      if (this.host.now() >= retryAt) { this.droppedOut.clear(); retryAt = this.host.now() + DECAY_CHECK_MS }
+    }
+    await this.collectDrops(drops, 'Sammelt Holz ein')
+  }
+
+  // Plants a sapling on the trunk base: from drops, the inventory or a chest. Same click recipe as for crops.
+  private async plantSapling (spot: Block, species: TreeSpecies, search = true): Promise<'planted' | 'failed' | 'no_sapling'> {
+    const state = this.host.state
+    const block = 'minecraft:' + species.sapling
+    const name = state.blockNameAt(spot.x, spot.y, spot.z)
+    if (name === block) return 'planted'
+    const soil = { x: spot.x, y: spot.y - 1, z: spot.z }
+    if (name === null || !isAir(name) || !TREE_SOIL.test(state.blockNameAt(soil.x, soil.y, soil.z) ?? '')) return 'failed'
+    const have = () => this.count(state.inventory.slotList(), species.sapling) > 0
+    if (!have() && search) await this.collectDrops([species.sapling], 'Sammelt Setzlinge ein')
+    if (!have() && search) await this.fetchFromChest(species.sapling, RESERVE[species.sapling] ?? 1)
+    if (!have()) return 'no_sapling'
+    const stand = this.standNear(soil)
+    if (!stand || !(await this.goTo(stand, 'Setzling'))) return 'failed'
+    this.setActivity('Pflanzt Setzling')
+    const soilTop = { x: spot.x + .5, y: spot.y, z: spot.z + .5 }
+    const slot = await this.holdSeed(species.sapling, soilTop)
+    if (slot === null) return 'no_sapling'
+    const soilRuntime = state.blockRuntimeIdAt(soil.x, soil.y, soil.z)
+    if (soilRuntime === null) return 'failed'
+    await this.act(send => this.host.navigator.lookAt(send, soilTop, { flags: ['block_action'], fields: { block_action: [{ action: 'abort_break', position: { ...spot }, face: 1 }] } }))
+    await this.ticks(150, () => false, send => this.host.navigator.lookAt(send, soilTop))
+    const held = state.inventory.packetItem(slot)
+    await this.act(send => {
+      this.host.navigator.clickBlock(send, soil, soilRuntime, held, { face: 1, clickPos: { x: .5, y: 1, z: .5 }, hotbarSlot: slot })
+      this.host.navigator.lookAt(send, soilTop)
+    })
+    const grown = () => state.blockNameAt(spot.x, spot.y, spot.z) === block
+    const look = (send: Send) => this.host.navigator.lookAt(send, soilTop)
+    if (!(await this.ticks(PLANT_MS, grown, look))) { log(`Setzling bei (${spot.x}, ${spot.y}, ${spot.z}) nicht gepflanzt.`); return 'failed' }
+    await this.ticks(PLANT_CONFIRM_MS, () => false, look)
+    return grown() ? 'planted' : 'failed'
+  }
+
+  // Fetches `name` from the chests in the area up to `count` in the inventory, once per round.
+  private async fetchFromChest (name: string, count: number) {
+    if (this.fetched.has(name)) return
+    this.fetched.add(name)
+    this.setActivity('Holt ' + name)
+    const planner: ChestPlanner = (inventory: Inventory, window, moved) => {
+      const own = inventory.slotList()
+      const full = window.slots.find(slot => slot && shortName(slot.name) === name)?.name
+      if (this.count(own, name) >= count || !full) return { stop: moved ? 'done' : 'source_empty' } as TransferStep
+      return nextTransfer(window.slots, () => CHEST_CONTAINER, own, playerContainer, full, count - this.count(own, name))
+    }
+    const result = await this.visitChests(planner, true)
+    log(`${name} aus Kiste: ${result ?? 'keine Kiste'}.`)
+  }
+
+  private freeSlots () { return this.host.state.inventory.slotList().filter(slot => slot === null).length }
+
+  // Birch round: old pillars and lying tree drops first, remembered sapling spots, then the trees nearest to the bot.
+  private async fellTrees (tally: Tally) {
+    if (!this.woodSettings.woods.birch) return
+    const species = SPECIES.birch
+    const state = this.host.state
+    const anchor = this.anchor!
+    await this.clearPillarRemains()
+    await this.collectDrops([...species.drops, PILLAR_BLOCK], 'Sammelt Holz ein')
+    for (const spot of this.saplingSpots.splice(0)) {
+      const result = await this.plantSapling(spot, species)
+      if (result === 'planted') tally.saplings++
+      else if (result === 'no_sapling') this.saplingSpots.push(spot)
+    }
+    for (const tree of [...this.unfinished.values()]) {
+      if (!(await this.treeRoom())) return
+      await this.tryTree(tree.base, () => this.fellRest(tree, tally))
+    }
+    this.setActivity('Sucht Birken')
+    const centre = { x: anchor.x, y: state.position!.y, z: anchor.z }
+    const found = await this.external(state.searchBlocks(species.log, 100, centre)).catch((error: unknown) => {
+      if (error instanceof WorldError) { log('Baumsuche nicht möglich: ' + error.message); return null }
+      throw error
+    })
+    if (!found) return
+    // Logs left of unfinished trees have their trunk base in the air; they are not new trees.
+    const left = new Set([...this.unfinished.values()].flatMap(tree => tree.logs.map(blockKey)))
+    const all = treeBases(state, found.hits, species, state.position!)
+      .filter(base => Math.hypot(base.x + .5 - anchor.x, base.z + .5 - anchor.z) <= this.radius && !left.has(blockKey(base)))
+    const bases = all.filter(base => !this.skippedTrees.has(blockKey(base)))
+    log(`${bases.length} ${species.label}(n) im Bereich${all.length > bases.length ? `, ${all.length - bases.length} übersprungen` : ''}.`)
+    for (const base of bases) {
+      if (!(await this.treeRoom())) return
+      await this.tryTree(base, () => this.fellTree(base, species, tally))
+    }
+  }
+
+  // At least TREE_FREE_SLOTS free slots, after a deposit if needed.
+  private async treeRoom () {
+    if (this.freeSlots() >= TREE_FREE_SLOTS) return true
+    await this.deposit()
+    if (this.freeSlots() >= TREE_FREE_SLOTS) return true
+    this.problem('full', 'Mein Inventar ist zu voll zum Baumfällen.')
+    return false
+  }
+
+  // Runs one felling attempt. A rejected tree is skipped from now on, a failed one (walk, logs left) after TREE_ATTEMPTS.
+  private async tryTree (base: Block, fell: () => Promise<FellResult>) {
+    const id = blockKey(base)
+    const result = await fell()
+    if (result === 'skip') { this.skippedTrees.add(id); return }
+    if (result !== 'failed') { this.treeFailures.delete(id); return }
+    const failures = (this.treeFailures.get(id) ?? 0) + 1
+    this.treeFailures.set(id, failures)
+    if (failures < TREE_ATTEMPTS) return
+    this.skippedTrees.add(id)
+    // The logs left standing would otherwise come back as trees of their own, with their base in the air.
+    for (const left of this.unfinished.get(id)?.logs ?? []) this.skippedTrees.add(blockKey(left))
+    this.unfinished.delete(id)
+    this.problem('tree:' + id, `Die ${SPECIES.birch.label} bei (${base.x}, ${base.y}, ${base.z}) schaffe ich nach ${failures} Versuchen nicht.`)
+  }
+
+  // Fells one tree found by the search.
+  private async fellTree (base: Block, species: TreeSpecies, tally: Tally): Promise<FellResult> {
+    const scan = scanTree(this.host.state, base, species)
+    if ('rejected' in scan) {
+      if (scan.rejected === 'unknown' || scan.rejected === 'no_log') return 'later'
+      log(`${species.label} bei (${base.x}, ${base.y}, ${base.z}) übersprungen: ${scan.rejected}.`)
+      return 'skip'
+    }
+    return this.fell(scan.tree, tally)
+  }
+
+  // Finishes a tree whose upper logs were left standing in an earlier round (unknown blocks are kept).
+  private async fellRest (tree: Tree, tally: Tally): Promise<FellResult> {
+    const state = this.host.state
+    const logs = tree.logs.filter(l => (state.blockNameAt(l.x, l.y, l.z) ?? tree.species.log) === tree.species.log)
+    log(`${tree.species.label} bei (${tree.base.x}, ${tree.base.y}, ${tree.base.z}): ${logs.length} Stamm/Stämme übrig.`)
+    const result = await this.fell({ ...tree, logs }, tally)
+    if (result === 'done' || result === 'skip') this.unfinished.delete(blockKey(tree.base))
+    return result
+  }
+
+  // Fells the logs of `tree` from the ground and the rest from a dirt pillar in the trunk column, then waits for the leaves,
+  // collects and replants. Logs left standing make it an unfinished tree, finished first in the next round.
+  private async fell (tree: Tree, tally: Tally): Promise<FellResult> {
+    const state = this.host.state
+    const { base, species } = tree
+    const gone = new Set<string>()
+    const done = () => tree.logs.every(log => gone.has(blockKey(log)))
+    if (tree.logs.length) {
+      const planned = planTree(state, tree, state.position!)
+      if ('rejected' in planned) {
+        const reason = { unreachable: 'Stämme nicht erreichbar', no_stand: 'kein Standplatz', trunk_blocked: 'Stamm nicht erreichbar' }[planned.rejected]
+        this.problem('tree:' + blockKey(base), `Die ${species.label} bei (${base.x}, ${base.y}, ${base.z}) kann ich nicht fällen (${reason}).`)
+        return 'skip'
+      }
+      const plan = planned.plan
+      const dirt = () => this.count(state.inventory.slotList(), PILLAR_BLOCK)
+      if (dirt() < plan.pillar) await this.fetchFromChest(PILLAR_BLOCK, Math.max(RESERVE[PILLAR_BLOCK], plan.pillar))
+      if (dirt() < plan.pillar) {
+        this.problem('dirt', `Mir fehlt Erde zum Hochbauen (${plan.pillar} nötig); hohe Birken bleiben stehen.`)
+        return 'later'
+      }
+      if (!(await this.goTo(plan.stand, species.label))) return 'failed'
+      this.setActivity('Fällt Birke')
+      if (await this.holdEmpty({ x: base.x + .5, y: base.y + .5, z: base.z + .5 }) === null) return 'later'
+      await this.breakReachable(tree, gone)
+      // Also without a planned pillar: the bot may stand anywhere in its block, so a log planned from the ground can be out of reach.
+      let reason: string | null = null
+      if (!done()) {
+        reason = await this.pillarUp(tree, gone)
+        if (this.elevated) await this.descendPillar()
+      }
+      tally.logs += tree.logs.filter(log => gone.has(blockKey(log))).length
+      if (!done()) {
+        const left = tree.logs.filter(log => !gone.has(blockKey(log)))
+        log(`${species.label} bei (${base.x}, ${base.y}, ${base.z}) nicht ganz gefällt, noch ${left.map(l => `(${l.x}, ${l.y}, ${l.z})`).join(', ')}: ${reason ?? 'unbekannt'}.`)
+        this.unfinished.set(blockKey(base), { ...tree, logs: left })
+        await this.collectDrops([...species.drops, PILLAR_BLOCK], 'Sammelt Holz ein')
+        return 'failed'
+      }
+    }
+    tally.trees++
+    // The sapling goes in as soon as one is in the inventory, not only after the leaves have decayed; the chest comes last.
+    let planted = await this.plantSapling(base, species, false)
+    await this.waitForDecay(tree, async () => { if (planted === 'no_sapling') planted = await this.plantSapling(base, species, false) })
+    if (planted !== 'planted') planted = await this.plantSapling(base, species)
+    if (planted === 'planted') tally.saplings++
+    else if (planted === 'no_sapling') {
+      this.saplingSpots.push(base)
+      this.problem('sapling', `Keine ${species.label}nsetzlinge zum Nachpflanzen; die Stelle bleibt leer.`)
+    }
+    return 'done'
   }
 
   // ---- chests ----

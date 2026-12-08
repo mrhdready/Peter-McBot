@@ -81,7 +81,7 @@ Zielbild: Considerations mit Antwortkurven, Gewichte in einer Konfiguration. Das
 | # | Inhalt | Abnahme |
 |---|---|---|
 | **M1** | **Job-Scheduler + `JobResult`** (umgesetzt 03.12.2026). Hülle um die bestehenden Jobs, Prioritätsstufen, Verdrängen und Fortsetzen. Ersetzt `activate`, `PAUSE_MS`, `busy()`, `suspendForSleep`. | Bestehende Tests grün; neue Tests für Verdrängen und Fortsetzen; die Farm setzt nach `come` von selbst fort |
-| **M2** | **Ereignisbus + `/api/events?since=`** (umgesetzt 04.12.2026, siehe Detailplan) | Tests für Ringpuffer und Cursor; `job_ended` mit `reason` |
+| **M2** | **Ereignisbus + `/api/events?since=`** (umgesetzt 04.12.2026, Tests grün, live geprüft; siehe Detailplan) | Tests für Ringpuffer und Cursor; `job_ended` mit `reason` |
 | **M3** | **Aktionskatalog.** Chat und Web laufen über den Katalog, `GET /api/actions` liefert die Schemas. | Chat-Befehle verhalten sich wie bisher; Katalogtest |
 | **M4** | **Rollen und Regeln** in `data/rules.json`, geprüft beim Aufruf über den Katalog | Gast wird bei `give` abgelehnt (`forbidden`); Test |
 | **M5** | **Überlebenswahrnehmung:** Hunger und Sättigung, Schadensereignisse, feindliche Mobs in der Nähe, automatischer Respawn | Tests mit Fixtures; Smoke-Test |
