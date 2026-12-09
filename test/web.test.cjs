@@ -171,7 +171,7 @@ test('HTTP block search returns bounded nearest world coordinates from known dat
   const idsResponse = await fetch(base + '/api/block-ids')
   assert.equal(idsResponse.status, 200)
   const { blockIds } = await idsResponse.json()
-  const registry = require('prismarine-registry')('bedrock_1.26.60')
+  const registry = require('prismarine-registry')('bedrock_' + bot.state.blockVersion)
   const expected = Object.keys(registry.blocksByName).map(name => 'minecraft:' + name).sort()
   assert.deepEqual(blockIds, expected)
   assert.ok(blockIds.includes('minecraft:diamond_ore'))

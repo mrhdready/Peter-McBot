@@ -32,7 +32,7 @@ export const playerContainer = (slot: number) => slot < HOTBAR ? 'hotbar' : 'hot
 
 let itemsByName: Record<string, { stackSize?: number }> | null = null
 /** Maximum stack size of an item from minecraft-data; 64 when the item is unknown. */
-export function stackSize (name: string, version = '1.26.60') {
+export function stackSize (name: string, version = '1.26.70') {
   itemsByName ??= require('prismarine-registry')('bedrock_' + version).itemsByName as Record<string, { stackSize?: number }>
   return itemsByName[shortName(name)]?.stackSize ?? 64
 }

@@ -166,7 +166,7 @@ async function main () {
   }
 
   // 1. Crop states: the ripe state must be min + 7 with growth 7 in the registry.
-  const registry = require('prismarine-registry')('bedrock_1.26.60')
+  const registry = require('prismarine-registry')('bedrock_' + config.version)
   report.cropStates = {}
   for (const name of Object.keys(CROPS)) {
     const block = range(name)

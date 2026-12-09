@@ -1,0 +1,11 @@
+{
+  "source": "https://github.com/CloudburstMC/Data",
+  "blockCount": 1507,
+  "stateCount": 25047,
+  "runtimeHashDigest": "d16edfc050c421b9c507ad0857b4a00008ac996b37beea10eea73fe6be97b6b3",
+  "revision": "9a8789872e1d6137a301b190b453cb3b358eff6d",
+  "paletteSha256": "83dd32cb7d43d76d9968f32f255351e7695236a71eeb71c6462783b57583198d",
+  "blocksSha256": "5a01dda09216f11e84b6ea5596153f3477bf728bed456ea5e655a25fbe9683d4",
+  "protocolSchemaTag": "https://github.com/Mojang/bedrock-protocol-docs/tree/v1.26.70/json",
+  "unknownRuntimeId": 4294967294
+}

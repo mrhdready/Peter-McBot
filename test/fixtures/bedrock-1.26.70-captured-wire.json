@@ -1,0 +1,9 @@
+{
+  "source": "Captured from BDS 1.26.70.3 on 2026-12-09; no identities or world coordinates.",
+  "packets": [
+    {
+      "name": "network_settings",
+      "hex": "8f010100000000000000000000"
+    }
+  ]
+}

@@ -22,7 +22,7 @@ function setup (t) {
   client.emit('start_game', { player_position: { x: .5, y: 72.62, z: .5 }, dimension: 0 })
   client.emit('spawn')
   client.emit('inventory_content', { window_id: 'inventory', input: Array(36).fill({ network_id: 0 }) })
-  const registry = require('prismarine-registry')('bedrock_1.26.60')
+  const registry = require('prismarine-registry')('bedrock_' + bot.state.blockVersion)
   const Block = require('prismarine-block')(registry)
   const bed = registry.blocksByName.bed
   const id = Array.from({ length: bed.maxStateId - bed.minStateId + 1 }, (_, i) => bed.minStateId + i)

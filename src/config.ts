@@ -33,7 +33,7 @@ export function readConfig (env: NodeJS.ProcessEnv = process.env): Config {
   return {
     chatCommands: chatCommands === 'on', openDoors: openDoors === 'on', minecraftEula: minecraftEula === 'true',
     host, port: integer('BEDROCK_PORT', 19132, 1, 65535),
-    version: env.BEDROCK_VERSION || '1.26.60', transport, username, iceHost, mapWorldId,
+    version: env.BEDROCK_VERSION || '1.26.70', transport, username, iceHost, mapWorldId,
     radius: integer('CHUNK_RADIUS', 4, 4, 6),
     webHost: env.WEB_HOST || '127.0.0.1', webPort: integer('WEB_PORT', 3000, 0, 65535)
   }
