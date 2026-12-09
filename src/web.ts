@@ -15,6 +15,7 @@ import { createViewerStream } from './viewer-stream.js'
 import { bundledAssetFiles, type ViewerAssets } from './viewer-assets.js'
 import { ENTITY_TEXTURES } from './viewer-entity-models.js'
 import path from 'node:path'
+import { EVENT_LIMIT, EVENT_MAX_LIMIT, EVENT_MAX_WAITERS, EVENT_MAX_WAIT_MS } from './events.js'
 
 const WORLD_LIMIT = 30000000
 // Largest radius (blocks) of a resource query: at most 17 × 17 chunk files.
@@ -47,7 +48,7 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
   let reaching = false
   let metrics: ReturnType<typeof mapRuntimeMetrics> | null = null
   let metricsAt = 0
-  const snapshot = () => JSON.stringify({ ...bot.state.snapshot(), environment: bot.environment(), sleep: bot.sleep.status(), chatRevision: bot.chatRevision, inventoryRevision: bot.state.inventory.revision, inventoryAction: bot.inventoryActions.status(), farm: bot.farm.status(), lumberjack: bot.lumberjack.status(), collector: bot.collector.status(), cook: bot.cook.status(), breeder: bot.breeder.status(), ...(places ? { placesRevision: places.revision } : {}), ...(skins ? { skin: skins.status() } : {}) })
+  const snapshot = () => JSON.stringify({ ...bot.state.snapshot(), environment: bot.environment(), sleep: bot.sleep.status(), chatRevision: bot.chatRevision, inventoryRevision: bot.state.inventory.revision, inventoryAction: bot.inventoryActions.status(), jobs: bot.jobs.snapshot(), farm: bot.farm.status(), lumberjack: bot.lumberjack.status(), collector: bot.collector.status(), cook: bot.cook.status(), breeder: bot.breeder.status(), ...(places ? { placesRevision: places.revision } : {}), ...(skins ? { skin: skins.status() } : {}) })
   const broadcast = () => {
     const data = `data: ${snapshot()}\n\n`
     for (const response of streams) {
@@ -248,7 +249,7 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
         .replace('const navEnabled = false;', `const navEnabled = ${Boolean(archive && nav)};`)
       response.end(request.url === '/?measure=1' ? content.replace('</html>', mapPerformancePanel + '</html>') : content)
     } else if (request.method === 'GET' && request.url === '/api/status') {
-      reply(200, { ...bot.state.snapshot(), environment: bot.environment(), inventoryAction: bot.inventoryActions.status(), sleep: bot.sleep.status(), farm: bot.farm.status(), lumberjack: bot.lumberjack.status(), collector: bot.collector.status(), cook: bot.cook.status(), breeder: bot.breeder.status() })
+      reply(200, { ...bot.state.snapshot(), environment: bot.environment(), inventoryAction: bot.inventoryActions.status(), jobs: bot.jobs.snapshot(), sleep: bot.sleep.status(), farm: bot.farm.status(), lumberjack: bot.lumberjack.status(), collector: bot.collector.status(), cook: bot.cook.status(), breeder: bot.breeder.status() })
     } else if (request.method === 'GET' && request.url === '/api/chat') {
       reply(200, bot.chatLog())
     } else if (request.method === 'GET' && request.url === '/api/inventory') {
@@ -282,7 +283,29 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
       reply(200, { blockIds: bot.state.blockIds() })
     } else if (request.method === 'GET' && request.url === '/healthz') {
       reply(200, { process: 'ok' })
-    } else if (request.method === 'GET' && request.url === '/api/events') {
+    // Event ring buffer with cursor (`since`), optional long-poll (`wait` seconds) and process identity (`bootId`).
+    } else if (request.method === 'GET' && request.url?.split('?')[0] === '/api/events') {
+      if (request.url.length > 256) return reply(400, { error: 'Query is too long' })
+      const query = new URL(request.url, 'http://localhost').searchParams
+      const bus = bot.events
+      const since = integer(query, 'since', Number.MAX_SAFE_INTEGER)
+      const limit = integer(query, 'limit', EVENT_MAX_LIMIT)
+      const wait = integer(query, 'wait', EVENT_MAX_WAIT_MS / 1000)
+      const bootId = query.get('bootId')
+      if (since === null || (since ?? 0) < 0 || limit === null || (limit ?? 1) < 1 || wait === null || (wait ?? 0) < 0 || (bootId !== null && !/^[0-9a-f-]{36}$/.test(bootId))) {
+        return reply(400, { error: `Use since >= 0, limit 1–${EVENT_MAX_LIMIT}, wait 0–${EVENT_MAX_WAIT_MS / 1000} s and the bootId of an earlier answer` })
+      }
+      // Without a cursor the client only learns where it stands; a cursor of another process starts over.
+      if (since === undefined) return reply(200, { events: [], next: bus.latest, dropped: 0, bootId: bus.bootId })
+      const reset = bootId !== null && bootId !== bus.bootId
+      const from = reset ? 0 : since
+      const answer = () => reply(200, { ...bus.read(from, limit ?? EVENT_LIMIT), bootId: bus.bootId, ...(reset ? { reset: true } : {}) })
+      if (!wait || bus.latest > from) return answer()
+      if (bus.waiting >= EVENT_MAX_WAITERS) return reply(429, { error: 'Too many waiting event clients' })
+      const abort = new AbortController()
+      response.once('close', () => abort.abort())
+      void bus.wait(from, wait * 1000, abort.signal).then(answer)
+    } else if (request.method === 'GET' && request.url === '/api/stream') {
       if (streams.size >= 10) return reply(503, { error: 'Too many event clients' })
       response.writeHead(200, { 'Content-Type': 'text/event-stream', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' })
       streams.add(response)

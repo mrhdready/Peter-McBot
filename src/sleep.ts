@@ -11,6 +11,8 @@ type Host = {
   readonly state: WorldState; readonly navigator: Navigator; readonly conditions: WorldConditions
   now(): number; send: Send; entityId(): unknown
   pause(): void; resume(discard: boolean): void; busy(): boolean
+  /** True while a command runs or its hold time lasts; sleep does not start then. */
+  held?(): boolean
 }
 type Phase = 'idle' | 'preparing' | 'searching' | 'moving' | 'opening' | 'freeing' | 'closing' | 'clicking' | 'sleeping' | 'waking'
 
@@ -34,6 +36,7 @@ export class AutoSleeper {
   private awaitingOpen = false
   private wakeRevision = 0
   private discard = false
+  private interrupted = false
   private message = 'Automatisches Schlafen ist aus.'
   private Block: any
 
@@ -55,11 +58,18 @@ export class AutoSleeper {
   }
 
   manualWork () { this.blocked = false }
+  /** A player command has priority: get up or abort the bed approach; the command's hold time decides the next try. */
+  interrupt () {
+    // Once is enough: a waiting command calls this every tick, and a second cancel would restart the wake confirmation.
+    if (!this.active || this.interrupted) return
+    this.interrupted = true
+    this.cancel(false, 'Für einen Auftrag unterbrochen.')
+  }
   stop () { this.blocked = true; this.host.conditions.clearRequests(); this.cancel(true, 'Schlafautomatik durch Stopp gesperrt.') }
   reset () {
     this.generation++; this.abort?.abort(); this.abort = null
     this.phase = 'idle'; this.bed = null; this.inventoryWindow = null; this.retryAt = 0; this.discard = false
-    this.awaitingOpen = false
+    this.awaitingOpen = false; this.interrupted = false
     this.message = this.blocked ? 'Schlafautomatik durch Stopp gesperrt.' : this.settings.value.enabled ? 'Wartet auf Verbindung.' : 'Automatisches Schlafen ist aus.'
   }
 
@@ -72,7 +82,8 @@ export class AutoSleeper {
     this.generation++; this.abort?.abort(); this.abort = null
     if (this.inventoryWindow) this.host.send('container_close', { ...this.inventoryWindow, server: false })
     this.inventoryWindow = null; this.phase = 'idle'; this.message = message; this.bed = null
-    this.retryAt = this.host.now() + 60000
+    this.retryAt = this.interrupted ? 0 : this.host.now() + 60000
+    this.interrupted = false
     if (failed) this.host.conditions.clearRequests()
     this.host.navigator.stop()
     this.host.resume(this.discard)
@@ -188,7 +199,7 @@ export class AutoSleeper {
       this.discard = true; this.finish('Welt geändert; alter Bettanlauf verworfen.', true); return
     }
     if (this.phase === 'idle') {
-      if (!this.settings.value.enabled || this.blocked || now < this.retryAt || !this.allowed() || !this.requested()) return
+      if (!this.settings.value.enabled || this.blocked || now < this.retryAt || this.host.held?.() || !this.allowed() || !this.requested()) return
       this.abort = new AbortController(); this.generation++; this.deadline = now + 60000
       this.session = state.worldSession
       this.leaseUntil = this.deadline; this.remoteLease = this.settings.value.onlyWithPlayers

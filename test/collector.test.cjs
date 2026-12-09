@@ -96,22 +96,27 @@ test('off cancels queued navigation and stops an active collector immediately', 
   assert.deepEqual(bot.state.position, stopped)
 })
 
-test('manual pause invalidates pending collector commands; repeated pause extends the deadline', async t => {
-  const { bot, start, drop, tick, now } = setup(t)
+test('a chat command invalidates pending collector targets; every command restarts the 30 s hold time', async t => {
+  const { bot, start, drop, run, tick, now } = setup(t)
   drop('1', 8.5); start(); await tick()
-  bot.collector.pause()
   bot.enqueue({ type: 'navigate', x: 3, z: 0, origin: { player: 'Alex', label: 'Ziel' } })
   await tick()
   assert.equal(bot.state.navigation.target.x, 3)
-  assert.equal(bot.collector.status().pausedUntil, now() - 50 + 60000)
-  await tick(10000); bot.collector.pause()
+  assert.match(bot.collector.status().activity, /Pausiert/)
+  assert.equal(bot.collector.status().pausedUntil, null, 'no deadline while the command runs')
+  await run(() => bot.state.navigation.status === 'arrived')
+  assert.equal(bot.collector.status().pausedUntil, now() + 30000)
+  await tick(10000)
+  bot.enqueue({ type: 'navigate', x: 2, z: 0, origin: { player: 'Alex', label: 'Ziel' } })
+  await run(() => bot.state.navigation.status === 'arrived' && bot.state.navigation.target.x === 2)
   const until = bot.collector.status().pausedUntil
-  assert.equal(until, now() + 60000)
-  await tick(59000)
+  assert.equal(until, now() + 30000)
+  await tick(29000)
   assert.match(bot.collector.status().activity, /Pausiert/)
   await tick(1001)
   assert.equal(bot.collector.status().pausedUntil, null)
   assert.equal(bot.collector.status().enabled, true)
+  assert.notEqual(bot.collector.status().activity, 'Pausiert (Chat-Befehl)')
 })
 
 test('farm, UI navigation and stop disable collector; stale farm targets cannot replace collector', async t => {
@@ -219,7 +224,7 @@ test('absolute and delta entity movement update live item positions; obsolete cl
 test('round summary totals confirmed pickups by item, includes incidental drops and stays silent while idle', async t => {
   const { bot, start, drop, run, tick, clients } = setup(t)
   const reports = []
-  bot.collector.onReport = text => reports.push(text)
+  bot.events.subscribe(event => { if (event.type === 'job_report' && event.job === 'collect') reports.push(event.text) })
   start('wheat')
   drop('1', 4.5); drop('2', 4.5, 2)
   bot.state.items.get('1').count = 12
@@ -240,7 +245,7 @@ test('round summary totals confirmed pickups by item, includes incidental drops 
 test('other players, despawns and paused pickups do not count; interrupted rounds report confirmed pickups once', async t => {
   const { bot, start, drop, tick, clients } = setup(t)
   const reports = []
-  bot.collector.onReport = text => reports.push(text)
+  bot.events.subscribe(event => { if (event.type === 'job_report' && event.job === 'collect') reports.push(event.text) })
   const client = clients[0]
   start()
   drop('other', 6.5); client.emit('take_item_entity', {runtime_entity_id:'other',target:99n})
@@ -249,7 +254,7 @@ test('other players, despawns and paused pickups do not count; interrupted round
   await tick()
   assert.equal(bot.collector.status().lastSummary, null)
   drop('own', 2.5); client.emit('take_item_entity', {runtime_entity_id:'own',target:10})
-  bot.collector.pause()
+  bot.collector.suspend('command')
   assert.equal(bot.collector.status().lastSummary, 'Collector-Runde: 1 wheat gesammelt.')
   drop('manual', 2.5); client.emit('take_item_entity', {runtime_entity_id:'manual',target:10n})
   bot.collector.off()
@@ -267,7 +272,7 @@ test('merge events replace item stack counts, remove empty stacks and ignore obs
   for (const data of [-1, 65, 1.5, '2', undefined]) clients[0].emit('entity_event', {runtime_entity_id:'merged',event_id:69,data})
   assert.equal(bot.state.items.get('merged').count, 3)
   clients[0].emit('take_item_entity', {runtime_entity_id:'merged',target:10n})
-  bot.collector.pause()
+  bot.collector.suspend('command')
   assert.match(bot.collector.status().lastSummary, /3 wheat gesammelt/)
   drop('empty', 5.5)
   clients[0].emit('entity_event', {runtime_entity_id:'empty',event_id:69,data:0})

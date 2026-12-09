@@ -1,6 +1,7 @@
 import type { Command } from './bot.js'
 import type { FarmAnchor } from './farming.js'
-import { FARM_RADIUS, PAUSE_MS } from './farming.js'
+import { FARM_RADIUS } from './farming.js'
+import { jobResult, type JobReason, type JobResult, type ModeJob, type SuspendReason } from './jobs.js'
 import { shortName } from './inventory.js'
 import { dropColumn, itemFilter, nearestDrop, PICKUP_MS } from './item-collection.js'
 import type { Target } from './pathfinder.js'
@@ -13,6 +14,7 @@ type CollectorHost = {
   enqueue (command: Command): boolean
   stopNavigation (): void
   activate (): void
+  holdUntil? (): number | null
   publish (): void
 }
 export type CollectorStatus = {
@@ -21,20 +23,30 @@ export type CollectorStatus = {
 const RETRY_MS = 30000
 
 /** Tick-driven collection: one navigation or pickup wait at a time, with no independent timers. */
-export class Collector {
-  private sleepPausedAt: number | null = null
-  suspendForSleep (pause: boolean) {
-    if (pause && this.sleepPausedAt === null) { this.sleepPausedAt = this.host.now(); this.cancel() }
-    else if (!pause && this.sleepPausedAt !== null) {
-      this.sleepPausedAt = null; this.nextScanAt = 0
-    }
+export class Collector implements ModeJob {
+  private suspended = new Set<SuspendReason>()
+  /** A command ends the running round with its summary; sleep only interrupts it. */
+  suspend (reason: SuspendReason) {
+    if (this.suspended.has(reason)) return
+    this.suspended.add(reason)
+    if (this.suspended.size > 1 || (reason === 'command' && !this.enabled)) return
+    if (reason === 'command') this.finishRound()
+    this.cancel()
+    this.host.publish()
   }
+  resume (reason: SuspendReason) {
+    if (!this.suspended.delete(reason) || this.suspended.size) return
+    this.nextScanAt = 0
+    this.host.publish()
+  }
+  get on () { return this.enabled }
+  interruptible () { return true }
+  onEnded: (result: JobResult) => void = () => {}
   onReport: (text: string) => void = () => {}
   private enabled = false
   private anchor: FarmAnchor | null = null
   private filter: string | null = null
   private activity = 'Aus'
-  private pausedUntil = 0
   private nextScanAt = 0
   private phase: 'scan' | 'walk' | 'pickup' | 'return' = 'scan'
   private navToken = 0
@@ -62,25 +74,18 @@ export class Collector {
     this.lastSummary = null
     this.host.activate()
     this.enabled = true; this.anchor = { ...anchor }; this.filter = filter
-    this.pausedUntil = 0; this.nextScanAt = 0; this.skipped.clear()
+    this.nextScanAt = 0; this.skipped.clear()
     this.setActivity('Startet')
     this.onReport(`Collector an: ${anchor.label}, Radius ${this.radius}, ${filter ?? 'alle Items'}.`)
     return null
   }
 
-  off (reason: string | null = null) {
+  off (reason: string | null = null, code: JobReason = 'manual') {
     if (!this.enabled) return false
     this.finishRound()
     this.enabled = false; this.cancel(); this.setActivity('Aus')
-    this.onReport('Collector aus' + (reason ? ` (${reason})` : '') + '.')
+    this.onEnded(jobResult(code, 'Collector aus' + (reason ? ` (${reason})` : '') + '.'))
     return true
-  }
-
-  pause () {
-    if (!this.enabled) return
-    this.finishRound()
-    this.cancel(); this.pausedUntil = this.host.now() + PAUSE_MS
-    this.host.publish()
   }
 
   disconnected () { this.finishRound(); this.cancel(); this.nextScanAt = 0; this.skipped.clear() }
@@ -88,22 +93,22 @@ export class Collector {
   navigationEnded (token: number, status: string) { if (this.acceptsNavigation(token)) this.navEnd = status }
 
   status (): CollectorStatus {
-    const paused = this.enabled && this.host.now() < this.pausedUntil
-    const activity = !this.enabled ? 'Aus' : this.sleepPausedAt !== null ? 'Pausiert (Schlafen)' : this.host.state.status !== 'spawned' ? 'Wartet auf Verbindung' : paused ? 'Pausiert (Chat-Befehl)' : this.activity
-    return { enabled: this.enabled, anchor: this.anchor && { ...this.anchor }, radius: this.radius, item: this.filter, activity, pausedUntil: paused ? this.pausedUntil : null, lastSummary: this.lastSummary }
+    const paused = this.enabled && this.suspended.has('command')
+    const activity = !this.enabled ? 'Aus' : this.suspended.has('sleep') ? 'Pausiert (Schlafen)' : this.host.state.status !== 'spawned' ? 'Wartet auf Verbindung' : paused ? 'Pausiert (Chat-Befehl)' : this.activity
+    return { enabled: this.enabled, anchor: this.anchor && { ...this.anchor }, radius: this.radius, item: this.filter, activity, pausedUntil: paused ? this.host.holdUntil?.() ?? null : null, lastSummary: this.lastSummary }
   }
 
   /** Only the server's pickup packet naming this bot may add to the round's tally. */
   pickedUp (item: ItemEntity) {
-    if (!this.enabled || this.host.state.status !== 'spawned' || this.host.now() < this.pausedUntil || item.count <= 0) return
+    if (!this.enabled || this.host.state.status !== 'spawned' || this.suspended.has('command') || item.count <= 0) return
     const name = shortName(item.name)
     this.collected.set(name, (this.collected.get(name) ?? 0) + item.count)
   }
 
   step (send: (name: string, params: unknown) => void) {
-    if (this.sleepPausedAt !== null) return
+    if (this.suspended.has('sleep')) return
     const state = this.host.state; const p = state.position; const now = this.host.now()
-    if (!this.enabled || state.status !== 'spawned' || !p || now < this.pausedUntil) return
+    if (!this.enabled || state.status !== 'spawned' || !p || this.suspended.has('command')) return
     if (!state.inventory.known) { this.setActivity('Wartet auf Inventar'); return }
     for (const [id, until] of this.skipped) if (until <= now || !state.items.has(id)) this.skipped.delete(id)
     if (this.phase === 'walk') {
@@ -170,7 +175,7 @@ export class Collector {
     this.phase = phase; this.navEnd = null; this.deadline = this.host.now() + 130000
     const token = ++this.navToken
     this.setActivity(phase === 'return' ? 'Läuft zum Anker' : 'Läuft zum Drop')
-    if (!this.host.enqueue({ type: 'navigate', ...target, origin: { player: '', label, collect: token } })) {
+    if (!this.host.enqueue({ type: 'navigate', ...target, origin: { player: '', label, job: { id: 'collect', token } } })) {
       if (phase === 'walk') this.skip()
       else { this.phase = 'scan'; this.nextScanAt = this.host.now() + 1000 }
     }

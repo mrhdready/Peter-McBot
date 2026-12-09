@@ -94,8 +94,14 @@ export class WorldConditions {
   }
 
   sleepAllowed (now: number) {
+    return this.thunder || this.dayPhase(now) === 'night'
+  }
+
+  /** Night is the vanilla sleep window (12542–23460 ticks); null while the time is unknown. */
+  dayPhase (now: number): 'day' | 'night' | null {
     const time = this.time(now)
-    return this.thunder || (time !== null && time >= 12542 && time < 23460)
+    if (time === null) return null
+    return time >= 12542 && time < 23460 ? 'night' : 'day'
   }
 
   hasPartner (now: number) {

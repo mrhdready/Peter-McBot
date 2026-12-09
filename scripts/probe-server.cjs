@@ -2,6 +2,8 @@
 const { createClient } = require('bedrock-protocol')
 const host = process.env.BEDROCK_HOST
 if (!host) throw new Error('Set BEDROCK_HOST before probing a server')
+const version = process.env.BEDROCK_VERSION || '1.26.70'
+const protocol = require('bedrock-protocol/src/options').Versions[version]
 let client
 async function main () {
 const transport = process.env.BEDROCK_TRANSPORT || 'nethernet'
@@ -9,7 +11,7 @@ client = createClient({
   host,
   port: Number(process.env.BEDROCK_PORT || 19132),
   username: process.env.BOT_NAME || 'MCBotProbe',
-  version: process.env.BEDROCK_VERSION || '1.26.60',
+  version,
   transport,
   offline: true,
   skinData: { SelfSignedId: require('bedrock-protocol/src/datatypes/util').uuidFrom(process.env.BOT_NAME || 'MCBotProbe') },
@@ -108,8 +110,8 @@ client.on('subchunk', p => {
   captured = true
   const fs = require('node:fs')
   fs.mkdirSync('test/fixtures', { recursive: true })
-  fs.writeFileSync('test/fixtures/bedrock-1.26.65-subchunk.json', JSON.stringify({
-    serverVersion: '1.26.65', protocol: 2225, dataVersion: '1.26.60', hashed,
+  fs.writeFileSync(`test/fixtures/bedrock-${version}-subchunk.json`, JSON.stringify({
+    serverVersion: client.startGameData.engine || version, protocol, dataVersion: version, hashed,
     y: p.origin.y + entry.dy, cacheEnabled: p.cache_enabled, payload: entry.payload.toString('base64')
   }, null, 2) + '\n')
   console.log('saved_subchunk_fixture')

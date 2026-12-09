@@ -22,7 +22,7 @@ function setup (t) {
   client.emit('start_game', { player_position: { x: .5, y: 72.62, z: .5 }, dimension: 0 })
   client.emit('spawn')
   client.emit('inventory_content', { window_id: 'inventory', input: Array(36).fill({ network_id: 0 }) })
-  const registry = require('prismarine-registry')('bedrock_1.26.60')
+  const registry = require('prismarine-registry')('bedrock_' + bot.state.blockVersion)
   const Block = require('prismarine-block')(registry)
   const bed = registry.blocksByName.bed
   const id = Array.from({ length: bed.maxStateId - bed.minStateId + 1 }, (_, i) => bed.minStateId + i)
@@ -40,11 +40,18 @@ function setup (t) {
   return { bot, client, tick, night, sleeping, point }
 }
 
-test('central heartbeat preserves a navigation goal and sends no movement while sleeping', async t => {
+test('sleep waits for a running navigation and its hold time, then sends nothing while asleep', async t => {
   const s = setup(t)
-  s.bot.enqueue({ type: 'navigate', x: 8, z: 0 }); await s.tick()
+  s.bot.enqueue({ type: 'navigate', x: 2, z: 0 }); await s.tick()
   s.bot.sleep.configure({ enabled: true, onlyWithPlayers: false }); s.night()
   await s.tick(); await s.tick()
+  assert.equal(s.bot.sleep.active, false, 'a command has priority over sleep')
+  for (let i = 0; i < 300 && ['planning', 'moving'].includes(s.bot.state.navigation.status); i++) await s.tick()
+  assert.equal(s.bot.state.navigation.status, 'arrived', s.bot.state.navigation.message)
+  await s.tick(29000)
+  assert.equal(s.bot.sleep.active, false, 'the hold time after the command still lasts')
+  assert.ok(s.bot.jobs.snapshot().holdUntil > 0)
+  await s.tick(1000); await s.tick(); await s.tick()
   assert.equal(s.bot.sleep.status().phase, 'clicking')
   s.sleeping(true); await s.tick()
   const count = s.client.sent.length
@@ -52,30 +59,29 @@ test('central heartbeat preserves a navigation goal and sends no movement while 
   assert.equal(s.client.sent.length, count, 'Sleeping does not emit movement or work packets')
   s.sleeping(false); await s.tick()
   assert.equal(s.bot.sleep.active, false)
-  assert.deepEqual(s.bot.state.navigation.target, { x: 8, z: 0 })
-  assert.ok(['planning', 'moving', 'arrived'].includes(s.bot.state.navigation.status))
 })
 
-test('new navigation waits while sleeping and Stop discards the paused goal and queued jobs', async t => {
+test('a new navigation wakes the bot and starts after the confirmed wake; Stop blocks sleep', async t => {
   const s = setup(t)
-  s.bot.enqueue({ type: 'navigate', x: 8, z: 0 }); await s.tick()
   s.bot.sleep.configure({ enabled: true, onlyWithPlayers: false }); s.night()
   await s.tick(); await s.tick(); s.sleeping(true); await s.tick()
+  assert.equal(s.bot.sleep.status().phase, 'sleeping')
   s.bot.enqueue({ type: 'navigate', x: 9, z: 0 }); await s.tick()
-  assert.notEqual(s.bot.state.navigation.target?.x, 9)
+  assert.equal(s.bot.sleep.status().phase, 'waking')
+  assert.ok(s.client.sent.some(p => p.name === 'player_action' && p.params.action === 'stop_sleeping'))
+  assert.notEqual(s.bot.state.navigation.target?.x, 9, 'the target waits for the server to confirm the wake')
+  s.sleeping(false); await s.tick(); await s.tick()
+  assert.equal(s.bot.sleep.active, false)
+  assert.equal(s.bot.state.navigation.target?.x, 9)
   s.bot.enqueue('stop_navigation'); await s.tick()
   assert.equal(s.bot.sleep.status().blocked, true)
-  assert.equal(s.bot.sleep.status().phase, 'waking')
-  s.sleeping(false); await s.tick()
-  await s.tick(60000)
-  assert.equal(s.bot.sleep.active, false)
-  assert.notEqual(s.bot.state.navigation.target?.x, 9)
+  await s.tick(60000); await s.tick()
+  assert.equal(s.bot.sleep.active, false, 'Stop blocks the automation even after the hold time')
   assert.notEqual(s.bot.state.navigation.status, 'moving')
 })
 
-test('wake teleport above the floor settles before resuming the interrupted navigation', async t => {
+test('wake teleport above the floor settles before the waking command navigates', async t => {
   const s = setup(t)
-  s.bot.enqueue({ type: 'navigate', x: 8, z: 0 }); await s.tick()
   s.bot.sleep.configure({ enabled: true, onlyWithPlayers: false }); s.night()
   await s.tick(); await s.tick(); s.sleeping(true); await s.tick()
   const position = { x: .5, y: 72.91, z: .5 }
@@ -83,7 +89,8 @@ test('wake teleport above the floor settles before resuming the interrupted navi
   const count = s.client.sent.length
   await s.tick()
   assert.equal(s.client.sent.length, count, 'No gravity packets while sleeping')
-  s.sleeping(false); await s.tick()
+  s.bot.enqueue({ type: 'navigate', x: 8, z: 0 }); await s.tick()
+  s.sleeping(false); await s.tick(); await s.tick()
   assert.ok(s.bot.state.position.y < position.y)
   assert.deepEqual(s.bot.state.lastServerPosition, position)
   assert.equal(s.bot.state.navigation.status, 'planning')

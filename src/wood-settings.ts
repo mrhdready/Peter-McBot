@@ -3,24 +3,30 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { WorldError } from './world.js'
 
-export type WoodTypes = { bamboo: boolean }
+export type WoodTypes = { bamboo: boolean; birch: boolean; spruce: boolean }
+
+const KEYS = ['bamboo', 'birch', 'spruce'] as const
 
 function validate (input: unknown): asserts input is WoodTypes {
   if (!input || typeof input !== 'object' || Array.isArray(input) ||
-    Object.keys(input).length !== 1 || typeof (input as WoodTypes).bamboo !== 'boolean') {
-    throw new WorldError('Provide a boolean bamboo setting')
+    Object.keys(input).length !== KEYS.length || !KEYS.every(key => typeof (input as Record<string, unknown>)[key] === 'boolean')) {
+    throw new WorldError('Provide boolean bamboo, birch and spruce settings')
   }
 }
 
 export class WoodSettings {
-  woods: WoodTypes = { bamboo: true }
+  woods: WoodTypes = { bamboo: true, birch: false, spruce: false }
 
   constructor (private file?: string) {
     if (!file) return
     try {
       const saved: unknown = JSON.parse(readFileSync(file, 'utf8'))
-      validate(saved)
-      this.woods = { ...saved }
+      // Files from before the birch switch hold only bamboo; birch stays off for them.
+      const migrated = saved && typeof saved === 'object' && !Array.isArray(saved) && !('birch' in saved) ? { ...saved, birch: false } : saved
+      // Files from before the spruce switch keep their selection; spruce stays off.
+      const current = migrated && typeof migrated === 'object' && !Array.isArray(migrated) && !('spruce' in migrated) ? { ...migrated, spruce: false } : migrated
+      validate(current)
+      this.woods = { bamboo: current.bamboo, birch: current.birch, spruce: current.spruce }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     }
@@ -28,12 +34,13 @@ export class WoodSettings {
 
   update (input: unknown) {
     validate(input)
+    const woods = { bamboo: input.bamboo, birch: input.birch, spruce: input.spruce }
     if (this.file) {
       mkdirSync(path.dirname(this.file), { recursive: true })
       const temporary = this.file + '.' + randomUUID() + '.tmp'
-      writeFileSync(temporary, JSON.stringify(input), 'utf8')
+      writeFileSync(temporary, JSON.stringify(woods), 'utf8')
       renameSync(temporary, this.file)
     }
-    this.woods = { ...input }
+    this.woods = woods
   }
 }

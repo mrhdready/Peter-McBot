@@ -22,7 +22,7 @@ async function main () {
     }
   }
   const versions = process.argv.slice(2)
-  if (!versions.length) versions.push('1.26.65', '1.26.60', '1.21.130')
+  if (!versions.length) versions.push('1.26.70', '1.26.65', '1.26.60', '1.21.130')
   const checks = []
   for (const version of versions) {
     // Verified against BDS 1.26.65 (protocol 2225) and its captured hashed subchunk.
@@ -52,16 +52,20 @@ async function main () {
     }
     checks.push(result)
   }
-  const fixture = require('../test/fixtures/bedrock-1.26.65-subchunk.json')
-  const registry = registryLoader(`bedrock_${fixture.dataVersion}`)
-  registry.handleStartGame({ itemstates: [], block_network_ids_are_hashes: fixture.hashed })
-  const CapturedChunk = chunkLoader(registry)
-  const captured = new CapturedChunk({ x: 0, z: 0 })
-  await captured.networkDecodeSubChunkNoCache(fixture.y, Buffer.from(fixture.payload, 'base64'))
-  let decodedBlocks = 0
-  for (let x = 0; x < 16; x++) for (let y = 0; y < 16; y++) for (let z = 0; z < 16; z++) {
-    assert.ok(captured.getBlock({ x, y: fixture.y * 16 + y, z }).name)
-    decodedBlocks++
+  const capturedSubchunks = []
+  for (const version of ['1.26.65', '1.26.70']) {
+    const fixture = require(`../test/fixtures/bedrock-${version}-subchunk.json`)
+    const registry = registryLoader(`bedrock_${fixture.dataVersion}`)
+    registry.handleStartGame({ itemstates: [], block_network_ids_are_hashes: fixture.hashed })
+    const CapturedChunk = chunkLoader(registry)
+    const captured = new CapturedChunk({ x: 0, z: 0 })
+    await captured.networkDecodeSubChunkNoCache(fixture.y, Buffer.from(fixture.payload, 'base64'))
+    let decodedBlocks = 0
+    for (let x = 0; x < 16; x++) for (let y = 0; y < 16; y++) for (let z = 0; z < 16; z++) {
+      assert.ok(captured.getBlock({ x, y: fixture.y * 16 + y, z }).name)
+      decodedBlocks++
+    }
+    capturedSubchunks.push({ serverVersion: fixture.serverVersion, protocol: fixture.protocol, hashed: fixture.hashed, decodedBlocks })
   }
   const report = {
     checkedAt: new Date().toISOString(),
@@ -71,8 +75,8 @@ async function main () {
     server,
     protocolDataCandidates: server?.protocol ? Object.keys(Versions).filter(version => Versions[version] === Number(server.protocol)) : [],
     checks,
-    capturedSubchunk: { serverVersion: fixture.serverVersion, hashed: fixture.hashed, decodedBlocks },
-    limitation: 'Validated protocol 2225 and a recorded server subchunk, not every block state, add-on or server release.'
+    capturedSubchunks,
+    limitation: 'Local registry/chunk roundtrips and recorded protocol-2225/2259 subchunks; live login is checked separately. Not every add-on or server release is covered.'
   }
   fs.writeFileSync('compatibility-result.json', JSON.stringify(report, null, 2) + '\n')
   console.log(JSON.stringify(report, null, 2))

@@ -841,7 +841,9 @@ function renderLumberjack () {
   byId('lumberjack-toggle').disabled = lumberjackPending || (!job.enabled && botStatus !== 'spawned');
   byId('lumberjack-anchor').disabled = job.enabled || lumberjackPending;
   byId('lumberjack-bamboo').disabled = lumberjackPending;
-  if (!lumberjackPending) byId('lumberjack-bamboo').checked = job.woods?.bamboo ?? true;
+  byId('lumberjack-birch').disabled = lumberjackPending;
+  byId('lumberjack-spruce').disabled = lumberjackPending;
+  if (!lumberjackPending) { byId('lumberjack-bamboo').checked = job.woods?.bamboo ?? true; byId('lumberjack-birch').checked = job.woods?.birch ?? false; byId('lumberjack-spruce').checked = job.woods?.spruce ?? false; }
   const until = job.pausedUntil ? ' bis ' + new Date(job.pausedUntil).toLocaleTimeString('de-DE', {hour:'2-digit', minute:'2-digit', second:'2-digit'}) : '';
   byId('lumberjack-status').textContent = (job.enabled ? job.activity + until + ' – Anker: ' + job.anchor.label + ', Radius ' + job.radius + '.' : 'Holzfäller ist aus.') + (job.lastSummary ? ' Zuletzt: ' + job.lastSummary : '');
 }
@@ -857,7 +859,11 @@ async function lumberjackAction (body) {
   } catch (error) { byId('lumberjack-feedback').textContent = error.message; }
   finally { lumberjackPending = false; renderLumberjack(); }
 }
-byId('lumberjack-bamboo').onchange = event => lumberjackAction({action:'settings', woods:{bamboo:event.target.checked}});
+// All wood switches are always sent together.
+const lumberjackWoods = () => ({bamboo:byId('lumberjack-bamboo').checked, birch:byId('lumberjack-birch').checked, spruce:byId('lumberjack-spruce').checked});
+byId('lumberjack-bamboo').onchange = () => lumberjackAction({action:'settings', woods:lumberjackWoods()});
+byId('lumberjack-birch').onchange = () => lumberjackAction({action:'settings', woods:lumberjackWoods()});
+byId('lumberjack-spruce').onchange = () => lumberjackAction({action:'settings', woods:lumberjackWoods()});
 byId('lumberjack-toggle').onclick = () => lumberjackAction(lumberjackState?.enabled ? {action:'off'} : {action:'on', place:byId('lumberjack-anchor').value || null});
 
 let breederState = null;
@@ -1570,7 +1576,7 @@ if (wideChat) {
   wideChat.onchange = () => { if (wideChat.matches) byId('chat-panel').open = true; };
 }
 byId('chat-panel').ontoggle = () => { const log = byId('chat-log'); log.scrollTop = log.scrollHeight; };
-const events = new EventSource('/api/events');
+const events = new EventSource('/api/stream');
 events.onmessage = event => {
   const state = JSON.parse(event.data);
   showConnection(state.status);

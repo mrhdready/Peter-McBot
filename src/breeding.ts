@@ -11,13 +11,14 @@ import type { Navigator } from './navigation.js'
 import { EYE_HEIGHT } from './pathfinder.js'
 import type { Position, WorldState } from './state.js'
 import { dimensionId, WorldError } from './world.js'
+import { jobResult, type JobReason, type JobResult, type ModeJob, type SuspendReason } from './jobs.js'
 
 type Send = (name: string, params: unknown) => void
 type Host = {
   readonly state: WorldState; readonly reach: number
   readonly navigator: Pick<Navigator, 'lookAt' | 'interactEntity'>
   busy? (): boolean
-  now (): number; entityId (): unknown; enqueue (command: Command): boolean; activate (): void; stopNavigation (): void
+  now (): number; entityId (): unknown; enqueue (command: Command): boolean; activate (): void; stopNavigation (): void; holdUntil? (): number | null
   useChest (chest: Position, planner: ChestPlanner): Promise<ChestResult>; cancelChest (): void; publish (): void
 }
 type Wait = { done: () => boolean; until: number; each?: (send: Send) => void; resolve: (ok: boolean) => void; reject: (error: Error) => void }
@@ -42,7 +43,7 @@ function validate (input: unknown): asserts input is Selection {
 }
 
 /** One confirmed action at a time; attempt breeding before reducing the adult surplus, even without new offspring. */
-export class Breeder {
+export class Breeder implements ModeJob {
   onReport: (text: string) => void = text => console.log('[breeder] ' + text)
   private file?: string
   private selection: Selection | null = null
@@ -50,8 +51,10 @@ export class Breeder {
   private enabled = false
   private activity = 'Aus'
   private summary: string | null = null
-  private sleeping = false
-  private pausedUntil = 0
+  // Rounds are cancelled by every world revision change, so confirmed births and attacked adults are kept until a round reports them.
+  private born = 0
+  private victims = new Set<Entity>()
+  private suspended = new Set<SuspendReason>()
   private token = 0
   private running = false
   private wait: Wait | null = null
@@ -124,17 +127,25 @@ export class Breeder {
     if (!this.selection?.anchor) return 'Zuerst ein Gehege übernehmen und bestätigen.'
     if (this.host.state.status !== 'spawned' || !this.host.state.position) return 'Bot ist nicht verbunden.'
     if (dimensionId(this.host.state.dimension) !== this.selection.anchor.dimension) return 'Gehege liegt in einer anderen Dimension.'
-    this.cancel(); this.host.activate(); this.enabled = true; this.nextRound = this.host.now() + 3000
+    this.cancel(); this.host.activate(); this.enabled = true; this.nextRound = this.host.now() + 3000; this.born = 0; this.victims.clear()
     this.checkedRevision = -1; this.setActivity('Prüft Gehege'); this.onReport('Züchter an.'); return null
   }
-  off (reason?: string) {
+  off (reason?: string | null, code: JobReason = 'manual') {
     if (!this.enabled) return false
-    this.enabled = false; this.cancel(); this.setActivity('Aus'); this.onReport('Züchter aus' + (reason ? ` (${reason})` : '') + '.'); return true
+    this.enabled = false; this.cancel(); this.setActivity('Aus'); this.onEnded(jobResult(code, 'Züchter aus' + (reason ? ` (${reason})` : '') + '.')); return true
   }
-  pause () { if (this.enabled) { this.cancel(); this.pausedUntil = this.host.now() + 60000; this.host.publish() } }
-  suspendForSleep (pause: boolean) { this.sleeping = pause; if (pause) this.cancel() }
+  onEnded: (result: JobResult) => void = result => console.log('[breeder] ' + result.message)
+  get on () { return this.enabled }
+  interruptible () { return !this.inventoryBusy }
+  private get paused () { return this.suspended.size > 0 }
+  suspend (reason: SuspendReason) {
+    if (this.suspended.has(reason)) return
+    this.suspended.add(reason)
+    if (this.suspended.size === 1 && (reason === 'sleep' || this.enabled)) { this.cancel(); this.host.publish() }
+  }
+  resume (reason: SuspendReason) { if (this.suspended.delete(reason) && !this.suspended.size) this.host.publish() }
   disconnected () {
-    this.off('Verbindung getrennt'); this.cancel(); this.area = null; this.checkedRevision = -1; this.scan = null; this.preview = null
+    this.off('Verbindung getrennt', 'disconnected'); this.cancel(); this.area = null; this.checkedRevision = -1; this.scan = null; this.preview = null
     this.previewPromise?.reject(new WorldError('Verbindung getrennt.', 409)); this.previewPromise = null
     this.opening = false; this.inventoryRequested = false; this.window = null; this.closing = false; this.cooldown.clear()
   }
@@ -155,7 +166,8 @@ export class Breeder {
     const cows = this.area ? this.cows() : []
     const counted = cows.filter(([, e]) => countableCow(e))
     return { enabled: this.enabled, minimum: this.minimum, anchor: this.selection?.anchor ? { ...this.selection.anchor } : null, radius: this.radius,
-      activity: !this.enabled ? 'Aus' : this.sleeping ? 'Pausiert (Schlafen)' : this.host.now() < this.pausedUntil ? 'Pausiert (Chat-Befehl)' : this.activity,
+      activity: !this.enabled ? 'Aus' : this.suspended.has('sleep') ? 'Pausiert (Schlafen)' : this.suspended.has('command') ? 'Pausiert (Chat-Befehl)' : this.activity,
+      pausedUntil: this.enabled && this.suspended.has('command') ? this.host.holdUntil?.() ?? null : null,
       counted: counted.length, calves: counted.filter(([, e]) => e.flags.has('baby')).length, protected: cows.filter(([, e]) => protectedAnimal(e)).length,
       enclosure: this.area && this.checkedRevision === this.host.state.worldRevision && this.checkedSession === this.host.state.worldSession ? 'closed' : 'unknown', lastSummary: this.summary }
   }
@@ -185,8 +197,8 @@ export class Breeder {
         this.previewPromise?.reject(new WorldError(result.message, 409)); this.previewPromise = null
       }
     }
-    if (!this.enabled || this.sleeping || this.host.now() < this.pausedUntil || state.status !== 'spawned') return
-    if (dimensionId(state.dimension) !== this.selection!.anchor!.dimension) { this.off('Dimension gewechselt'); return }
+    if (!this.enabled || this.paused || state.status !== 'spawned') return
+    if (dimensionId(state.dimension) !== this.selection!.anchor!.dimension) { this.off('Dimension gewechselt', 'world_changed'); return }
     if ((this.checkedRevision !== state.worldRevision || this.checkedSession !== state.worldSession) && !this.scan) {
       this.cancel(); this.area = null
       if (this.host.now() >= this.nextRound) { this.setActivity('Prüft Gehege'); this.beginScan(this.selection!.anchor!, false) }
@@ -203,7 +215,7 @@ export class Breeder {
       send('container_close', { window_id: this.window.id, window_type: this.window.type, server: false }); this.window = null; this.closing = false
     }
     if (this.opening && this.host.now() >= this.inventoryDeadline) this.opening = false
-    if (!this.enabled || this.sleeping || this.host.now() < this.pausedUntil || !this.safe()) return
+    if (!this.enabled || this.paused || !this.safe()) return
     const now = this.host.now()
     if (!this.running && now >= this.nextRound && !this.inventoryBusy && !this.host.busy?.() && this.host.state.inventory.known) {
       this.running = true; const token = this.token
@@ -225,7 +237,7 @@ export class Breeder {
   }
   private safe () {
     const state = this.host.state; const p = state.position
-    return this.enabled && !this.sleeping && this.host.now() >= this.pausedUntil && state.status === 'spawned' && p && this.area && this.checkedRevision === state.worldRevision && this.checkedSession === state.worldSession &&
+    return this.enabled && !this.paused && state.status === 'spawned' && p && this.area && this.checkedRevision === state.worldRevision && this.checkedSession === state.worldSession &&
       this.selection?.anchor?.dimension === dimensionId(state.dimension) && this.area.contains({ ...p, y: p.y - EYE_HEIGHT })
   }
   private cows (area = this.area!) { return [...this.host.state.entities].filter(([, e]) => aliveCow(e) && area.contains(e.position)) }
@@ -261,7 +273,7 @@ export class Breeder {
     if (!this.running || !this.safe()) throw new Cancelled()
     if (!this.area?.contains(p)) return false
     const token = ++this.navToken; this.navEnd = null
-    if (!this.host.enqueue({ type: 'navigate', x: Math.floor(p.x), y: p.y, z: Math.floor(p.z), origin: { player: '', label: 'Züchter', breed: token } })) return false
+    if (!this.host.enqueue({ type: 'navigate', x: Math.floor(p.x), y: p.y, z: Math.floor(p.z), origin: { player: '', label: 'Züchter', job: { id: 'breed', token }, exactY: true, restrict: q => this.allows(q) } })) return false
     await this.ticks(30000, () => this.navEnd !== null || interrupted?.() === true)
     if (!this.navEnd) this.host.stopNavigation()
     return this.navEnd === 'arrived'
@@ -455,10 +467,14 @@ export class Breeder {
     await this.collect()
     this.setActivity('Lagert Drops ein'); await this.chests(false)
     const born = await this.breed()
+    this.born += born
     const stock = this.cows().filter(([, e]) => countableCow(e))
-    if (born === 0 && (stock.length <= this.minimum || !stock.some(([, e]) => !e.flags.has('baby')))) return
+    if (born === 0 && (stock.length <= this.minimum || !stock.some(([, e]) => !e.flags.has('baby')))) {
+      if (this.born || this.killed()) this.report()
+      return
+    }
     this.setActivity('Reduziert erwachsenen Überschuss')
-    const skipped = new Set<string>(); let killed = 0
+    const skipped = new Set<string>()
     for (let tries = 0; tries < 200; tries++) {
       const cows = this.cows().filter(([, e]) => countableCow(e))
       if (cows.length <= this.minimum) break
@@ -480,14 +496,22 @@ export class Breeder {
           if (state.entities.get(id) !== e || !aliveCow(e) || e.flags.has('baby') || protectedAnimal(e) || !this.area!.contains(e.position) ||
             this.cows().filter(([, c]) => countableCow(c)).length <= this.minimum || !this.reachable(e)) return
           this.host.navigator.interactEntity(send, id, this.point(e), 'attack', slot)
+          this.victims.add(e)
         })
         await this.ticks(600, () => e.health === 0 || state.entities.get(id) !== e)
       }
-      if (e.health === 0) killed++
       skipped.add(e.uniqueId)
       await this.ticks(600); await this.collect(); this.setActivity('Lagert Drops ein'); await this.chests(false)
     }
-    this.summary = born ? `${born} Kälber bestätigt, ${killed} Erwachsene geschlachtet.` : `${killed} überzählige Erwachsene geschlachtet.`
+    this.report()
+  }
+
+  private killed () { return [...this.victims].filter(e => e.health === 0).length }
+
+  private report () {
+    const killed = this.killed()
+    this.summary = this.born ? `${this.born} Kälber bestätigt, ${killed} Erwachsene geschlachtet.` : `${killed} überzählige Erwachsene geschlachtet.`
+    this.born = 0; this.victims.clear()
     this.onReport(this.summary); this.setActivity('Wartet auf nächste Zuchtrunde')
   }
 }

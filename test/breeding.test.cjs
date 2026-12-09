@@ -86,7 +86,7 @@ function setup (t, options = {}) {
     }
   }
   breeder=new Breeder({state,reach:64,navigator,now:()=>now,entityId:()=>10n,publish:()=>{},activate:()=>{},
-    enqueue:command=>{walks.push(command);pending.push(()=>{options.onWalk?.(command,state,walks.length);state.position={x:command.x+.5,y:command.y+1.62,z:command.z+.5};breeder.navigationEnded(command.origin.breed,options.walkStatus?.(command)??'arrived')});return true},
+    enqueue:command=>{walks.push(command);pending.push(()=>{options.onWalk?.(command,state,walks.length);state.position={x:command.x+.5,y:command.y+1.62,z:command.z+.5};breeder.navigationEnded(command.origin.job.token,options.walkStatus?.(command)??'arrived')});return true},
     stopNavigation:()=>{},cancelChest:()=>{},
     useChest:async(chest,planner)=>{chestVisits.push(chest);return options.useChest?options.useChest(state,planner):{opened:true,moved:0,stop:'source_empty',size:27}}
   })
@@ -223,6 +223,16 @@ test('eight cows produce four calves before all eight adults are slaughtered',as
   assert.ok(f.fed.some(id=>Number(id)>=100),'grown calves become breeding adults')
 })
 
+test('calves and kills of a round cancelled by a block update are reported with the next completed round',async t=>{
+  let f
+  f=setup(t,{sword:true,beforeAttack:()=>{if(f.attacks.length===2)f.changeWorld()}})
+  for(let i=1;i<=8;i++)f.cow(i)
+  await f.select();f.breeder.start()
+  await f.run(()=>f.breeder.status().lastSummary!==null)
+  assert.equal(f.attacks.length,8)
+  assert.equal(f.breeder.status().lastSummary,'4 Kälber bestätigt, 8 Erwachsene geschlachtet.')
+})
+
 test('named and leashed adults breed but never count or become slaughter targets',async t=>{
   const f=setup(t)
   f.cow(1,{name:'Berta'});f.cow(2,{leashed:true});f.cow(3);f.cow(4)
@@ -346,7 +356,7 @@ test('opening a gate cancels attacks and a chat pause cannot bypass the open bou
   for(let i=0;i<100;i++)await f.tick()
   assert.equal(f.attacks.length,hits)
   assert.match(f.breeder.status().activity,/Pausiert|Prüft/)
-  f.breeder.pause();await f.tick(60001)
+  f.breeder.suspend('command');await f.tick(60001);f.breeder.resume('command');await f.tick()
   assert.equal(f.attacks.length,hits)
 })
 
@@ -445,7 +455,7 @@ test('disconnect and sleep cancel the round before another attack',async t=>{
     const f=setup(t,{ignoreAttack:true})
     for(let i=1;i<=6;i++)f.cow(i)
     await f.select();f.breeder.start();await f.run(()=>f.attacks.length===1)
-    if(mode==='sleep')f.breeder.suspendForSleep(true)
+    if(mode==='sleep')f.breeder.suspend('sleep')
     else if(mode==='disconnect')f.breeder.disconnected()
     else f.breeder.off()
     for(let i=0;i<30;i++)await f.tick()

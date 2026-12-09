@@ -131,6 +131,20 @@ test('raster finds the highest standable surface below canopies and flags water,
   assert.equal(world.standableAt(0, 64, 0), true)
   assert.equal(world.standableAt(0, 63, 0), false)
   assert.equal(world.standableAt(40, 64, 0), null, 'Unknown space')
+  // A closed openable gate stays passable knowledge (navigation opens it), also when blocked for one navigation.
+  const props = { open_bit: 0, in_wall_bit: 0, 'minecraft:cardinal_direction': 'east' }
+  const gate = registry.blockStates.findIndex(s => s?.name === 'fence_gate' &&
+    Object.entries(props).every(([key, value]) => (s.states[key]?.value ?? s.states[key]) === value))
+  assert.ok(gate >= 0, 'Closed fence gate state exists')
+  column.sections.get(4).data[(6 << 8) | (0 << 4) | 6] = gate
+  world.blockedDoors.add('6:64:6')
+  assert.deepEqual(world.navCells(column)[6 * 16 + 6], [NAV_WALK, 64], 'Closed gate column')
+  assert.equal(world.standableAt(6, 64, 6), true, 'Trail node in a closed gate')
+  world.openDoors = false
+  assert.deepEqual(world.navCells(column)[6 * 16 + 6], [0, 64], 'Without door opening a closed gate is a wall')
+  assert.equal(world.standableAt(6, 64, 6), false)
+  world.openDoors = true
+  world.blockedDoors.clear()
   // A missing section above the surface leaves the whole column unknown.
   column.sections.delete(19)
   assert.ok(world.navCells(column).every(c => c === null))

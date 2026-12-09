@@ -24,6 +24,16 @@ Use Node.js 24 and pnpm 11.25.0.
 
 Use two-space indentation, single quotes, camelCase identifiers, PascalCase classes/types, and descriptive kebab-case filenames. Follow existing semicolon usage. No formatter or linter is configured. Keep bot logic separate from HTTP handlers and reuse the shared planner and terrain model.
 
+## Brain-Readiness Rules
+
+A future LLM/Utility-AI "brain" will drive the bot through a fixed action catalog (plan, milestones and behaviour rules: `docs/GEHIRN.md`). New capabilities must stay pluggable:
+
+- Each capability runs as a job under the shared scheduler and resolves to a structured `JobResult` (`status`, machine-readable `reason`, German `message`, optional `data`); no free-text-only reporting.
+- Each capability is registered in the action catalog (name, JSON schema, minimum role, handler) and reached from chat and web through it, never through a private path.
+- Each capability emits its relevant state changes as typed events.
+- No capability bypasses the rule check; forbidden actions resolve with `reason: 'forbidden'`.
+- New modes implement `ModeJob` and register with the `JobScheduler` (`src/jobs.ts`); they end with a `JobResult`. Until the catalog, events or rules exist (milestones M2–M4), build other new capabilities so they can be hooked in without rework: a promise with a structured result and token-based cancellation.
+
 ## Testing Guidelines
 
 Tests use `node:test` and `node:assert/strict`. Name files `<module>.test.cjs` and describe observable behavior in test titles. Add focused regressions for changed behavior, especially unknown chunks, stale responses, cancellation, and preview isolation. No percentage coverage threshold is configured. Distinguish automated fixtures from live-server evidence; movement smoke tests move a real player.

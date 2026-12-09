@@ -1,0 +1,49 @@
+{
+  "source": "Hand-encoded from Mojang v1.26.70 JSON schemas; not captured server packets.",
+  "packets": [
+    {
+      "name": "network_settings",
+      "hex": "8f010002000000000000000002"
+    },
+    {
+      "name": "text",
+      "hex": "090102020e636861742e747970652e746578740204416c65780548616c6c6f01000000"
+    },
+    {
+      "name": "resource_pack_stack",
+      "hex": "07000007312e32362e3730000000000003"
+    },
+    {
+      "name": "play_sound",
+      "hex": "56096e6f74652e686172701080080f0000803f0000803f01000000010000003f012a"
+    },
+    {
+      "name": "clientbound_data_store",
+      "hex": "ca0203000161020568656c6c6f01000000010162020000000101020163"
+    },
+    {
+      "name": "serverbound_data_store",
+      "hex": "cc02076578616d706c6500000000000000044003000000"
+    },
+    {
+      "name": "chat",
+      "hex": "e9020004416c6578000548616c6c6f0004416c6578000000"
+    },
+    {
+      "name": "player_toggle_armor_visibility_request",
+      "hex": "ec0201"
+    },
+    {
+      "name": "virtual_container_open",
+      "hex": "ee02012a0454657374010000000000000000"
+    },
+    {
+      "name": "virtual_container_close",
+      "hex": "ef022a0002"
+    },
+    {
+      "name": "clientbound_attribute_layer_sync",
+      "hex": "d90202056c6179657200010d6d696e6563726166743a666f6f00030568656c6c6f01086f76657272696465"
+    }
+  ]
+}

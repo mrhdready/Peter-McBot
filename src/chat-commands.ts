@@ -4,13 +4,14 @@ import type { FarmAnchor } from './farming.js'
  * is a command. Replies go to public chat. Navigation runs through the bot's command queue like a web request.
  */
 import type { BotController, NavigationOrigin } from './bot.js'
+import type { BotEvent } from './events.js'
 import type { PlaceStore, Poi } from './places.js'
 import type { Position } from './state.js'
 import { WorldError, dimensionId } from './world.js'
 import { shortName } from './inventory.js'
 export { CHEST_IDS, chestStandSpot } from './inventory-actions.js'
 
-type PendingGive = { token: number; player: string; name: string; count: number; requested: number | null }
+type PendingGive = { player: string; name: string; count: number; requested: number | null }
 const COOLDOWN_MS = 2000
 const COME_DISTANCE = 2
 // After walking up, the receiver must still be this close (horizontally) or the bot keeps the items.
@@ -18,26 +19,28 @@ const GIVE_REACH = 4
 const INVENTORY_LINES = 8
 const HELP = 'Befehle: hallo, go <Wegpunkt>, come, find <Block>, inventory, give <Item> [Anzahl], put <Item>|all [Anzahl], get <Item> [Anzahl], farming on|once|off [Wegpunkt], collect [<Item>|off], cook on|off [Wegpunkt], stop'
 const MAX_AMOUNT = 2304
+// The player name of commands from the web UI (see BotController and InventoryActions).
+const WEB_UI = 'Web-UI'
 const log = (message: string) => console.log('[chat] ' + message)
 const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
 export class ChatCommands {
   private prefix: RegExp
   private lastCommand = new Map<string, number>()
-  // The give run whose navigation is under way; a newer one replaces it.
-  private pendingGive: PendingGive | null = null
-  private giveToken = 0
 
   constructor (private bot: BotController, private places: PlaceStore | null, private reach: number, name: string, private now = Date.now) {
     // The name may contain spaces; it must be followed by optional "," or ":" and then whitespace or the end.
     this.prefix = new RegExp('^\\s*@?' + escape(name).replace(/ /g, '\\s+') + '(?:\\s*[,:])?(?:\\s+(.*))?$', 'is')
-    bot.onChat = (sender, message) => { void this.handle(sender, message) }
-    bot.onNavigationEnd = (origin, status, message) => this.navigationEnded(origin, status, message)
-    bot.lumberjack.onReport = text => this.say(text)
-    bot.farm.onReport = text => this.say(text)
-    bot.collector.onReport = text => this.say(text)
-    bot.cook.onReport = text => this.say(text)
-    bot.breeder.onReport = text => this.say(text)
+    bot.events.subscribe(event => this.event(event))
+  }
+
+  private event (event: BotEvent) {
+    if (event.type === 'chat' && event.kind !== 'bot') void this.handle(event.name, event.text)
+    else if (event.type === 'job_report') this.say(event.text)
+    // A mode's end is announced from its result; commands report through their own replies (chest summary, hand-over),
+    // except chat navigations, whose end is announced here.
+    else if (event.type === 'job_ended' && event.player === null) this.say(event.message)
+    else if (event.type === 'job_ended' && event.job === 'navigate' && event.player !== WEB_UI) this.navigationEnded(event)
   }
 
   async handle (sender: string, message: string) {
@@ -53,14 +56,14 @@ export class ChatCommands {
     try {
       switch (word.toLowerCase()) {
         case 'hallo': case 'hi': case 'hey': return this.say(`Hallo ${sender}!`)
-        // Commands that move the bot or use a chest pause farming; it resumes a minute after the last one.
-        case 'go': this.bot.farm.pause(); this.bot.lumberjack.pause(); this.bot.collector.pause(); this.bot.cook.pause(); this.bot.breeder.pause(); return await this.go(sender, argument)
-        case 'come': this.bot.farm.pause(); this.bot.lumberjack.pause(); this.bot.collector.pause(); this.bot.cook.pause(); this.bot.breeder.pause(); return this.come(sender)
+        // Commands that move the bot or use a chest become scheduler commands: the mode waits until 30 s after them.
+        case 'go': return await this.go(sender, argument)
+        case 'come': return this.come(sender)
         case 'find': return await this.find(sender, argument)
         case 'inventory': case 'inv': return this.inventory()
-        case 'give': this.bot.farm.pause(); this.bot.lumberjack.pause(); this.bot.collector.pause(); this.bot.cook.pause(); this.bot.breeder.pause(); return this.give(sender, rest)
-        case 'put': this.bot.farm.pause(); this.bot.lumberjack.pause(); this.bot.collector.pause(); this.bot.cook.pause(); this.bot.breeder.pause(); return await this.put(sender, rest)
-        case 'get': this.bot.farm.pause(); this.bot.lumberjack.pause(); this.bot.collector.pause(); this.bot.cook.pause(); this.bot.breeder.pause(); return await this.get(sender, rest)
+        case 'give': return this.give(sender, rest)
+        case 'put': return await this.put(sender, rest)
+        case 'get': return await this.get(sender, rest)
         case 'farming': case 'farm': return await this.farming(sender, rest)
         case 'collect': return this.collect(rest)
         case 'cook': case 'koch': return await this.cooking(rest)
@@ -171,14 +174,12 @@ export class ChatCommands {
     const p = this.bot.state.position
     if (!player) return this.say(`Ich sehe dich nicht, ${sender}.`)
     if (!p) return this.say('Meine Position ist gerade unbekannt.')
-    this.bot.inventoryActions.beginGive(item.name, requested)
-    const pending = { token: ++this.giveToken, player: sender, name: item.name, count: requested ?? item.count, requested }
+    const pending: PendingGive = { player: sender, name: item.name, count: requested ?? item.count, requested }
+    const token = this.bot.inventoryActions.beginGive(item.name, requested, sender, (status, message) => this.giveWalked(pending, status, message))
     const dx = player.position.x - p.x; const dz = player.position.z - p.z; const d = Math.hypot(dx, dz)
     if (d <= COME_DISTANCE + .5) return this.handOver(pending)
     const x = Math.floor(player.position.x - dx / d * COME_DISTANCE); const z = Math.floor(player.position.z - dz / d * COME_DISTANCE)
-    this.pendingGive = pending
-    if (!this.navigate(x, z, { player: sender, label: sender, give: pending.token })) {
-      this.pendingGive = null
+    if (!this.navigate(x, z, { player: sender, label: sender, job: { id: 'give', token } })) {
       this.bot.inventoryActions.finishGive('Übergabe konnte nicht gestartet werden.')
     }
   }
@@ -319,12 +320,9 @@ export class ChatCommands {
   }
 
   private stop () {
-    // Stop switches farming off; the farmer announces that itself.
-    if (this.bot.breeder.off('Stopp')) { this.bot.enqueue('stop_navigation'); return }
-    if (this.bot.cook.off('Stopp')) { this.bot.enqueue('stop_navigation'); return }
-    if (this.bot.collector.off('Stopp')) { this.bot.enqueue('stop_navigation'); return }
-    if (this.bot.lumberjack.off('Stopp')) { this.bot.enqueue('stop_navigation'); return }
-    if (this.bot.farm.off('Stopp')) { this.bot.enqueue('stop_navigation'); return }
+    // Stop switches the mode off; its end is announced from the mode's result.
+    const mode = this.bot.jobs.activeMode()
+    if (mode && this.bot.jobs.modes[mode].off('Stopp', 'stopped')) { this.bot.enqueue('stop_navigation'); return }
     // A put/get run ends via its navigation or chest callbacks, which report what was moved.
     if (this.bot.inventoryActions.status().busy) { this.bot.enqueue('stop_navigation'); return }
     const active = ['planning', 'moving'].includes(this.bot.state.navigation.status)
@@ -335,17 +333,19 @@ export class ChatCommands {
     if (!fromChat) this.say('Angehalten.')
   }
 
-  private navigationEnded (origin: NavigationOrigin | null, status: string, message: string | null) {
-    if (!origin) return
-    if (origin.give !== undefined) {
-      // Only the newest give run may still hand over; it ends with the hand-over instead of an arrival line.
-      const pending = this.pendingGive?.token === origin.give ? this.pendingGive : null
-      if (pending) this.pendingGive = null
-      if (pending && status === 'arrived') return this.handOver(pending)
-      if (pending) this.bot.inventoryActions.finishGive(`Übergabe an ${origin.label} abgebrochen.`)
-    }
-    if (status === 'arrived') this.say(`Angekommen bei ${origin.label}.`)
-    else if (status === 'error') this.say(`Weg zu ${origin.label} fehlgeschlagen: ${message ?? 'unbekannter Fehler'}`)
-    else this.say(`Weg zu ${origin.label} abgebrochen.`)
+  // Arrived and failed runs carry their line; stop and replacement end the command with a generic message.
+  // A lost connection ends it before the client closes, and nobody would read the line.
+  private navigationEnded (event: Extract<BotEvent, { type: 'job_ended' }>) {
+    if (event.reason === 'disconnected') return
+    if (event.status === 'done' || event.reason === 'unreachable') this.say(event.message)
+    else this.say(`Weg zu ${event.label ?? 'Ziel'} abgebrochen.`)
+  }
+
+  // The walk to the receiver ended: hand over on arrival, otherwise end the give command like a navigation.
+  private giveWalked (pending: PendingGive, status: string, message: string | null) {
+    if (status === 'arrived') return this.handOver(pending)
+    this.bot.inventoryActions.finishGive(`Übergabe an ${pending.player} abgebrochen.`, 0, status === 'error' ? 'unreachable' : 'stopped')
+    if (status === 'error') this.say(`Weg zu ${pending.player} fehlgeschlagen: ${message ?? 'unbekannter Fehler'}`)
+    else this.say(`Weg zu ${pending.player} abgebrochen.`)
   }
 }
