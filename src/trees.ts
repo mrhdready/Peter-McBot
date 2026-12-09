@@ -11,10 +11,11 @@ import { EYE_HEIGHT } from './pathfinder.js'
  * a ray to the block centre can pass through the log above, so the face centres turned towards the eye are tried too.
  */
 
-export type TreeSpecies = { id: string; label: string; log: string; leaves: string; sapling: string; drops: readonly string[] }
+export type TreeSpecies = { id: 'birch' | 'spruce'; label: string; log: string; leaves: string; sapling: string; drops: readonly string[] }
 
-export const SPECIES: Record<'birch', TreeSpecies> = {
-  birch: { id: 'birch', label: 'Birke', log: 'minecraft:birch_log', leaves: 'minecraft:birch_leaves', sapling: 'birch_sapling', drops: ['birch_log', 'birch_sapling', 'stick'] }
+export const SPECIES: Record<TreeSpecies['id'], TreeSpecies> = {
+  birch: { id: 'birch', label: 'Birke', log: 'minecraft:birch_log', leaves: 'minecraft:birch_leaves', sapling: 'birch_sapling', drops: ['birch_log', 'birch_sapling', 'stick'] },
+  spruce: { id: 'spruce', label: 'Fichte', log: 'minecraft:spruce_log', leaves: 'minecraft:spruce_leaves', sapling: 'spruce_sapling', drops: ['spruce_log', 'spruce_sapling', 'stick'] }
 }
 
 /** Ground a natural tree grows on. */
@@ -44,7 +45,7 @@ export interface TreeWorld {
 
 export type Block = { x: number; y: number; z: number }
 export type Tree = { species: TreeSpecies; base: Block; logs: Block[] }
-export type ScanResult = { tree: Tree } | { rejected: 'unknown' | 'too_large' | 'not_natural' | 'no_log' }
+export type ScanResult = { tree: Tree } | { rejected: 'unknown' | 'too_large' | 'not_natural' | 'no_log' | 'not_single_trunk' }
 export type Aim = { point: Position; face: number }
 export type Sight = { blocked: (Block & { name: string }) | null; leaves: Block[]; aim: Aim }
 export type Stand = { x: number; z: number; feetY: number }
@@ -80,6 +81,8 @@ export function scanTree (world: TreeWorld, base: Block, species: TreeSpecies): 
       const name = world.blockNameAt(n.x, n.y, n.z)
       if (name === null) return { rejected: 'unknown' }
       if (name !== species.log) continue
+      // Spruce is limited to one column; touching trunks and giant trees must stay intact.
+      if (species.id === 'spruce' && (n.x !== base.x || n.z !== base.z)) return { rejected: 'not_single_trunk' }
       if (logs.size >= MAX_LOGS) return { rejected: 'too_large' }
       logs.set(key(n), n); open.push(n)
     }
@@ -98,6 +101,15 @@ export function scanTree (world: TreeWorld, base: Block, species: TreeSpecies): 
   })
   if (!natural) return { rejected: 'not_natural' }
   return { tree: { species, base, logs: list } }
+}
+
+/** A spruce sapling must not complete any of the four 2×2 squares touching its spot. Unknown neighbours are unsafe too. */
+export function canPlantSpruce (world: TreeWorld, spot: Block): boolean {
+  for (const dx of [-1, 1]) for (const dz of [-1, 1]) {
+    const neighbours = [[dx, 0], [0, dz], [dx, dz]].map(([x, z]) => world.blockNameAt(spot.x + x, spot.y, spot.z + z))
+    if (neighbours.some(name => name === null) || neighbours.every(name => name === 'minecraft:spruce_sapling')) return false
+  }
+  return true
 }
 
 /** The block centre and the centres of the faces turned towards `eye` (faces: 0 down, 1 up, 2 north, 3 south, 4 west, 5 east). */
@@ -177,15 +189,16 @@ function reachableInOrder (world: TreeWorld, eye: Position, logs: Block[], gone:
 }
 
 /**
- * Where to stand and what to break: the neighbouring column of the trunk that reaches most logs from the ground (then the one
+ * Where to stand and what to break: the nearby column of the trunk that reaches most logs from the ground (then the one
  * nearer to `from`), and the pillar height in the trunk column for the rest (0 if none). The trunk column needs its two lowest
  * blocks free of logs to be entered; above it every level is checked for reach. Also plans the rest of a tree left unfinished,
  * whose lower trunk is already gone.
+ * Includes columns outside a two-block-wide low crown; the felling clears leaves on the rays to the lower logs first.
  */
 export function planTree (world: TreeWorld, tree: Tree, from: Position): PlanResult {
   const { base, logs } = tree
   let best: { stand: Stand; ground: Block[]; distance: number } | null = null
-  for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
+  for (let dx = -3; dx <= 3; dx++) for (let dz = -3; dz <= 3; dz++) {
     if (!dx && !dz) continue
     const x = base.x + dx; const z = base.z + dz
     const feetY = [base.y, base.y + .5, base.y - .5, base.y + 1, base.y - 1].find(y => world.canStandAt(x + .5, z + .5, y))

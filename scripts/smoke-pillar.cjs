@@ -503,7 +503,7 @@ async function main () {
     const base = treeGiven && trunkBase(bot.state, { x: treeGiven[0], y: treeGiven[1], z: treeGiven[2] }, SPECIES.birch)
     if (base) for (let y = base.y - 1; y < base.y + 12; y++) watched.add(key({ x: base.x, y, z: base.z }))
     report.base = base
-    bot.lumberjack.configure({ bamboo: false, birch: true })
+    bot.lumberjack.configure({ bamboo: false, birch: true, spruce: false })
     const error = bot.lumberjack.start({ x: feet().x, z: feet().z, label: 'Smoke' }, true)
     if (error) { report.result = 'not-started'; report.error = error; return }
     await until(() => !bot.lumberjack.status().enabled, 900000, 'lumberjack round')

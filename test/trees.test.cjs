@@ -3,7 +3,7 @@ const assert = require('node:assert/strict')
 const { mkdtempSync, rmSync, writeFileSync, readFileSync } = require('node:fs')
 const path = require('node:path')
 const os = require('node:os')
-const { SPECIES, scanTree, sight, planTree, treeBases, trunkBase, PillarLog, MAX_LOGS, TREE_LOG_TILTED, TREE_LEAVES_PERSISTENT } = require('../dist/trees.js')
+const { SPECIES, scanTree, canPlantSpruce, sight, planTree, treeBases, trunkBase, PillarLog, MAX_LOGS, TREE_LOG_TILTED, TREE_LEAVES_PERSISTENT } = require('../dist/trees.js')
 
 const birch = SPECIES.birch
 const LOG = 'minecraft:birch_log'
@@ -62,6 +62,50 @@ test('scanTree skips trees next to unknown blocks and stops at the log limit', (
   assert.deepEqual(scanTree(world(), { x: 3, y: 71, z: 0 }, birch), { rejected: 'no_log' })
 })
 
+const spruceTree = (height = 8) => new Map([...birchTree(height)].map(([at, name]) => [at, name.replace('birch', 'spruce')]))
+const base = { x: 3, y: 71, z: 0 }
+
+test('spruce scanning accepts natural single columns, including tall trees, and preserves natural-tree checks', () => {
+  for (const height of [5, 8, 24]) {
+    const w = world(spruceTree(height))
+    const result = scanTree(w, base, SPECIES.spruce)
+    assert.ok('tree' in result)
+    assert.equal(result.tree.logs.length, height)
+    assert.ok('plan' in planTree(w, result.tree, { x: .5, y: 72.62, z: .5 }))
+  }
+  const blocks = spruceTree()
+  assert.deepEqual(scanTree(world(blocks, { unknown: new Set([k(4, 72, 0)]) }), base, SPECIES.spruce), { rejected: 'unknown' })
+  assert.deepEqual(scanTree(world(blocks, { flags: new Map([[k(3, 73, 0), TREE_LOG_TILTED]]) }), base, SPECIES.spruce), { rejected: 'not_natural' })
+  const flags = new Map([...blocks].filter(([, name]) => name === SPECIES.spruce.leaves).map(([at]) => [at, TREE_LEAVES_PERSISTENT]))
+  assert.deepEqual(scanTree(world(blocks, { flags }), base, SPECIES.spruce), { rejected: 'not_natural' })
+  blocks.set(k(3, 70, 0), 'minecraft:oak_planks')
+  assert.deepEqual(scanTree(world(blocks), base, SPECIES.spruce), { rejected: 'not_natural' })
+})
+
+test('spruce scanning rejects every corner of a giant trunk and touching or diagonally connected columns', () => {
+  const blocks = spruceTree()
+  for (const x of [3, 4]) for (const z of [0, 1]) for (let y = 71; y <= 78; y++) blocks.set(k(x, y, z), SPECIES.spruce.log)
+  for (const x of [3, 4]) for (const z of [0, 1]) assert.deepEqual(scanTree(world(blocks), { x, y: 71, z }, SPECIES.spruce), { rejected: 'not_single_trunk' })
+  for (const [x, y, z] of [[4, 71, 0], [4, 75, 1], [3, 79, 1]]) {
+    const touching = spruceTree()
+    touching.set(k(x, y, z), SPECIES.spruce.log)
+    assert.deepEqual(scanTree(world(touching), base, SPECIES.spruce), { rejected: 'not_single_trunk' })
+  }
+})
+
+test('spruce replanting checks all four squares, allows incomplete groups and waits for unknown neighbours', () => {
+  assert.equal(canPlantSpruce(world(), base), true)
+  for (const dx of [-1, 1]) for (const dz of [-1, 1]) {
+    const blocks = new Map([[k(3 + dx, 71, 0), 'minecraft:spruce_sapling'], [k(3, 71, dz), 'minecraft:spruce_sapling']])
+    assert.equal(canPlantSpruce(world(blocks), base), true)
+    blocks.set(k(3 + dx, 71, dz), 'minecraft:spruce_sapling')
+    assert.equal(canPlantSpruce(world(blocks), base), false)
+    blocks.set(k(3 + dx, 71, dz), 'minecraft:birch_sapling')
+    assert.equal(canPlantSpruce(world(blocks), base), true)
+  }
+  assert.equal(canPlantSpruce(world(new Map(), { unknown: new Set([k(2, 71, -1)]) }), base), false)
+})
+
 test('sight aims at a face when the ray to the centre passes the log above, lists leaves and stops at solids', () => {
   const w = world(birchTree(6))
   const eye = { x: 2.5, y: 72.62, z: .5 }
@@ -92,6 +136,22 @@ test('planTree picks the nearest neighbour column, breaks six logs from the grou
   assert.equal(planTree(short, scanTree(short, { x: 3, y: 71, z: 0 }, birch).tree, { x: .5, y: 72.62, z: .5 }).plan.pillar, 0)
 })
 
+test('planTree reaches a spruce from outside its two-block-wide leaf ring at head height', () => {
+  const blocks = spruceTree()
+  for (let dx = -2; dx <= 2; dx++) for (let dz = -2; dz <= 2; dz++) {
+    if (dx || dz) blocks.set(k(base.x + dx, base.y + 1, base.z + dz), SPECIES.spruce.leaves)
+  }
+  const w = world(blocks)
+  const tree = scanTree(w, base, SPECIES.spruce).tree
+  const result = planTree(w, tree, { x: .5, y: 72.62, z: .5 })
+  assert.ok('plan' in result)
+  assert.deepEqual(result.plan.stand, { x: 0, z: 0, feetY: 71 })
+  assert.ok(result.plan.ground.some(log => log.y === 71))
+  assert.ok(result.plan.ground.some(log => log.y === 72))
+  assert.equal(result.plan.ground.length + result.plan.pillarLogs.length, 8)
+  assert.ok(sight(w, { x: .5, y: 72.62, z: .5 }, { ...base, y: 72 }).leaves.length >= 2)
+})
+
 test('planTree plans the rest of an unfinished tree from the empty trunk column', () => {
   const blocks = birchTree(8)
   for (let y = 71; y <= 75; y++) blocks.delete(k(3, y, 0))
@@ -107,11 +167,13 @@ test('planTree plans the rest of an unfinished tree from the empty trunk column'
   assert.equal(top.plan.pillar, 2)
 })
 
-test('planTree rejects trees without a standing place and plans the pillar up to the top log of a tall tree', () => {
+test('planTree rejects blocked trunks or missing standing places and plans the pillar up to the top log of a tall tree', () => {
   const walled = birchTree(6)
   for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) if (dx || dz) walled.set(k(3 + dx, 71, dz), 'minecraft:stone')
   const w = world(walled)
-  assert.deepEqual(planTree(w, scanTree(w, { x: 3, y: 71, z: 0 }, birch).tree, { x: .5, y: 72.62, z: .5 }), { rejected: 'no_stand' })
+  const tree = scanTree(w, { x: 3, y: 71, z: 0 }, birch).tree
+  assert.deepEqual(planTree(w, tree, { x: .5, y: 72.62, z: .5 }), { rejected: 'trunk_blocked' })
+  assert.deepEqual(planTree({ ...w, canStandAt: () => false }, tree, { x: .5, y: 72.62, z: .5 }), { rejected: 'no_stand' })
   const tall = world(birchTree(16))
   const plan = planTree(tall, scanTree(tall, { x: 3, y: 71, z: 0 }, birch).tree, { x: .5, y: 72.62, z: .5 }).plan
   assert.equal(plan.pillar, 10, 'No fixed limit: sixteen logs need ten dirt blocks')

@@ -127,11 +127,11 @@ test('lumberjack API validates saved wood switches, starts around the bot, publi
   const post = (body, headers = {'Content-Type':'application/json'}) => fetch(base+'/api/lumberjack',{method:'POST',headers,body:JSON.stringify(body)})
   assert.equal((await post({action:'on'},{})).status,415)
   assert.equal((await post({action:'on'},{'Content-Type':'application/json',Origin:'https://foreign.example'})).status,403)
-  for (const body of [null, [], {action:'once'}, {action:'settings',woods:{bamboo:'yes',birch:false}}, {action:'settings',woods:{bamboo:true}}, {action:'settings',woods:{bamboo:true,birch:false,oak:false}}]) assert.equal((await post(body)).status,400)
+  for (const body of [null, [], {action:'once'}, {action:'settings',woods:{bamboo:'yes',birch:false, spruce:false}}, {action:'settings',woods:{bamboo:true}}, {action:'settings',woods:{bamboo:true,birch:false}}, {action:'settings',woods:{bamboo:true,birch:false,spruce:'yes'}}, {action:'settings',woods:{bamboo:true,birch:false, spruce:false,oak:false}}]) assert.equal((await post(body)).status,400)
   assert.equal((await post({action:'on'})).status,409)
-  const selected = await post({action:'settings',woods:{bamboo:false,birch:true}})
+  const selected = await post({action:'settings',woods:{bamboo:false,birch:true, spruce:true}})
   assert.equal(selected.status,202)
-  assert.deepEqual((await selected.json()).lumberjack.woods,{bamboo:false,birch:true})
+  assert.deepEqual((await selected.json()).lumberjack.woods,{bamboo:false,birch:true, spruce:true})
   bot.enqueue('connect');bot.step()
   client.emit('start_game',{player_position:{x:.5,y:72.62,z:.5},dimension:0})
   client.emit('spawn')
@@ -148,7 +148,7 @@ test('lumberjack API validates saved wood switches, starts around the bot, publi
   const state = JSON.parse(new TextDecoder().decode((await reader.read()).value).replace(/^data: /,''))
   await reader.cancel()
   assert.equal(state.lumberjack.enabled,true)
-  assert.deepEqual(state.lumberjack.woods,{bamboo:false,birch:true})
+  assert.deepEqual(state.lumberjack.woods,{bamboo:false,birch:true, spruce:true})
   assert.equal((await (await post({action:'off'})).json()).lumberjack.enabled,false)
 })
 
@@ -412,19 +412,24 @@ test('map markers select underground hits, survive map refresh and discard obsol
   assert.deepEqual(JSON.parse(requests.at(-1).options.body), { action: 'on', place: null })
   delete state.farm
 
-  state.lumberjack = {enabled:true,anchor:{x:0,z:0,label:'Bambus'},radius:24,activity:'Erntet',woods:{bamboo:true,birch:false}};
+  state.lumberjack = {enabled:true,anchor:{x:0,z:0,label:'Bambus'},radius:24,activity:'Erntet',woods:{bamboo:true,birch:false, spruce:false}};
   events.onmessage({data:JSON.stringify(state)})
   assert.equal(byId('lumberjack-toggle').textContent,'Holzfäller beenden')
   assert.equal(byId('lumberjack-bamboo').checked,true)
   assert.equal(byId('lumberjack-birch').checked,false)
   assert.equal(byId('lumberjack-birch').disabled,false)
+  assert.equal(byId('lumberjack-spruce').checked,false)
+  assert.equal(byId('lumberjack-spruce').disabled,false)
   assert.equal(byId('lumberjack-anchor').disabled,true)
   byId('lumberjack-bamboo').checked = false
   await byId('lumberjack-bamboo').onchange({target:byId('lumberjack-bamboo')})
-  assert.deepEqual(JSON.parse(requests.at(-1).options.body),{action:'settings',woods:{bamboo:false,birch:false}})
+  assert.deepEqual(JSON.parse(requests.at(-1).options.body),{action:'settings',woods:{bamboo:false,birch:false, spruce:false}})
   byId('lumberjack-birch').checked = true
   await byId('lumberjack-birch').onchange({target:byId('lumberjack-birch')})
-  assert.deepEqual(JSON.parse(requests.at(-1).options.body),{action:'settings',woods:{bamboo:false,birch:true}})
+  assert.deepEqual(JSON.parse(requests.at(-1).options.body),{action:'settings',woods:{bamboo:false,birch:true, spruce:false}})
+  byId('lumberjack-spruce').checked = true
+  await byId('lumberjack-spruce').onchange({target:byId('lumberjack-spruce')})
+  assert.deepEqual(JSON.parse(requests.at(-1).options.body),{action:'settings',woods:{bamboo:false,birch:true,spruce:true}})
   await byId('lumberjack-toggle').onclick()
   assert.deepEqual(JSON.parse(requests.at(-1).options.body),{action:'off'})
   byId('lumberjack-anchor').value = 'bamboo-place'

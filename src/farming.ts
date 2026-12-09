@@ -24,9 +24,10 @@ import { jobResult, type JobReason, type JobResult, type ModeJob, type SuspendRe
 import { WoodSettings, type WoodTypes } from './wood-settings.js'
 import { FarmSettings, CROP_GROUP } from './farm-settings.js'
 import { EYE_HEIGHT } from './pathfinder.js'
+import { Terrain } from './terrain.js'
 
 import { dropColumn, nearestDrop, PICKUP_MS } from './item-collection.js'
-import { BREAK_MS as TREE_BREAK_MS, PILLAR_BLOCK, PillarLog, isPillarBlock, SPECIES, TREE_LEAVES_PERSISTENT, TREE_SOIL, isAir, key as blockKey, planTree, scanTree, sight, treeBases, type Aim, type Block, type Tree, type TreeSpecies } from './trees.js'
+import { BREAK_MS as TREE_BREAK_MS, MAX_SPREAD, PILLAR_BLOCK, PillarLog, canPlantSpruce, isPillarBlock, SPECIES, TREE_LEAVES_PERSISTENT, TREE_SOIL, isAir, key as blockKey, planTree, scanTree, sight, treeBases, type Aim, type Block, type Tree, type TreeSpecies } from './trees.js'
 
 type Send = (name: string, params: unknown) => void
 type Spot = Position & { kind: CropKind; direction?: number }
@@ -35,9 +36,9 @@ type Stand = { x: number; z: number; feetY: number }
 /** Crop → the item that plants it. */
 export const CROPS: Partial<Record<CropKind, string>> = { wheat: 'wheat_seeds', carrots: 'carrot', potatoes: 'potato', beetroot: 'beetroot_seeds', cocoa: 'cocoa_beans' }
 /** Seeds and fruits the bot keeps for replanting; everything above goes into a chest. */
-export const RESERVE: Record<string, number> = { wheat_seeds: 64, carrot: 16, potato: 16, beetroot_seeds: 64, cocoa_beans: 64, birch_sapling: 16, dirt: 32 }
+export const RESERVE: Record<string, number> = { wheat_seeds: 64, carrot: 16, potato: 16, beetroot_seeds: 64, cocoa_beans: 64, birch_sapling: 16, spruce_sapling: 16, dirt: 32 }
 /** What the lumberjack stores; dirt for pillars and the sapling reserve stay in the inventory. */
-const LUMBER_DEPOSIT = ['bamboo', 'birch_log', 'stick', 'birch_sapling']
+const LUMBER_DEPOSIT = ['bamboo', 'birch_log', 'spruce_log', 'stick', 'birch_sapling', 'spruce_sapling']
 // How long the lumberjack waits for the leaves of a felled tree to decay (live: about 70 % within 145 s).
 const DECAY_MS = 120000
 // During the decay wait, drops given up are tried again this often.
@@ -99,7 +100,7 @@ export type FarmStatus = {
   pausedUntil: number | null; lastSummary: string | null; groups: import('./farm-settings.js').FarmGroups; woods?: WoodTypes
 }
 type Wait = { done: () => boolean; until: number; each?: (send: Send) => void; resolve: (ok: boolean) => void; reject: (error: Error) => void }
-type Tally = { harvested: Record<CropKind, number>; planted: number; unplanted: number; trees: number; logs: number; saplings: number }
+type Tally = { harvested: Record<CropKind, number>; planted: number; unplanted: number; trees: Record<TreeSpecies['id'], number>; logs: number; saplings: number }
 
 export class Farmer implements ModeJob {
   private suspended = new Set<SuspendReason>()
@@ -171,7 +172,7 @@ export class Farmer implements ModeJob {
   private skippedTrees = new Set<string>()
   private treeFailures = new Map<string, number>()
   private unfinished = new Map<string, Tree>()
-  private saplingSpots: Block[] = []
+  private saplingSpots: { spot: Block; species: TreeSpecies }[] = []
   // Items fetched from a chest in this round, so each is tried once per round.
   private fetched = new Set<string>()
   // Drops given up in this round, by entity and block (`dropKey`).
@@ -311,7 +312,7 @@ export class Farmer implements ModeJob {
         this.running = false
         this.nextScanAt = this.host.now() + SCAN_MS
         if (this.once && this.enabled && !this.returnBlocked) this.off('ein Durchgang erledigt', 'finished')
-        else if (this.enabled) this.setActivity(this.returnBlocked ? 'Anker nicht erreichbar; wartet' : this.mode === 'lumberjack' ? (!this.hasFreeSlot() ? 'Pausiert (Inventar voll)' : this.woodSettings.woods.birch ? 'Wartet auf Holz' : 'Wartet auf Bambus') : 'Wartet auf reife Pflanzen')
+        else if (this.enabled) this.setActivity(this.returnBlocked ? 'Anker nicht erreichbar; wartet' : this.mode === 'lumberjack' ? (!this.hasFreeSlot() ? 'Pausiert (Inventar voll)' : (this.woodSettings.woods.birch || this.woodSettings.woods.spruce) ? 'Wartet auf Holz' : 'Wartet auf Bambus') : 'Wartet auf reife Pflanzen')
       })
     }
     this.advance(send)
@@ -409,7 +410,7 @@ export class Farmer implements ModeJob {
       if (!(await this.returnToAnchor())) return
     }
     this.reported.delete('anchor')
-    const tally: Tally = { harvested: Object.fromEntries(FARM_CROPS.map(kind => [kind, 0])) as Record<CropKind, number>, planted: 0, unplanted: 0, trees: 0, logs: 0, saplings: 0 }
+    const tally: Tally = { harvested: Object.fromEntries(FARM_CROPS.map(kind => [kind, 0])) as Record<CropKind, number>, planted: 0, unplanted: 0, trees: { birch: 0, spruce: 0 }, logs: 0, saplings: 0 }
     this.fetched.clear(); this.droppedOut.clear()
     // Spots left without seed earlier come first, as long as a seed is there now.
     if (this.unplanted.length) {
@@ -448,9 +449,10 @@ export class Farmer implements ModeJob {
     const harvested = FARM_CROPS.reduce((sum, kind) => sum + tally.harvested[kind], 0)
     if (this.unplanted.length) await this.fetchSeeds(tally)
     if (this.surplus() > DEPOSIT_THRESHOLD || !this.hasFreeSlot()) await this.deposit()
-    if (harvested || tally.trees) {
+    if (harvested || Object.values(tally.trees).some(Boolean)) {
       const parts = FARM_CROPS.filter(kind => tally.harvested[kind]).map(kind => `${tally.harvested[kind]} ${kind === 'bamboo' && tally.harvested[kind] === 1 ? 'Bambushalm' : CROP_LABELS[kind]}`)
-      const trees = tally.trees ? `${tally.trees} ${tally.trees === 1 ? 'Birke' : 'Birken'} gefällt (${tally.logs} ${tally.logs === 1 ? 'Stamm' : 'Stämme'})` + `, ${tally.saplings} ${tally.saplings === 1 ? 'Setzling' : 'Setzlinge'} gepflanzt` : ''
+      const kinds = Object.values(SPECIES).filter(species => tally.trees[species.id]).map(species => `${tally.trees[species.id]} ${species.label}${tally.trees[species.id] === 1 ? '' : 'n'}`)
+      const trees = kinds.length ? `${kinds.join(', ')} gefällt (${tally.logs} ${tally.logs === 1 ? 'Stamm' : 'Stämme'}), ${tally.saplings} ${tally.saplings === 1 ? 'Setzling' : 'Setzlinge'} gepflanzt` : ''
       const summary = [harvested ? `${parts.join(', ')} geerntet` + (this.mode === 'lumberjack' ? '' : `, ${tally.planted} neu gepflanzt`) : '', trees].filter(Boolean).join(', ') +
         (this.unplanted.length ? `, ${this.unplanted.length} Stelle(n) ohne Saatgut` : '') + (this.saplingSpots.length ? `, ${this.saplingSpots.length} Stelle(n) ohne Setzling` : '') + '.'
       this.lastSummary = summary
@@ -894,7 +896,7 @@ export class Farmer implements ModeJob {
     const target = { x: column.x, y: feet, z: column.z }
     const below = { x: column.x, y: feet - 1, z: column.z }
     const slot = await this.holdSeed(PILLAR_BLOCK, { x: column.x + .5, y: feet, z: column.z + .5 })
-    if (slot === null) { this.problem('dirt', 'Mir fehlt Erde zum Hochbauen; hohe Birken bleiben stehen.'); return 'keine Erde in der Hand' }
+    if (slot === null) { this.problem('dirt', 'Mir fehlt Erde zum Hochbauen; hohe Bäume bleiben stehen.'); return 'keine Erde in der Hand' }
     const runtime = state.blockRuntimeIdAt(below.x, below.y, below.z)
     if (runtime === null) return 'Block unter den Füßen unbekannt'
     const model = state.inventory.slotList()[slot]?.count ?? 0
@@ -934,7 +936,7 @@ export class Farmer implements ModeJob {
   private async pillarUp (tree: Tree, gone: Set<string>): Promise<string | null> {
     const state = this.host.state
     const { base, species } = tree
-    if (!(await this.goTo({ x: base.x, z: base.z, feetY: base.y }, 'Birkenstamm'))) return 'Stammspalte nicht erreicht'
+    if (!(await this.goTo({ x: base.x, z: base.z, feetY: base.y }, species.label + 'nstamm'))) return 'Stammspalte nicht erreicht'
     // The prediction holds within one climb only: dirt picked up since (the descent's, say) can bring the count back to the
     // model it was derived from, and a wrong count in the click makes the server refuse every placement.
     this.dirtHand = null
@@ -943,7 +945,7 @@ export class Farmer implements ModeJob {
       return `${reason} auf Höhe ${(state.position!.y - EYE_HEIGHT).toFixed(2)}; ${left.join(', ')}`
     }
     for (;;) {
-      this.setActivity('Fällt Birke')
+      this.setActivity('Fällt ' + species.label)
       await this.breakReachable(tree, gone)
       if (tree.logs.every(log => gone.has(blockKey(log)))) return null
       // Higher only while a log is left above the eyes; the dirt in the inventory is the only other limit.
@@ -1037,13 +1039,15 @@ export class Farmer implements ModeJob {
   }
 
   // Plants a sapling on the trunk base: from drops, the inventory or a chest. Same click recipe as for crops.
-  private async plantSapling (spot: Block, species: TreeSpecies, search = true): Promise<'planted' | 'failed' | 'no_sapling'> {
+  private async plantSapling (spot: Block, species: TreeSpecies, search = true): Promise<'planted' | 'failed' | 'no_sapling' | 'blocked'> {
     const state = this.host.state
     const block = 'minecraft:' + species.sapling
     const name = state.blockNameAt(spot.x, spot.y, spot.z)
     if (name === block) return 'planted'
     const soil = { x: spot.x, y: spot.y - 1, z: spot.z }
     if (name === null || !isAir(name) || !TREE_SOIL.test(state.blockNameAt(soil.x, soil.y, soil.z) ?? '')) return 'failed'
+    const safe = () => species.id !== 'spruce' || canPlantSpruce(state, spot)
+    if (!safe()) return 'blocked'
     const have = () => this.count(state.inventory.slotList(), species.sapling) > 0
     if (!have() && search) await this.collectDrops([species.sapling], 'Sammelt Setzlinge ein')
     if (!have() && search) await this.fetchFromChest(species.sapling, RESERVE[species.sapling] ?? 1)
@@ -1059,10 +1063,14 @@ export class Farmer implements ModeJob {
     await this.act(send => this.host.navigator.lookAt(send, soilTop, { flags: ['block_action'], fields: { block_action: [{ action: 'abort_break', position: { ...spot }, face: 1 }] } }))
     await this.ticks(150, () => false, send => this.host.navigator.lookAt(send, soilTop))
     const held = state.inventory.packetItem(slot)
+    let blocked = false
     await this.act(send => {
+      // Walking, fetching and equipping yield; check again in the tick that sends the planting click.
+      if (!safe()) { blocked = true; return }
       this.host.navigator.clickBlock(send, soil, soilRuntime, held, { face: 1, clickPos: { x: .5, y: 1, z: .5 }, hotbarSlot: slot })
       this.host.navigator.lookAt(send, soilTop)
     })
+    if (blocked) return 'blocked'
     const grown = () => state.blockNameAt(spot.x, spot.y, spot.z) === block
     const look = (send: Send) => this.host.navigator.lookAt(send, soilTop)
     if (!(await this.ticks(PLANT_MS, grown, look))) { log(`Setzling bei (${spot.x}, ${spot.y}, ${spot.z}) nicht gepflanzt.`); return 'failed' }
@@ -1087,38 +1095,49 @@ export class Farmer implements ModeJob {
 
   private freeSlots () { return this.host.state.inventory.slotList().filter(slot => slot === null).length }
 
-  // Birch round: old pillars and lying tree drops first, remembered sapling spots, then the trees nearest to the bot.
+  // Birch and spruce round: old pillars and lying tree drops first, remembered sapling spots, then the trees nearest to the bot.
   private async fellTrees (tally: Tally) {
-    if (!this.woodSettings.woods.birch) return
-    const species = SPECIES.birch
+    const selected = () => Object.values(SPECIES).filter(species => this.woodSettings.woods[species.id])
+    if (!selected().length) return
     const state = this.host.state
     const anchor = this.anchor!
     await this.clearPillarRemains()
-    await this.collectDrops([...species.drops, PILLAR_BLOCK], 'Sammelt Holz ein')
-    for (const spot of this.saplingSpots.splice(0)) {
-      const result = await this.plantSapling(spot, species)
+    await this.collectDrops([...new Set(selected().flatMap(species => species.drops)), PILLAR_BLOCK], 'Sammelt Holz ein')
+    for (const pending of [...this.saplingSpots]) {
+      if (!this.woodSettings.woods[pending.species.id]) continue
+      const result = await this.plantSapling(pending.spot, pending.species)
       if (result === 'planted') tally.saplings++
-      else if (result === 'no_sapling') this.saplingSpots.push(spot)
+      if (result === 'planted' || result === 'failed') this.saplingSpots = this.saplingSpots.filter(p => p !== pending)
     }
     for (const tree of [...this.unfinished.values()]) {
+      if (!this.woodSettings.woods[tree.species.id]) continue
       if (!(await this.treeRoom())) return
       await this.tryTree(tree.base, () => this.fellRest(tree, tally))
     }
-    this.setActivity('Sucht Birken')
+    this.setActivity('Sucht Bäume')
     const centre = { x: anchor.x, y: state.position!.y, z: anchor.z }
-    const found = await this.external(state.searchBlocks(species.log, 100, centre)).catch((error: unknown) => {
-      if (error instanceof WorldError) { log('Baumsuche nicht möglich: ' + error.message); return null }
-      throw error
-    })
-    if (!found) return
     // Logs left of unfinished trees have their trunk base in the air; they are not new trees.
     const left = new Set([...this.unfinished.values()].flatMap(tree => tree.logs.map(blockKey)))
-    const all = treeBases(state, found.hits, species, state.position!)
-      .filter(base => Math.hypot(base.x + .5 - anchor.x, base.z + .5 - anchor.z) <= this.radius && !left.has(blockKey(base)))
-    const bases = all.filter(base => !this.skippedTrees.has(blockKey(base)))
-    log(`${bases.length} ${species.label}(n) im Bereich${all.length > bases.length ? `, ${all.length - bases.length} übersprungen` : ''}.`)
-    for (const base of bases) {
-      if (!(await this.treeRoom())) return
+    let candidates: { base: Block; species: TreeSpecies }[] = []
+    for (const species of selected()) {
+      const found = await this.external(state.searchBlocks(species.log, 100, centre)).catch((error: unknown) => {
+        if (error instanceof WorldError) { log('Baumsuche nicht möglich: ' + error.message); return null }
+        throw error
+      })
+      if (!found) continue
+      const all = treeBases(state, found.hits, species, state.position!)
+        .filter(base => Math.hypot(base.x + .5 - anchor.x, base.z + .5 - anchor.z) <= this.radius && !left.has(blockKey(base)))
+      const bases = all.filter(base => !this.skippedTrees.has(blockKey(base)))
+      log(`${bases.length} ${species.label}(n) im Bereich${all.length > bases.length ? `, ${all.length - bases.length} übersprungen` : ''}.`)
+      candidates.push(...bases.map(base => ({ base, species })))
+    }
+    while (candidates.length) {
+      candidates = candidates.filter(({ species }) => this.woodSettings.woods[species.id])
+      if (!candidates.length || !(await this.treeRoom())) return
+      const p = state.position!
+      candidates.sort((a, b) => Math.hypot(a.base.x + .5 - p.x, a.base.z + .5 - p.z) - Math.hypot(b.base.x + .5 - p.x, b.base.z + .5 - p.z))
+      const { base, species } = candidates.shift()!
+      if (!this.woodSettings.woods[species.id]) continue
       await this.tryTree(base, () => this.fellTree(base, species, tally))
     }
   }
@@ -1145,7 +1164,7 @@ export class Farmer implements ModeJob {
     // The logs left standing would otherwise come back as trees of their own, with their base in the air.
     for (const left of this.unfinished.get(id)?.logs ?? []) this.skippedTrees.add(blockKey(left))
     this.unfinished.delete(id)
-    this.problem('tree:' + id, `Die ${SPECIES.birch.label} bei (${base.x}, ${base.y}, ${base.z}) schaffe ich nach ${failures} Versuchen nicht.`)
+    this.problem('tree:' + id, `Den Baum bei (${base.x}, ${base.y}, ${base.z}) schaffe ich nach ${failures} Versuchen nicht.`)
   }
 
   // Fells one tree found by the search.
@@ -1169,6 +1188,54 @@ export class Farmer implements ModeJob {
     return result
   }
 
+  // Plans a straight access corridor through natural leaves, from a real standing place outside the crown to the trunk.
+  private planTreeAccess (tree: Tree): Stand[] | null {
+    const state = this.host.state
+    const { base, species } = tree
+    const terrain = new Terrain((x, y, z) => state.blockNameAt(x, y, z) === species.leaves &&
+      ((state.treeFlagsAt(x, y, z) ?? TREE_LEAVES_PERSISTENT) & TREE_LEAVES_PERSISTENT) === 0
+      ? { boxes: [], support: false } : state.collisionAt(x, y, z))
+    const paths: Stand[][] = []
+    // shortcut: corridors stay at trunk-base height; add stepped corridors if crowns on slopes need clearing.
+    for (const [dx, dz] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) {
+      const path: Stand[] = []
+      for (let distance = 1; distance <= MAX_SPREAD + 1; distance++) {
+        const x = base.x + dx * distance; const z = base.z + dz * distance
+        if (Math.hypot(x + .5 - this.anchor!.x, z + .5 - this.anchor!.z) > this.radius || !terrain.canStandAt(x + .5, z + .5, base.y)) break
+        path.unshift({ x, z, feetY: base.y })
+        if (!state.canStandAt(x + .5, z + .5, base.y)) continue
+        if (path.length > 1) paths.push(path)
+        break
+      }
+    }
+    const p = state.position!
+    paths.sort((a, b) => Math.hypot(a[0].x + .5 - p.x, a[0].z + .5 - p.z) - Math.hypot(b[0].x + .5 - p.x, b[0].z + .5 - p.z))
+    return paths[0] ?? null
+  }
+
+  private async openTreeAccess (path: Stand[], species: TreeSpecies): Promise<boolean> {
+    const state = this.host.state
+    if (!(await this.goTo(path[0], 'Laubzugang'))) return false
+    if (await this.holdEmpty(state.position!) === null) return false
+    for (const stand of path.slice(1)) {
+      for (const y of [stand.feetY + 1, stand.feetY]) {
+        const block = { x: stand.x, y, z: stand.z }
+        const name = state.blockNameAt(block.x, block.y, block.z)
+        if (name !== species.leaves) {
+          if (name === null || state.collisionAt(block.x, block.y, block.z)?.boxes.length !== 0) return false
+          continue
+        }
+        if (((state.treeFlagsAt(block.x, block.y, block.z) ?? TREE_LEAVES_PERSISTENT) & TREE_LEAVES_PERSISTENT) !== 0) return false
+        const view = sight(state, state.position!, block)
+        if (view.blocked || this.eyeDistance({ x: block.x + .5, y: block.y + .5, z: block.z + .5 }) > REACH) return false
+        this.setActivity('Räumt Laub weg')
+        if (!(await this.breakBlock(block, TREE_BREAK_MS.leaves, view.aim))) return false
+      }
+      if (!state.canStandAt(stand.x + .5, stand.z + .5, stand.feetY) || !(await this.goTo(stand, 'Laubzugang'))) return false
+    }
+    return true
+  }
+
   // Fells the logs of `tree` from the ground and the rest from a dirt pillar in the trunk column, then waits for the leaves,
   // collects and replants. Logs left standing make it an unfinished tree, finished first in the next round.
   private async fell (tree: Tree, tally: Tally): Promise<FellResult> {
@@ -1177,7 +1244,21 @@ export class Farmer implements ModeJob {
     const gone = new Set<string>()
     const done = () => tree.logs.every(log => gone.has(blockKey(log)))
     if (tree.logs.length) {
-      const planned = planTree(state, tree, state.position!)
+      let planned = planTree(state, tree, state.position!)
+      let access: Stand[] | null = null
+      if ('rejected' in planned && planned.rejected === 'no_stand') {
+        access = this.planTreeAccess(tree)
+        if (access) {
+          const stand = access.at(-1)!
+          // Plan with the future standing place before touching leaves, including the dirt needed for the entire tree.
+          planned = planTree({
+            blockNameAt: (x, y, z) => state.blockNameAt(x, y, z),
+            treeFlagsAt: (x, y, z) => state.treeFlagsAt(x, y, z),
+            collisionAt: (x, y, z) => state.collisionAt(x, y, z),
+            canStandAt: (x, z, feetY) => x === stand.x + .5 && z === stand.z + .5 && feetY === stand.feetY
+          }, tree, state.position!)
+        }
+      }
       if ('rejected' in planned) {
         const reason = { unreachable: 'Stämme nicht erreichbar', no_stand: 'kein Standplatz', trunk_blocked: 'Stamm nicht erreichbar' }[planned.rejected]
         this.problem('tree:' + blockKey(base), `Die ${species.label} bei (${base.x}, ${base.y}, ${base.z}) kann ich nicht fällen (${reason}).`)
@@ -1187,11 +1268,12 @@ export class Farmer implements ModeJob {
       const dirt = () => this.count(state.inventory.slotList(), PILLAR_BLOCK)
       if (dirt() < plan.pillar) await this.fetchFromChest(PILLAR_BLOCK, Math.max(RESERVE[PILLAR_BLOCK], plan.pillar))
       if (dirt() < plan.pillar) {
-        this.problem('dirt', `Mir fehlt Erde zum Hochbauen (${plan.pillar} nötig); hohe Birken bleiben stehen.`)
+        this.problem('dirt', `Mir fehlt Erde zum Hochbauen (${plan.pillar} nötig); hohe Bäume bleiben stehen.`)
         return 'later'
       }
+      if (access && !(await this.openTreeAccess(access, species))) return 'failed'
       if (!(await this.goTo(plan.stand, species.label))) return 'failed'
-      this.setActivity('Fällt Birke')
+      this.setActivity('Fällt ' + species.label)
       if (await this.holdEmpty({ x: base.x + .5, y: base.y + .5, z: base.z + .5 }) === null) return 'later'
       await this.breakReachable(tree, gone)
       // Also without a planned pillar: the bot may stand anywhere in its block, so a log planned from the ground can be out of reach.
@@ -1209,16 +1291,18 @@ export class Farmer implements ModeJob {
         return 'failed'
       }
     }
-    tally.trees++
+    tally.trees[species.id]++
+    // Remember the species before any yielding work, so an interruption cannot lose a finished tree's replant.
+    const pending = { spot: base, species }
+    this.saplingSpots.push(pending)
     // The sapling goes in as soon as one is in the inventory, not only after the leaves have decayed; the chest comes last.
     let planted = await this.plantSapling(base, species, false)
     await this.waitForDecay(tree, async () => { if (planted === 'no_sapling') planted = await this.plantSapling(base, species, false) })
     if (planted !== 'planted') planted = await this.plantSapling(base, species)
     if (planted === 'planted') tally.saplings++
-    else if (planted === 'no_sapling') {
-      this.saplingSpots.push(base)
-      this.problem('sapling', `Keine ${species.label}nsetzlinge zum Nachpflanzen; die Stelle bleibt leer.`)
-    }
+    if (planted === 'planted' || planted === 'failed') this.saplingSpots = this.saplingSpots.filter(p => p !== pending)
+    else if (planted === 'no_sapling') this.problem('sapling:' + species.id, `Keine ${species.label}nsetzlinge zum Nachpflanzen; die Stelle bleibt leer.`)
+    else this.problem('sapling:' + blockKey(base), `Fichtensetzling bei (${base.x}, ${base.y}, ${base.z}) ausgelassen: 2×2-Quadrat oder unbekannte Nachbarblöcke.`)
     return 'done'
   }
 
