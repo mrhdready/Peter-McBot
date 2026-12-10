@@ -173,6 +173,7 @@ Ergebnis einer dritten Befragung (04.12.2026).
 | `spawned` | `dimension`, `position`, `roster` | Spawn; die Roster-Einträge vor dem Spawn erzeugen kein `player_joined` |
 | `disconnected` | `reason` | Ende einer gespawnten Verbindung |
 | `health_changed` | `health`, `previous` | jede Änderung des gerundeten Werts |
+| `vitals_changed` | `vitals` | Statuswerte einschließlich Maxima, Rüstung, Level und Inventarslots; erster Zustand und Änderungen, pro Herzschlag zusammengefasst, einschließlich Reset auf `null` |
 | `died` | – | einmal pro Tod (`halt('dead')`); `respawned` kommt mit M5 |
 | `player_joined` / `player_left` | `name` | `player_list` |
 | `player_seen` / `player_lost` | `name` | Entity-Reichweite (`add_player` bzw. `remove_entity`/Verlassen) |

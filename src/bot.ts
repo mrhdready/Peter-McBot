@@ -119,6 +119,7 @@ export class BotController {
   private connectDeadline = 0
   private stopped = false
   private publishAt = 0
+  private lastVitals = ''
   private previewJob: { step: () => void; cancel: () => void } | null = null
   private runActive = false
   private runOrigin: NavigationOrigin | null = null
@@ -326,6 +327,13 @@ export class BotController {
       catch (error) { this.failed(error instanceof Error ? error.message : String(error)) }
       this.settleNavigation()
     }
+    const vitals = this.state.vitals()
+    const encodedVitals = JSON.stringify(vitals)
+    if (encodedVitals !== this.lastVitals) {
+      this.lastVitals = encodedVitals
+      this.events.emit({ type: 'vitals_changed', vitals })
+      this.publishAt = 0
+    }
     if (this.now() >= this.publishAt) {
       this.publishAt = this.now() + 1000
       this.publish()
@@ -421,7 +429,11 @@ export class BotController {
         if (!active() || !Array.isArray(packet.metadata)) return
         this.conditions.metadata(String(packet.runtime_entity_id), String(client.entityId), packet.metadata)
         if (String(packet.runtime_entity_id) === String(client.entityId)) {
-          for (const entry of packet.metadata) if (entry.key === 'air' && typeof entry.value === 'number' && Number.isFinite(entry.value)) this.state.airSupply = entry.value
+          for (const entry of packet.metadata) {
+            if (typeof entry.value !== 'number' || !Number.isFinite(entry.value)) continue
+            if (entry.key === 'air') this.state.airSupply = entry.value
+            if (entry.key === 'max_airdata_max_air' && entry.value > 0) this.state.maxAirSupply = entry.value
+          }
         }
         const entity = this.state.entities.get(String(packet.runtime_entity_id))
         if (entity) applyMetadata(entity, packet.metadata)
@@ -592,6 +604,7 @@ export class BotController {
       })
       client.on('inventory_content', (packet: { window_id?: string | number; input?: unknown }) => {
         if (active() && isInventoryWindow(packet.window_id)) { this.state.inventory.setContent(packet.input); this.publishAt = 0 }
+        if (active() && (packet.window_id === 'armor' || packet.window_id === 120)) this.state.inventory.setArmorContent(packet.input)
         // The opened chest's slots come with the window ID from container_open (54 for a double chest).
         const job = this.chestJob
         if (active() && job?.phase === 'content' && packet.window_id === job.windowId) {
@@ -635,12 +648,19 @@ export class BotController {
       })
       client.on('inventory_slot', (packet: { window_id?: string | number; slot?: number; item?: unknown }) => {
         if (active() && isInventoryWindow(packet.window_id)) { this.state.inventory.setSlot(packet.slot, packet.item); this.publishAt = 0 }
+        if (active() && (packet.window_id === 'armor' || packet.window_id === 120)) this.state.inventory.setArmorSlot(packet.slot, packet.item)
+      })
+      client.on('mob_armor_equipment', packet => {
+        if (active() && String(packet.runtime_entity_id) === String(client.entityId)) {
+          this.state.inventory.setArmorContent([packet.helmet, packet.chestplate, packet.leggings, packet.boots])
+        }
       })
       // Pickups arrive as a server-sent inventory_transaction whose container action carries the slot's new item (verified live).
       client.on('inventory_transaction', (packet: { transaction?: { actions?: PickupAction[] } }) => {
         if (!active()) return
         for (const action of packet.transaction?.actions ?? []) {
           if (action.source_type === 'container' && isInventoryWindow(action.window_id)) { this.state.inventory.setSlot(action.slot, action.new_item); this.publishAt = 0 }
+          if (action.source_type === 'container' && (action.window_id === 'armor' || action.window_id === 120)) this.state.inventory.setArmorSlot(action.slot, action.new_item)
         }
         for (const pickup of inventoryPickups(packet.transaction?.actions ?? [])) {
           const name = this.state.inventory.itemName(pickup.id)
@@ -664,11 +684,18 @@ export class BotController {
         if (active() && Number.isFinite(packet.health)) this.setHealth(packet.health)
         if (active() && packet.health <= 0) this.halt('Bot died; intervene manually', 'dead')
       })
-      client.on('update_attributes', (packet: { runtime_entity_id: bigint | string; attributes?: { name: string; current: number }[] }) => {
+      client.on('update_attributes', (packet: { runtime_entity_id: bigint | string; attributes?: { name: string; current: number; max?: number }[] }) => {
         if (!active()) return
-        for (const attribute of packet.attributes ?? []) if (attribute.name === 'minecraft:health' && Number.isFinite(attribute.current)) {
-          if (String(packet.runtime_entity_id) === String(client.entityId)) this.setHealth(attribute.current)
-          else { const entity = this.state.entities.get(String(packet.runtime_entity_id)); if (entity) entity.health = attribute.current }
+        for (const attribute of packet.attributes ?? []) {
+          if (!Number.isFinite(attribute.current) || attribute.current < 0) continue
+          if (String(packet.runtime_entity_id) !== String(client.entityId)) {
+            if (attribute.name === 'minecraft:health') { const entity = this.state.entities.get(String(packet.runtime_entity_id)); if (entity) entity.health = attribute.current }
+            continue
+          }
+          const max = Number.isFinite(attribute.max) && attribute.max! > 0 ? attribute.max! : null
+          if (attribute.name === 'minecraft:health') { this.setHealth(attribute.current); if (max !== null) this.state.maxHealth = max }
+          if (attribute.name === 'minecraft:player.hunger') { this.state.hunger = attribute.current; if (max !== null) this.state.maxHunger = max }
+          if (attribute.name === 'minecraft:player.level' && Number.isInteger(attribute.current)) this.state.experienceLevel = attribute.current
         }
       })
       client.on('entity_event', (packet: { runtime_entity_id: bigint | string; event_id: number | string; data?: number }) => {

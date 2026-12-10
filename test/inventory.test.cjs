@@ -2,6 +2,53 @@ const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const { Inventory, playerContainer } = require('../dist/inventory.js')
 
+test('slot counts count partial stacks once, preserve unknown state and follow confirmed transfers', async () => {
+  const inventory = new Inventory()
+  inventory.setSlot(0, { network_id: 1, count: 1 })
+  assert.equal(inventory.slotCounts(), null)
+  const { inventory: known, seed, send, respond } = setup()
+  assert.deepEqual(known.slotCounts(), { occupied: 2, free: 34, total: 36 })
+  const dropped = known.drop(send, 'minecraft:wheat_seeds', seed.count, 0)
+  assert.equal(known.slotCounts().occupied, 2, 'Pending requests do not change counts')
+  respond('ok', [[35, 0, 0]])
+  await dropped
+  assert.deepEqual(known.slotCounts(), { occupied: 1, free: 35, total: 36 })
+  known.setContent(Array(36).fill({ network_id: 302, count: 1 }))
+  assert.deepEqual(known.slotCounts(), { occupied: 36, free: 0, total: 36 })
+  known.setContent([])
+  assert.deepEqual(known.slotCounts(), { occupied: 0, free: 36, total: 36 })
+  known.reset()
+  assert.equal(known.slotCounts(), null)
+})
+
+test('armor points use all four equipment slots and leave incomplete or custom gear unknown', () => {
+  const inventory = new Inventory()
+  const empty = { network_id: 0 }
+  assert.equal(inventory.armorPoints(), null)
+  inventory.setArmorSlot(1, empty)
+  assert.equal(inventory.armorPoints(), null)
+  inventory.setArmorContent([empty, empty, empty, empty])
+  assert.equal(inventory.armorPoints(), 0)
+  const materials = { leather: 7, copper: 10, golden: 11, chainmail: 12, iron: 15, diamond: 20, netherite: 20 }
+  for (const [material, points] of Object.entries(materials)) {
+    inventory.setRegistry(['helmet', 'chestplate', 'leggings', 'boots'].map((part, i) => ({ name: `minecraft:${material}_${part}`, runtime_id: i + 1 })))
+    inventory.setArmorContent([1, 2, 3, 4].map(network_id => ({ network_id, count: 1 })))
+    assert.equal(inventory.armorPoints(), points, material)
+  }
+  inventory.setRegistry([{ name: 'minecraft:turtle_helmet', runtime_id: 5 }, { name: 'minecraft:elytra', runtime_id: 6 }])
+  inventory.setArmorContent([{ network_id: 5, count: 1 }, { network_id: 6, count: 1 }, empty, empty])
+  assert.equal(inventory.armorPoints(), 2)
+  inventory.setArmorSlot(0, { network_id: 99, count: 1 })
+  assert.equal(inventory.armorPoints(), null, 'Unresolved or custom armor must not appear as zero')
+  inventory.setArmorSlot(0, empty)
+  assert.equal(inventory.armorPoints(), 0)
+  inventory.setArmorSlot(-1, { network_id: 1, count: 1 })
+  inventory.setArmorContent([])
+  assert.equal(inventory.armorPoints(), 0, 'Invalid slots and partial content packets are ignored')
+  inventory.reset()
+  assert.equal(inventory.armorPoints(), null)
+})
+
 function setup () {
   const inventory = new Inventory()
   inventory.setRegistry([{ name: 'minecraft:wheat_seeds', runtime_id: 300 }, { name: 'minecraft:dirt', runtime_id: 302 }])

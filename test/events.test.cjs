@@ -111,7 +111,8 @@ function botSetup (t) {
   const client = clients[0]
   const advance = (ms = 50) => { time += ms; bot.step() }
   // Strips the envelope and keeps only the given types, so each assertion reads like the event body.
-  const take = (...types) => seen.splice(0).filter(event => !types.length || types.includes(event.type)).map(({ seq, time, ...body }) => body)
+  // Vitals have their own regression; keep these existing body/job event assertions focused.
+  const take = (...types) => seen.splice(0).filter(event => types.length ? types.includes(event.type) : event.type !== 'vitals_changed').map(({ seq, time, ...body }) => body)
   return { bot, client, advance, take }
 }
 

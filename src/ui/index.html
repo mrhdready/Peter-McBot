@@ -10,6 +10,14 @@
 <span class="world-light" id="world-light" title="Geschätztes lokales Licht am Bot (0–15)">Licht unbekannt</span>
 <button id="connection-toggle" type="button">Verbinden</button>
 <p id="feedback" role="status"></p>
+<div class="bot-vitals" role="group" aria-label="Bot-Status">
+<div class="vital vital-health" id="vital-health"><span>Leben</span><span class="vital-icons" id="vital-health-icons" aria-hidden="true"></span><strong id="vital-health-value">–</strong></div>
+<div class="vital vital-hunger" id="vital-hunger"><span>Hunger</span><span class="vital-icons" id="vital-hunger-icons" aria-hidden="true"></span><strong id="vital-hunger-value">–</strong></div>
+<div class="vital vital-air" id="vital-air"><span>Luft</span><span class="vital-icons" id="vital-air-icons" aria-hidden="true"></span><strong id="vital-air-value">–</strong></div>
+<div class="vital vital-armor" id="vital-armor"><span>Rüstung</span><span class="vital-icons" id="vital-armor-icons" aria-hidden="true"></span><strong id="vital-armor-value">–</strong></div>
+<div class="vital vital-level" id="vital-level"><span aria-hidden="true">✦</span><span>Level</span><strong id="vital-level-value">–</strong></div>
+<div class="vital" id="vital-inventory"><span aria-hidden="true">▦</span><span>Inventar</span><strong id="vital-inventory-value">–</strong></div>
+</div>
 </header>
 <main class="layout">
 <section class="map-area" aria-labelledby="map-heading">

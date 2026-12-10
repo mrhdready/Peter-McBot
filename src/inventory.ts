@@ -64,6 +64,7 @@ export class ContainerWindow {
 export class Inventory {
   private names = new Map<number, string>()
   private slots: (Slot | null)[] = new Array(SLOTS).fill(null)
+  private armor: unknown[] = new Array(4).fill(undefined)
   private pending = new Map<number, Pending>()
   private nextRequestId = -1
   /** False until the server sent the inventory once after spawning. */
@@ -128,6 +129,40 @@ export class Inventory {
   /** The bot's 36 slots (copies). */
   slotList (): (Slot | null)[] {
     return this.slots.map(slot => slot && { ...slot })
+  }
+
+  slotCounts () {
+    const occupied = this.slots.filter(Boolean).length
+    return this.known ? { occupied, free: SLOTS - occupied, total: SLOTS } : null
+  }
+
+  setArmorContent (items: unknown) {
+    if (Array.isArray(items) && items.length >= 4) this.armor = items.slice(0, 4)
+  }
+
+  setArmorSlot (slot: unknown, item: unknown) {
+    if (Number.isInteger(slot) && (slot as number) >= 0 && (slot as number) < 4) this.armor[slot as number] = item
+  }
+
+  armorPoints (): number | null {
+    const materials: Record<string, number[]> = {
+      leather: [1, 3, 2, 1], copper: [2, 4, 3, 1], golden: [2, 5, 3, 1],
+      chainmail: [2, 5, 4, 1], iron: [2, 6, 5, 2], diamond: [3, 8, 6, 3], netherite: [3, 8, 6, 3]
+    }
+    let points = 0
+    for (let i = 0; i < 4; i++) {
+      const item = this.armor[i] as PacketItem | undefined
+      if (!item || !Number.isInteger(item.network_id)) return null
+      if (item.network_id === 0) continue
+      if (!Number.isInteger(item.count) || item.count! <= 0) return null
+      const name = shortName(this.itemName(item.network_id!))
+      const match = /^(leather|copper|golden|chainmail|iron|diamond|netherite)_(helmet|chestplate|leggings|boots)$/.exec(name)
+      if (match && ['helmet', 'chestplate', 'leggings', 'boots'][i] === match[2]) points += materials[match[1]][i]
+      else if (i === 0 && name === 'turtle_helmet') points += 2
+      // shortcut: custom equipment has no protection data in the registry; extend when add-on armor is needed.
+      else if (!(i === 1 && name === 'elytra') && !(i === 0 && /^(carved_pumpkin|(skeleton|wither_skeleton)_skull|(zombie|player|creeper|dragon|piglin)_head)$/.test(name))) return null
+    }
+    return points
   }
 
   /** The raw packet item of a slot, as a click sends it for the held item. */
@@ -248,6 +283,7 @@ export class Inventory {
     this.pending.clear()
     this.names.clear()
     this.slots.fill(null)
+    this.armor.fill(undefined)
     this.window = null
     this.selected = 0
     if (this.known) this.revision++

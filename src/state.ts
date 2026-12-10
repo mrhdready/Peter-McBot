@@ -30,6 +30,11 @@ export class WorldState extends ChunkWorld {
   serverKey: ServerKeyChallenge | null = null
   health: number | null = null
   airSupply: number | null = null
+  maxHealth: number | null = null
+  hunger: number | null = null
+  maxHunger: number | null = null
+  maxAirSupply: number | null = null
+  experienceLevel: number | null = null
   tick = 0
   // Other players the server currently reports near the bot, keyed by runtime entity ID; memory only.
   players = new Map<string, Player>()
@@ -43,6 +48,8 @@ export class WorldState extends ChunkWorld {
   entities = new Map<string, Entity>()
   resetWorld () {
     this.health = null; this.airSupply = null
+    this.maxHealth = null; this.hunger = null; this.maxHunger = null
+    this.maxAirSupply = null; this.experienceLevel = null
     this.yaw = 0
     this.pitch = 0
     this.position = null
@@ -55,6 +62,16 @@ export class WorldState extends ChunkWorld {
     this.entities.clear()
     this.inventory.reset()
     this.clearChunks()
+  }
+
+  vitals () {
+    return {
+      health: this.health, maxHealth: this.maxHealth,
+      hunger: this.hunger, maxHunger: this.maxHunger,
+      airSupply: this.airSupply, maxAirSupply: this.maxAirSupply,
+      armor: this.inventory.armorPoints(), experienceLevel: this.experienceLevel,
+      inventorySlots: this.inventory.slotCounts()
+    }
   }
 
   snapshot () {
@@ -75,8 +92,7 @@ export class WorldState extends ChunkWorld {
       }),
       lastError: this.lastError,
       serverKey: this.serverKey ? { ...this.serverKey } : null,
-      health: this.health,
-      airSupply: this.airSupply,
+      ...this.vitals(),
       tick: this.tick,
       worldRevision: this.worldRevision,
       loadedChunks: coverage.loadedChunks,

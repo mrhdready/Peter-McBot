@@ -1505,6 +1505,32 @@ byId('search-reset').onclick = () => {
 };
 // One toggle replaces the separate connect/disconnect buttons.
 let connectionCommand = 'connect';
+// Vitals share the status stream; unknown values stay distinct from zero.
+function renderVitals (state) {
+  const known = value => Number.isFinite(value);
+  const number = value => known(value) ? String(Math.round(value * 10) / 10) : '–';
+  for (const [id, label, value, max] of [
+    ['health', 'Leben', state.health, state.maxHealth],
+    ['hunger', 'Hunger', state.hunger, state.maxHunger],
+    ['air', 'Luft', state.airSupply, state.maxAirSupply],
+    ['armor', 'Rüstung', state.armor, 20]
+  ]) {
+    const element = byId('vital-' + id);
+    const text = known(value) ? number(value) + '/' + number(max) : '–';
+    byId('vital-' + id + '-value').textContent = text;
+    const description = label + ': ' + (known(value) ? text : 'unbekannt') + (id === 'air' ? ' (Ticks)' : '');
+    element.ariaLabel = description;
+    element.title = description;
+    const filled = known(value) && known(max) && max > 0 ? Math.max(0, Math.min(1, value / max)) * 10 : 0;
+    const icons = byId('vital-' + id + '-icons');
+    const html = Array.from({ length: 10 }, (_, i) => '<i style="--fill:' + Math.max(0, Math.min(1, filled - i)) * 100 + '%"></i>').join('');
+    if (icons.innerHTML !== html) icons.innerHTML = html;
+  }
+  byId('vital-level-value').textContent = number(state.experienceLevel);
+  const slots = state.inventorySlots;
+  byId('vital-inventory-value').textContent = slots ? slots.occupied + ' belegt · ' + slots.free + ' frei' : '–';
+}
+
 const statusLabels = {disconnected:'Getrennt', connecting:'Verbindet …', spawned:'Verbunden', reconnecting:'Verbindet erneut …', dead:'Verbunden (tot)', error:'Fehler', awaiting_pin:'Pin bestätigen'};
 const statusTones = {disconnected:'', connecting:'busy', spawned:'ok', reconnecting:'busy', dead:'bad', error:'bad', awaiting_pin:'busy'};
 function showConnection (status) {
@@ -1619,6 +1645,7 @@ const events = new EventSource('/api/stream');
 events.onmessage = event => {
   const state = JSON.parse(event.data);
   showConnection(state.status);
+  renderVitals(state);
   showServerKey(state.serverKey);
   botStatus = state.status;
   if (state.sleep) { sleepState = state.sleep; renderSleep(); }

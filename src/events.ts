@@ -5,7 +5,7 @@
  */
 import type { ServerKeyChallenge } from './server-key.js'
 import { randomUUID } from 'node:crypto'
-import type { Position } from './state.js'
+import type { Position, WorldState } from './state.js'
 import type { CommandId, JobReason, JobStatus, ModeId } from './jobs.js'
 
 export type DayPhase = 'day' | 'night'
@@ -22,6 +22,7 @@ export type BotEventBody =
   | { type: 'server_key_approval'; challenge: ServerKeyChallenge }
   | { type: 'server_key_decided'; id: string; accepted: boolean }
   | { type: 'health_changed'; health: number; previous: number }
+  | { type: 'vitals_changed'; vitals: ReturnType<WorldState['vitals']> }
   | { type: 'died' }
   | { type: 'player_joined' | 'player_left' | 'player_seen' | 'player_lost'; name: string }
   | { type: 'player_near' | 'player_far'; name: string; distance: number }

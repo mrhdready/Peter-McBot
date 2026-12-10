@@ -23,6 +23,61 @@ function setup () {
   return { bot, clients, advance: ms => { time += ms; bot.step() } }
 }
 
+test('vitals follow own server packets, emit changes once and forget stale connection data', t => {
+  const { bot, clients, advance } = setup()
+  t.after(() => bot.stop())
+  const changed = []
+  bot.events.subscribe(event => { if (event.type === 'vitals_changed') changed.push(event.vitals) })
+  bot.enqueue('connect'); bot.step()
+  const client = clients[0]
+  const unknown = bot.state.vitals()
+  assert.ok(Object.values(unknown).every(value => value === null))
+  client.emit('start_game', { player_position: { x: 0, y: 64, z: 0 }, dimension: 0 })
+  client.emit('spawn')
+  client.emit('update_attributes', { runtime_entity_id: 10n, attributes: [
+    { name: 'minecraft:health', current: 35, max: 40 },
+    { name: 'minecraft:player.hunger', current: 17, max: 20 },
+    { name: 'minecraft:player.level', current: 12 }
+  ] })
+  client.emit('set_entity_data', { runtime_entity_id: 10n, metadata: [
+    { key: 'air', value: 150 }, { key: 'max_airdata_max_air', value: 300 }
+  ] })
+  client.emit('item_registry', { itemstates: [{ name: 'minecraft:iron_chestplate', runtime_id: 6 }] })
+  client.emit('inventory_content', { window_id: 'armor', input: [{ network_id: 0 }, { network_id: 6, count: 1 }, { network_id: 0 }, { network_id: 0 }] })
+  const slots = Array(36).fill({ network_id: 0 })
+  slots[0] = { network_id: 6, count: 1 }; slots[35] = { network_id: 6, count: 1 }
+  client.emit('inventory_content', { window_id: 0, input: slots })
+  advance(50)
+  const expected = { health: 35, maxHealth: 40, hunger: 17, maxHunger: 20, airSupply: 150, maxAirSupply: 300,
+    armor: 6, experienceLevel: 12, inventorySlots: { occupied: 2, free: 34, total: 36 } }
+  assert.deepEqual(bot.state.vitals(), expected)
+  assert.deepEqual(changed.at(-1), expected)
+  const count = changed.length
+  client.emit('update_attributes', { runtime_entity_id: 11n, attributes: [{ name: 'minecraft:player.hunger', current: 0 }, { name: 'minecraft:player.level', current: 99 }] })
+  client.emit('update_attributes', { runtime_entity_id: 10n, attributes: [{ name: 'minecraft:player.hunger', current: NaN }, { name: 'minecraft:player.level', current: -1 }] })
+  client.emit('set_entity_data', { runtime_entity_id: 11n, metadata: [{ key: 'air', value: 0 }] })
+  client.emit('set_entity_data', { runtime_entity_id: 10n, metadata: [{ key: 'max_airdata_max_air', value: 0 }] })
+  client.emit('mob_armor_equipment', { runtime_entity_id: 11n, helmet: { network_id: 0 }, chestplate: { network_id: 0 }, leggings: { network_id: 0 }, boots: { network_id: 0 } })
+  advance(50)
+  assert.deepEqual(bot.state.vitals(), expected)
+  assert.equal(changed.length, count, 'Unchanged values do not produce duplicate events')
+  client.emit('inventory_slot', { window_id: 120, slot: 1, item: { network_id: 0 } })
+  client.emit('inventory_slot', { window_id: 'inventory', slot: 35, item: { network_id: 0 } })
+  assert.equal(bot.state.snapshot().armor, 0)
+  assert.deepEqual(bot.state.snapshot().inventorySlots, { occupied: 1, free: 35, total: 36 })
+  client.emit('inventory_transaction', { transaction: { actions: [{ source_type: 'container', window_id: 'armor', slot: 1, new_item: { network_id: 6, count: 1 } }] } })
+  assert.equal(bot.state.snapshot().armor, 6)
+  client.emit('mob_armor_equipment', { runtime_entity_id: 10n, helmet: { network_id: 0 }, chestplate: { network_id: 0 }, leggings: { network_id: 0 }, boots: { network_id: 0 } })
+  assert.equal(bot.state.snapshot().armor, 0)
+  bot.enqueue('disconnect'); bot.step()
+  assert.deepEqual(bot.state.vitals(), unknown)
+  assert.deepEqual(changed.at(-1), unknown)
+  client.emit('inventory_slot', { window_id: 120, slot: 1, item: { network_id: 6, count: 1 } })
+  client.emit('update_attributes', { runtime_entity_id: 10n, attributes: [{ name: 'minecraft:player.level', current: 20 }] })
+  client.emit('set_entity_data', { runtime_entity_id: 10n, metadata: [{ key: 'air', value: 100 }] })
+  assert.deepEqual(bot.state.vitals(), unknown)
+})
+
 test('commands wait for the tick; duplicate connect does not create another client', () => {
   const { bot, clients } = setup()
   bot.enqueue('connect')
