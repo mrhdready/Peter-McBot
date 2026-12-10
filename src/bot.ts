@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto'
+import { SERVER_KEY_PATH, isServerKeyError, saveServerKey } from './server-key.js'
 import { EventEmitter } from 'node:events'
 import type { Config } from './config.js'
 import { WorldState, type Player, type Position } from './state.js'
@@ -149,7 +151,8 @@ export class BotController {
     private config: Config,
     private createClient: ClientFactory,
     private publish: () => void = () => {},
-    private now: () => number = Date.now
+    private now: () => number = Date.now,
+    private serverKeyPath: string = SERVER_KEY_PATH
   ) {
     this.state = new WorldState(config.radius, config.version); this.state.openDoors = config.openDoors !== false
     this.navigator = new Navigator(this.state, () => this.coarseSource)
@@ -281,9 +284,10 @@ export class BotController {
         this.settleNavigation()
       } else if (command === 'disconnect') {
         this.wanted = false
+        this.clearServerKey(false)
         this.closeClient('Getrennt auf Befehl')
         this.state.status = 'disconnected'
-      } else if (!this.wanted) {
+      } else if (!this.wanted && !this.state.serverKey) {
         this.wanted = true
         this.attempts = 0
         this.retryAt = 0
@@ -391,7 +395,7 @@ export class BotController {
           client.queue('serverbound_loading_screen', { type: 2, loading_screen_id: undefined })
         }
       }
-      client.on('error', (error: Error) => { if (active()) this.failed(error.message) })
+      client.on('error', (error: Error) => { if (active()) this.connectionFailed(error) })
       client.on('kick', (packet: { message?: string }) => { if (active()) this.failed(packet.message || 'Server kick') })
       client.on('close', () => { if (active()) this.failed('Connection closed') })
       client.on('start_game', (packet: { entity_id?: bigint | string; player_position: Position; rotation?: { x: number; z: number }; dimension: number | string; level_id?: string; world_name?: string; block_network_ids_are_hashes?: boolean; current_tick?: bigint }) => {
@@ -480,12 +484,14 @@ export class BotController {
       client.on('add_player', (packet: { runtime_id: bigint | string; unique_id?: bigint | string; uuid?: string; username: string; position: Position; yaw?: number; pitch?: number; metadata?: { key: string; value: unknown }[] }) => {
         const id = String(packet.runtime_id)
         if (active() && id !== String(client.entityId) && isPosition(packet.position)) {
-          const player: Player = { name: String(packet.username ?? ''), position: { ...packet.position }, uniqueId: String(packet.unique_id ?? id), uuid: String(packet.uuid ?? '') }
+          // add_player carries feet; player movement and our shared state use eye height.
+          const position = { ...packet.position, y: packet.position.y + EYE_HEIGHT }
+          const player: Player = { name: String(packet.username ?? ''), position, uniqueId: String(packet.unique_id ?? id), uuid: String(packet.uuid ?? '') }
           applyPlayerMetadata(player, packet.metadata ?? [])
           const known = this.state.players.has(id)
           this.state.players.set(id, player)
           if (!known && this.state.status === 'spawned') this.events.emit({ type: 'player_seen', name: player.name })
-          this.movePlayer(id, packet.position, packet.yaw, packet.pitch)
+          this.movePlayer(id, position, packet.yaw, packet.pitch)
         }
       })
       // Mobs, vehicles and other entities; players and dropped items have their own packets.
@@ -679,7 +685,7 @@ export class BotController {
         if (id === String(client.entityId) && (packet.event_id === 3 || packet.event_id === 'death_animation')) this.halt('Bot died; intervene manually', 'dead')
       })
     } catch (error) {
-      this.failed(error instanceof Error ? error.message : String(error))
+      this.connectionFailed(error)
     }
   }
 
@@ -939,6 +945,43 @@ export class BotController {
     this.jobs.finishCommand(command, navigationResult(origin, status, message))
   }
 
+  private connectionFailed (error: unknown) {
+    if (!isServerKeyError(error)) return this.failed(error instanceof Error ? error.message : String(error))
+    this.wanted = false
+    this.closeClient(error.message)
+    this.state.status = 'awaiting_pin'
+    this.state.lastError = 'Server-Pin muss bestätigt werden.'
+    this.state.serverKey = { id: randomUUID(), server: `${this.config.host}:${this.config.port}`, oldPin: error.oldPin, newPin: error.newPin }
+    this.events.emit({ type: 'server_key_approval', challenge: { ...this.state.serverKey } })
+    this.publish()
+  }
+
+  private clearServerKey (accepted: boolean) {
+    const challenge = this.state.serverKey
+    this.state.serverKey = null
+    if (challenge) this.events.emit({ type: 'server_key_decided', id: challenge.id, accepted })
+  }
+
+  /** The challenge ID is the cancellation token: an old dialog can never approve a later key. */
+  async decideServerKey (id: string, accept: boolean, signal?: AbortSignal): Promise<JobResult> {
+    if (signal?.aborted || this.stopped) return jobResult('stopped', 'Pin-Freigabe abgebrochen.')
+    const challenge = this.state.serverKey
+    if (!challenge || challenge.id !== id) return jobResult('replaced', 'Pin-Abfrage ist nicht mehr aktuell.')
+    if (accept) {
+      try { saveServerKey(this.serverKeyPath, challenge) }
+      catch (error) { return jobResult('error', error instanceof Error ? error.message : 'Server-Pin konnte nicht gespeichert werden.') }
+    }
+    this.clearServerKey(accept)
+    this.commands = this.commands.filter(command => command !== 'connect')
+    this.wanted = accept
+    this.attempts = 0
+    this.retryAt = 0
+    this.state.status = accept ? 'connecting' : 'disconnected'
+    this.state.lastError = null
+    this.publish()
+    return jobResult(accept ? 'finished' : 'stopped', accept ? 'Server-Pin übernommen. Verbindung wird gestartet.' : 'Verbindungsversuch abgebrochen.')
+  }
+
   private failed (message: string) {
     console.error('[connection] ' + message)
     this.closeClient(message)
@@ -998,6 +1041,7 @@ export class BotController {
     if (this.timer) clearInterval(this.timer)
     this.timer = null
     this.commands = []
+    this.clearServerKey(false)
     this.closeClient('Bot gestoppt')
     this.state.status = 'disconnected'
   }

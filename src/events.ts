@@ -3,6 +3,7 @@
  * sequence number, so HTTP clients (a later brain) can poll `GET /api/events?since=N` with a cursor or long-poll.
  * Memory only; `seq` restarts with the process, which a new `bootId` tells clients.
  */
+import type { ServerKeyChallenge } from './server-key.js'
 import { randomUUID } from 'node:crypto'
 import type { Position } from './state.js'
 import type { CommandId, JobReason, JobStatus, ModeId } from './jobs.js'
@@ -18,6 +19,8 @@ export type BotEventBody =
   | { type: 'chat'; kind: 'chat' | 'whisper' | 'bot'; name: string; text: string }
   | { type: 'spawned'; dimension: number | string | null; position: Position | null; roster: string[] }
   | { type: 'disconnected'; reason: string }
+  | { type: 'server_key_approval'; challenge: ServerKeyChallenge }
+  | { type: 'server_key_decided'; id: string; accepted: boolean }
   | { type: 'health_changed'; health: number; previous: number }
   | { type: 'died' }
   | { type: 'player_joined' | 'player_left' | 'player_seen' | 'player_lost'; name: string }

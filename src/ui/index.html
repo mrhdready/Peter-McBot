@@ -232,5 +232,14 @@
 </details>
 </aside>
 </main>
+<dialog id="server-key-dialog" aria-labelledby="server-key-heading" aria-describedby="server-key-warning">
+<h2 id="server-key-heading">Server-Pin bestätigen</h2>
+<p>Server: <strong id="server-key-address"></strong></p>
+<p id="server-key-warning">Prüfe den Fingerabdruck über eine unabhängige Quelle. Ein geänderter Schlüssel kann einen anderen Server bedeuten. Bis zur Entscheidung bleibt die Verbindung angehalten.</p>
+<p>Bisheriger Pin (SHA-256): <code id="server-key-old"></code></p>
+<p>Neuer Pin (SHA-256): <code id="server-key-new"></code></p>
+<p id="server-key-feedback" role="status"></p>
+<div class="actions"><button id="server-key-cancel" type="button" autofocus>Abbrechen</button><button id="server-key-accept" class="primary" type="button">Übernehmen und verbinden</button></div>
+</dialog>
 <!-- ui:script -->
 </html>

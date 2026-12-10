@@ -62,6 +62,29 @@ test('viewer maps blocks newer than Java 1.21.4 and draws Bedrock chests as sing
   assert.equal(require('prismarine-viewer/viewer/lib/version').getVersion(VIEWER_VERSION), VIEWER_VERSION)
 })
 
+test('viewer meshes every oak and cobblestone stair state while keeping air invisible', () => {
+  const { World } = require('prismarine-viewer/viewer/lib/world')
+  const { getSectionGeometry } = require('prismarine-viewer/viewer/lib/models')
+  const states = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../dist/ui/viewer/blocksStates/1.21.4.json'), 'utf8'))
+  const world = new World(VIEWER_VERSION)
+  const chunk = new Chunk()
+  world.addColumn(0, 0, chunk.toJson())
+  const { Vec3 } = createRequire(require.resolve('prismarine-viewer/viewer/lib/world'))('vec3')
+  const position = new Vec3(8, 64, 8)
+  for (let i = 0; i < bedrock.blockStates.length; i++) {
+    const state = bedrock.blockStates[i]
+    if (state.name !== 'oak_stairs' && state.name !== 'stone_stairs') continue
+    world.setBlockStateId(position, mapping.stateId(i))
+    const geometry = getSectionGeometry(0, 64, 0, world, states)
+    assert.ok(geometry.positions.length > 0, mapping.describe(i))
+    assert.ok(geometry.positions.some(value => value % 1 !== 0), 'stair geometry includes half-block steps')
+  }
+  for (const name of ['air', 'cave_air', 'void_air']) {
+    world.setBlockStateId(position, java.blocksByName[name].defaultState)
+    assert.equal(getSectionGeometry(0, 64, 0, world, states).positions.length, 0, name)
+  }
+})
+
 test('viewer maps Bedrock-only variants to the closest table entry and poplar to birch', () => {
   const state = (name, props) => bedrock.blockStates.findIndex(s => s.name === name &&
     Object.entries(props).every(([key, value]) => String(s.states[key]?.value ?? s.states[key]) === String(value)))

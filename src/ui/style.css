@@ -192,3 +192,9 @@ details.panel[open] > summary { margin-bottom: .6rem; }
 .inventory-all { display: flex; align-items: center; gap: .35rem; }
 .inventory-all input { width: auto; }
 #inventory-status { overflow-wrap: anywhere; font-size: .85rem; }
+
+#server-key-dialog { width: min(42rem, calc(100vw - 2rem)); max-height: calc(100dvh - 2rem); overflow: auto;
+  color: var(--text); background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius); padding: 1.2rem; }
+#server-key-dialog::backdrop { background: #000a; }
+#server-key-dialog code { display: block; overflow-wrap: anywhere; user-select: all; margin: .3rem 0 .8rem; }
+#server-key-dialog .actions { flex-wrap: wrap; }

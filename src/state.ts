@@ -1,9 +1,11 @@
+import type { ServerKeyChallenge } from './server-key.js'
 import { ChunkWorld } from './world.js'
 import { Inventory } from './inventory.js'
 import type { Entity } from './entities.js'
 
 export type Position = { x: number; y: number; z: number }
-export type Status = 'disconnected' | 'connecting' | 'spawned' | 'reconnecting' | 'dead' | 'error'
+export type Status = 'disconnected' | 'connecting' | 'spawned' | 'reconnecting' | 'dead' | 'error' | 'awaiting_pin'
+// Position is eye height, normalised from add_player's feet at reception.
 // yaw/pitch are Bedrock degrees, unset until a packet carries them; they and the pose fields (sneaking, sleeping,
 // bed block) are only used by the 3D viewer.
 export type Player = { name: string; position: Position; uniqueId: string; uuid: string; yaw?: number; pitch?: number
@@ -25,6 +27,7 @@ export class WorldState extends ChunkWorld {
   navigation: NavigationState = { status: 'idle', target: null, feetY: null, path: [], remaining: 0, replans: 0, corrections: 0, message: null }
   dimension: number | string | null = null
   lastError: string | null = null
+  serverKey: ServerKeyChallenge | null = null
   health: number | null = null
   airSupply: number | null = null
   tick = 0
@@ -71,6 +74,7 @@ export class WorldState extends ChunkWorld {
         return { name, position: near ? { ...near.position } : null }
       }),
       lastError: this.lastError,
+      serverKey: this.serverKey ? { ...this.serverKey } : null,
       health: this.health,
       airSupply: this.airSupply,
       tick: this.tick,

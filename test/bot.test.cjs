@@ -261,7 +261,7 @@ test('other players are tracked from add, move and remove packets and cleared wi
   // Movement of an entity that was never announced as a player is ignored.
   client.emit('move_player', { runtime_id: 30n, position: { x: 1, y: 65, z: 1 } })
   assert.deepEqual(bot.state.snapshot().players, [])
-  client.emit('add_player', { runtime_id: 20n, unique_id: -4294967291n, uuid: 'uuid-alex', username: 'Alex', position: { x: 5, y: 65.62, z: -3 } })
+  client.emit('add_player', { runtime_id: 20n, unique_id: -4294967291n, uuid: 'uuid-alex', username: 'Alex', position: { x: 5, y: 64, z: -3 } })
   client.emit('add_player', { runtime_id: 10n, username: 'Bot', position: { x: 0, y: 64, z: 0 } })
   assert.deepEqual(bot.state.snapshot().players, [{ id: '20', name: 'Alex', x: 5, y: 65.62, z: -3 }])
   client.emit('move_player', { runtime_id: 20n, position: { x: 6, y: 65.62, z: -4 } })
@@ -288,13 +288,33 @@ test('other players are tracked from add, move and remove packets and cleared wi
   bot.stop()
 })
 
+test('other player spawn feet become eye positions without changing movement heights', () => {
+  const { bot, clients } = setup()
+  bot.enqueue('connect'); bot.step()
+  const client = clients[0]
+  const feet = { x: 5, y: 64, z: -3 }
+  client.emit('add_player', { runtime_id: 20n, username: 'Alex', position: feet })
+  const position = () => bot.state.players.get('20').position
+  assert.deepEqual(position(), { x: 5, y: 65.62, z: -3 }, 'the viewer receives eye height immediately, before any movement')
+  assert.equal(feet.y, 64, 'the packet is not mutated')
+  client.emit('move_entity_delta', { runtime_entity_id: 20n, x: 6 })
+  assert.equal(position().y, 65.62, 'a horizontal delta keeps the normalised height')
+  client.emit('move_entity_delta', { runtime_entity_id: 20n, y: 66.62 })
+  assert.equal(position().y, 66.62, 'player movement already carries eye height')
+  client.emit('move_entity', { runtime_entity_id: 20n, position: { x: 6, y: 65.62, z: -3 } })
+  assert.equal(position().y, 65.62)
+  client.emit('move_player', { runtime_id: 20n, position: { x: 7, y: 65.62, z: -3 } })
+  assert.equal(position().y, 65.62, 'move_player does not add the eye height again')
+  bot.stop()
+})
+
 test('other players keep the look direction from add, move and delta packets for the 3D viewer', () => {
   const { bot, clients } = setup()
   bot.enqueue('connect'); bot.step()
   const client = clients[0]
   client.emit('start_game', { player_position: { x: 0, y: 64, z: 0 }, dimension: 0 })
   client.emit('spawn')
-  client.emit('add_player', { runtime_id: 20n, unique_id: -5n, uuid: 'u', username: 'Alex', position: { x: 5, y: 65.62, z: -3 }, yaw: 90, pitch: 10 })
+  client.emit('add_player', { runtime_id: 20n, unique_id: -5n, uuid: 'u', username: 'Alex', position: { x: 5, y: 64, z: -3 }, yaw: 90, pitch: 10 })
   const alex = () => bot.state.players.get('20')
   assert.equal(alex().yaw, 90); assert.equal(alex().pitch, 10)
   client.emit('move_player', { runtime_id: 20n, position: { x: 6, y: 65.62, z: -3 }, yaw: -45, pitch: -20 })
@@ -366,7 +386,7 @@ test('the server player list excludes the bot, marks players in range and is cle
   client.emit('player_list', { records: [{ type: 'add', uuid: 'uuid-bob', entity_unique_id: -7n, username: 'Bob' }] })
   assert.deepEqual(bot.state.snapshot().roster, [{ name: 'Alex', position: null }, { name: 'Bob', position: null }], 'A joining player is added')
   client.emit('add_player', { runtime_id: 20n, unique_id: -6n, uuid: 'uuid-alex', username: 'Alex', position: { x: 5, y: 65, z: -3 } })
-  assert.deepEqual(bot.state.snapshot().roster[0], { name: 'Alex', position: { x: 5, y: 65, z: -3 } })
+  assert.deepEqual(bot.state.snapshot().roster[0], { name: 'Alex', position: { x: 5, y: 66.62, z: -3 } })
   client.emit('remove_entity', { entity_id_self: -6n })
   assert.deepEqual(bot.state.snapshot().roster[0], { name: 'Alex', position: null }, 'Leaving the range keeps the player listed')
   client.emit('player_list', { records: [{ type: 'remove', uuid: 'uuid-bob' }] })

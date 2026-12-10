@@ -1,6 +1,6 @@
 import { createClient, type ClientOptions } from 'bedrock-protocol'
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { SERVER_KEY_PATH, readServerKey } from './server-key.js'
 import { readConfig } from './config.js'
 import { BotController } from './bot.js'
 import { createWebServer } from './web.js'
@@ -12,8 +12,8 @@ import { ChatCommands } from './chat-commands.js'
 import { ViewerAssets } from './viewer-assets.js'
 
 const config = readConfig()
-try { console.log('BDS operator key pin (SHA-256): ' + readFileSync('./data/server-key.sha256', 'utf8').trim()) }
-catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
+const serverKey = readServerKey(SERVER_KEY_PATH)
+if (serverKey) console.log('BDS operator key pin (SHA-256): ' + serverKey)
 const skins = new SkinStore('./data/skin.json')
 if (skins.error) console.error('Skin:', skins.error)
 const bot = new BotController(config, options => {
@@ -25,7 +25,7 @@ const bot = new BotController(config, options => {
     skinData: { SelfSignedId: require('bedrock-protocol/src/datatypes/util').uuidFrom(options.username), ...skins.connectSkinData() },
     connectTimeout: 9000, pingTimeout: 5000,
     conLog: (message: string) => console.log(message),
-    ...(options.transport === 'nethernet' ? { nethernet: { webrtcBackend: 'werift' as const, signalling: 'http' as const, serverKeyPath: './data/server-key.sha256', iceHost: options.iceHost } } : {})
+    ...(options.transport === 'nethernet' ? { nethernet: { webrtcBackend: 'werift' as const, signalling: 'http' as const, serverKeyPath: SERVER_KEY_PATH, iceHost: options.iceHost } } : {})
   }
   return createClient(clientOptions)
 }, () => web.broadcast())

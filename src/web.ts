@@ -465,6 +465,30 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
         }).catch(error => reply(error instanceof WorldError ? error.status : 500, { error: error instanceof WorldError ? error.message : 'Places failed' }))
       })
       request.on('error', () => reply(400, { error: 'Incomplete request' }))
+    } else if (request.method === 'POST' && request.url === '/api/server-key') {
+      if (request.headers.origin && request.headers.origin !== `http://${request.headers.host}` && request.headers.origin !== `https://${request.headers.host}`) return reply(403, { error: 'Foreign origin rejected' })
+      if (request.headers['content-type'] !== 'application/json') return reply(415, { error: 'Use application/json' })
+      const abort = new AbortController()
+      response.once('close', () => abort.abort())
+      const chunks: Buffer[] = []; let bytes = 0; let rejected = false
+      request.on('data', (chunk: Buffer) => {
+        bytes += chunk.length
+        if (bytes > 256) { rejected = true; chunks.length = 0; reply(413, { error: 'Body exceeds 256 bytes' }) }
+        else if (!rejected) chunks.push(chunk)
+      })
+      request.on('end', () => {
+        if (rejected) return
+        let body: { id: string; accept: boolean }
+        try {
+          body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+          if (!body || Object.keys(body).sort().join(',') !== 'accept,id' || typeof body.id !== 'string' ||
+            !/^[a-f0-9-]{36}$/.test(body.id) || typeof body.accept !== 'boolean') return reply(400, { error: 'Provide challenge id and boolean accept only' })
+        } catch { return reply(400, { error: 'Invalid JSON decision' }) }
+        void bot.decideServerKey(body.id, body.accept, abort.signal).then(result => {
+          reply(result.reason === 'replaced' ? 409 : result.status === 'failed' ? 500 : 200, result)
+        }).catch(() => reply(500, { error: 'Pin-Freigabe fehlgeschlagen.' }))
+      })
+      request.on('error', () => { abort.abort(); reply(400, { error: 'Incomplete request' }) })
     } else if (request.method === 'POST' && ['/api/connect', '/api/disconnect', '/api/navigate', '/api/preview', '/api/stop_navigation'].includes(request.url || '')) {
       if (request.headers.origin && request.headers.origin !== `http://${request.headers.host}` && request.headers.origin !== `https://${request.headers.host}`) return reply(403, { error: 'Foreign origin rejected' })
       if (request.headers['content-type'] !== 'application/json') return reply(415, { error: 'Use application/json' })

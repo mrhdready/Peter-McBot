@@ -8,7 +8,7 @@ index be905a97f64d73b843b5c3c0cc18cba13a0da210..d639484c50e8e31f0f53eba03c03f4e5
      // LAN discovery signalling or authenticated Minecraft services signalling (default: lan).
 -    signalling?: 'lan' | 'services'
 +    signalling?: 'lan' | 'services' | 'http'
-+    // HTTP mode pins the first verified operator key here and rejects subsequent changes.
++    // HTTP mode requires this approved operator-key pin before connecting.
 +    serverKeyPath?: string
 +    // Override Docker-private server ICE addresses while retaining their UDP ports.
 +    iceHost?: string
@@ -285,7 +285,6 @@ index 0000000000000000000000000000000000000000..b75f9d0ebf4378a035c222ce656ec5fa
 @@ -0,0 +1,39 @@
 +const crypto = require('node:crypto')
 +const fs = require('node:fs')
-+const path = require('node:path')
 +const JWT = require('jsonwebtoken')
 +const { extractFingerprints, fingerprintsPayload } = require('nethernet/src/identity')
 +
@@ -310,13 +309,14 @@ index 0000000000000000000000000000000000000000..b75f9d0ebf4378a035c222ce656ec5fa
 +  const canonical = Buffer.from(fingerprintsPayload(fingerprints)).toString('base64url')
 +  if (!crypto.verify(digest, Buffer.from(header + '.' + canonical), { key, dsaEncoding: 'ieee-p1363' }, Buffer.from(signature, 'base64url'))) throw new Error('BDS fingerprint signature is invalid')
 +  const fingerprint = crypto.createHash('sha256').update(key.export({ format: 'der', type: 'spki' })).digest('hex')
-+  // First connection trusts the configured LAN endpoint; later connections reject key changes.
-+  fs.mkdirSync(path.dirname(pinPath), { recursive: true })
-+  try {
-+    fs.writeFileSync(pinPath, fingerprint + '\n', { flag: 'wx', mode: 0o600 })
-+  } catch (error) {
-+    if (error.code !== 'EEXIST') throw error
-+    if (fs.readFileSync(pinPath, 'utf8').trim() !== fingerprint) throw new Error('BDS operator key changed; verify the server before replacing its pin')
++  // Approval errors carry only fingerprints whose signatures were verified above.
++  let oldPin = null
++  try { oldPin = fs.readFileSync(pinPath, 'utf8').trim() }
++  catch (error) { if (error.code !== 'ENOENT') throw error }
++  if (oldPin !== fingerprint) {
++    throw Object.assign(new Error(oldPin === null ? 'BDS operator key requires approval' : 'BDS operator key changed; verify the server before replacing its pin'), {
++      code: 'SERVER_KEY_APPROVAL_REQUIRED', oldPin, newPin: fingerprint
++    })
 +  }
 +  return fingerprint
 +}

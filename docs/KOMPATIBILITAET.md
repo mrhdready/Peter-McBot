@@ -30,7 +30,7 @@ Der geprüfte NetherNet-Pfad verwendet reines JavaScript; Installationsskripte b
 
 Wenn der Server eine Docker-private ICE-Adresse nennt, kann `BEDROCK_ICE_HOST` nur die Kandidatenadresse ersetzen. Port und geprüfte DTLS-Fingerprints bleiben erhalten. Der angekündigte UDP-Port muss erreichbar sein. Beispielwerte stehen ausschließlich in den Konfigurationsvorlagen; eigene Adressen gehören in die ignorierten Dateien.
 
-Ein geprüfter Betreiber-Schlüssel wird unter `data/server-key.sha256` gepinnt. Bei geändertem Schlüssel schlägt die Verbindung fehl. Den Wechsel unabhängig prüfen; die Vertrauensprüfung nicht abschalten. `BOT_NAME` bestimmt die stabile Offline-Spieleridentität und damit die gespeicherte Spielerposition.
+Ein geprüfter Betreiber-Schlüssel wird unter `data/server-key.sha256` gepinnt. Beim Erstkontakt und bei geändertem Schlüssel pausiert die Verbindung, bis die Web-Oberfläche den bisherigen und neuen SHA-256-Fingerabdruck zur Bestätigung anzeigt. „Übernehmen und verbinden“ speichert genau den angezeigten Pin und verbindet erneut; „Abbrechen“ oder Escape beendet den Versuch ohne Änderung der Pin-Datei. Das gilt auch bei automatischer Wiederverbindung. Den Fingerabdruck unabhängig prüfen; die Anzeige allein bestätigt die Serveridentität nicht. Die Oberfläche bleibt ohne Anmeldung und gehört in ein vertrauenswürdiges Netzwerk. Direkte Transport-/Smoke-Skripte benötigen einen bereits geprüften Pin. `BOT_NAME` bestimmt die stabile Offline-Spieleridentität und damit die gespeicherte Spielerposition.
 
 ## Prüfungsumfang
 

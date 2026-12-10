@@ -500,3 +500,20 @@ test('the bot view draws the arm or the held item over the world, swings on new 
   assert.equal(h.renders.length, 1, 'a sleeping bot has no hand')
   assert.equal(h.reports.some(([, failed]) => failed), false)
 })
+
+test('bundled player models stand at full height with their feet on the ground', async t => {
+  const { viewerEntityModelData } = require('../dist/viewer-entity-models.js')
+  const { models } = viewerEntityModelData(require('prismarine-viewer/viewer/lib/entity/entities.json'))
+  const h = await cameraHarness(t, {}, { models, textures: MODEL_DATA.textures })
+  h.pose({ x: 0, y: 65.62, z: 10 })
+  h.entities([{ id: '20', name: 'Alex', position: { x: 2, y: 65.62, z: 2 }, yaw: 0, pitch: 0 }])
+  h.frame(16)
+  for (const figure of h.figures()) {
+    const model = figure.children[0].children[2]
+    figure.updateMatrixWorld(true)
+    const feet = new THREE.Box3().setFromObject(meshOf(model, 'rightLeg'))
+    const head = new THREE.Box3().setFromObject(meshOf(model, 'head'))
+    assert.ok(Math.abs(feet.min.y - 64) < 1e-6, 'feet at ground: ' + feet.min.y)
+    assert.ok(Math.abs(head.max.y - 65.875) < 1e-6, 'head above body: ' + head.max.y)
+  }
+})

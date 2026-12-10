@@ -43,10 +43,21 @@ test('server identity verifies signatures, rejects changed fingerprints and pins
   const sdp = 'v=0\r\na=fingerprint:sha-256 AA:BB:CC\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n'
   const server = identity()
   const signed = attachIdentity(sdp, server)
-  assert.match(verifyServerIdentity(signed, pin), /^[a-f0-9]{64}$/)
+  let first
+  assert.throws(() => verifyServerIdentity(signed, pin), error => {
+    first = error
+    return error.code === 'SERVER_KEY_APPROVAL_REQUIRED' && error.oldPin === null && /^[a-f0-9]{64}$/.test(error.newPin)
+  })
+  assert.equal(fs.existsSync(pin), false, 'First contact must not silently trust the key')
+  fs.writeFileSync(pin, first.newPin + '\n')
+  assert.equal(verifyServerIdentity(signed, pin), first.newPin)
   assert.doesNotThrow(() => verifyServerIdentity(signed, pin))
   assert.throws(() => verifyServerIdentity(signed.replace('AA:BB:CC', 'AA:BB:CD'), pin), /signature/)
-  assert.throws(() => verifyServerIdentity(attachIdentity(sdp, identity()), pin), /key changed/)
+  assert.throws(() => verifyServerIdentity(attachIdentity(sdp, identity()), pin), error =>
+    error.code === 'SERVER_KEY_APPROVAL_REQUIRED' && error.oldPin === first.newPin && error.newPin !== first.newPin)
+  assert.equal(fs.readFileSync(pin, 'utf8').trim(), first.newPin)
+  assert.throws(() => verifyServerIdentity(signed.replace('AA:BB:CC', 'AA:BB:CD'), temp(t)('missing-pin')), error =>
+    error.code !== 'SERVER_KEY_APPROVAL_REQUIRED' && /signature/.test(error.message))
   assert.throws(() => verifyServerIdentity(sdp, pin), /identity assertion/)
   const expired = { privateKey: server.privateKey, token: JWT.sign({ cpk: crypto.createPublicKey(server.privateKey).export({ format: 'jwk' }) }, server.privateKey, { algorithm: 'ES384', expiresIn: -1 }) }
   assert.throws(() => verifyServerIdentity(attachIdentity(sdp, expired), pin), /expired/)
@@ -81,6 +92,8 @@ test('HTTP NetherNet gathers ICE, signs its offer, checks the answer and exchang
     }
   }
   const signingIdentity = identity()
+  const serverKey = crypto.createHash('sha256').update(crypto.createPublicKey(signingIdentity.privateKey).export({format:'der', type:'spki'})).digest('hex')
+  fs.writeFileSync(file('server-key'), serverKey)
   const server = createServer(async (request, response) => {
     try {
       if (request.method === 'GET') {
@@ -93,7 +106,13 @@ test('HTTP NetherNet gathers ICE, signs its offer, checks the answer and exchang
       let body = ''
       for await (const chunk of request) body += chunk
       assert.match(body, /a=candidate:/)
-      verifyServerIdentity(body, file('client-key'))
+      // This fixture explicitly approves its test client's verified key.
+      try { verifyServerIdentity(body, file('client-key')) }
+      catch (error) {
+        assert.equal(error.code, 'SERVER_KEY_APPROVAL_REQUIRED')
+        fs.writeFileSync(file('client-key'), error.newPin)
+        verifyServerIdentity(body, file('client-key'))
+      }
       await peer.setRemoteDescription({ type: 'offer', sdp: body.replace(/^a=identity:.*\r?\n/gm, '') })
       await peer.setLocalDescription(await peer.createAnswer())
       response.setHeader('Content-Type', 'application/sdp')

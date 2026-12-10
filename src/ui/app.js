@@ -1505,8 +1505,8 @@ byId('search-reset').onclick = () => {
 };
 // One toggle replaces the separate connect/disconnect buttons.
 let connectionCommand = 'connect';
-const statusLabels = {disconnected:'Getrennt', connecting:'Verbindet …', spawned:'Verbunden', reconnecting:'Verbindet erneut …', dead:'Verbunden (tot)', error:'Fehler'};
-const statusTones = {disconnected:'', connecting:'busy', spawned:'ok', reconnecting:'busy', dead:'bad', error:'bad'};
+const statusLabels = {disconnected:'Getrennt', connecting:'Verbindet …', spawned:'Verbunden', reconnecting:'Verbindet erneut …', dead:'Verbunden (tot)', error:'Fehler', awaiting_pin:'Pin bestätigen'};
+const statusTones = {disconnected:'', connecting:'busy', spawned:'ok', reconnecting:'busy', dead:'bad', error:'bad', awaiting_pin:'busy'};
 function showConnection (status) {
   connectionCommand = ['disconnected', 'error'].includes(status) ? 'connect' : 'disconnect';
   byId('connection-toggle').textContent = connectionCommand === 'connect' ? 'Verbinden' : 'Trennen';
@@ -1521,6 +1521,45 @@ byId('connection-toggle').onclick = async () => {
     byId('feedback').textContent = 'Befehl angenommen: ' + command;
   } catch (error) { byId('feedback').textContent = error.message; }
 };
+// A decision always names the displayed challenge; SSE updates cannot change what a click approves.
+let serverKeyChallenge = null;
+let serverKeyBusy = false;
+const serverKeyDialog = byId('server-key-dialog');
+function showServerKey (challenge) {
+  const changed = serverKeyChallenge?.id !== challenge?.id;
+  serverKeyChallenge = challenge || null;
+  if (!challenge) { if (serverKeyDialog.open) serverKeyDialog.close(); return; }
+  if (changed) byId('server-key-feedback').textContent = '';
+  byId('server-key-address').textContent = challenge.server;
+  byId('server-key-old').textContent = challenge.oldPin === null ? 'Kein Pin gespeichert' : challenge.oldPin;
+  byId('server-key-new').textContent = challenge.newPin;
+  if (!serverKeyDialog.open) serverKeyDialog.showModal();
+}
+async function decideServerKey (accept) {
+  const challenge = serverKeyChallenge;
+  if (!challenge || serverKeyBusy) return;
+  serverKeyBusy = true;
+  byId('server-key-accept').disabled = true;
+  byId('server-key-cancel').disabled = true;
+  try {
+    const response = await fetch('/api/server-key', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({id:challenge.id, accept})});
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || result.message || 'HTTP ' + response.status);
+    byId('feedback').textContent = result.message;
+    if (serverKeyChallenge?.id === challenge.id) showServerKey(null);
+  } catch (error) {
+    if (serverKeyChallenge?.id === challenge.id) byId('server-key-feedback').textContent = error.message;
+    else byId('feedback').textContent = error.message;
+  } finally {
+    serverKeyBusy = false;
+    byId('server-key-accept').disabled = false;
+    byId('server-key-cancel').disabled = false;
+  }
+}
+byId('server-key-accept').onclick = () => decideServerKey(true);
+byId('server-key-cancel').onclick = () => decideServerKey(false);
+serverKeyDialog.oncancel = event => { event.preventDefault(); void decideServerKey(false); };
+
 // The skin is sent at login only: a saved skin that differs from the connection's skin needs a reconnect.
 function skinConnected () { return ['connecting','spawned','reconnecting','dead'].includes(botStatus); }
 function renderSkin () {
@@ -1580,6 +1619,7 @@ const events = new EventSource('/api/stream');
 events.onmessage = event => {
   const state = JSON.parse(event.data);
   showConnection(state.status);
+  showServerKey(state.serverKey);
   botStatus = state.status;
   if (state.sleep) { sleepState = state.sleep; renderSleep(); }
   byId('world-clock').textContent = state.environment?.clock ? 'Ingame ' + state.environment.clock : 'Uhrzeit unbekannt';
