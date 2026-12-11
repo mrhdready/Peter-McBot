@@ -1,6 +1,6 @@
 const {test} = require('node:test')
 const assert = require('node:assert/strict')
-const {mkdtempSync, rmSync, readFileSync} = require('node:fs')
+const {mkdtempSync, rmSync, readFileSync, writeFileSync} = require('node:fs')
 const {tmpdir} = require('node:os')
 const path = require('node:path')
 const {Breeder} = require('../dist/breeding.js')
@@ -9,11 +9,15 @@ const {Navigator} = require('../dist/navigation.js')
 const {Terrain} = require('../dist/terrain.js')
 const {applyMetadata} = require('../dist/entities.js')
 
+const itemNames = ['wheat', 'iron_sword', 'leather', 'beef', 'wheat_seeds', 'beetroot_seeds', 'melon_seeds', 'pumpkin_seeds', 'pitcher_pod', 'torchflower_seeds', 'carrot', 'beetroot', 'potato', 'porkchop', 'cooked_porkchop', 'chicken', 'cooked_chicken', 'feather', 'egg', 'brown_egg', 'blue_egg', 'mutton', 'cooked_mutton', 'wool', ...['white', 'orange', 'magenta', 'light_blue', 'yellow', 'lime', 'pink', 'gray', 'light_gray', 'cyan', 'purple', 'blue', 'brown', 'green', 'red', 'black'].map(c => c + '_wool')]
+const itemId = name => itemNames.indexOf(name) + 1
+const animalSettings = (enabled = ['cow'], minimum = 4) => Object.fromEntries(['cow', 'chicken', 'pig', 'sheep'].map(species => [species, {enabled:enabled.includes(species), minimum}]))
 const raw = (id, amount = 1) => ({...require('../dist/inventory.js').EMPTY_ITEM,network_id:id,count:amount,metadata:0,has_stack_id:true,stack_id:id+20})
 function setup (t, options = {}) {
   let now = 1000, feeds = 0, babyId = 100, revision = 0
   let gateOpen = false, bound = 3
   const offset=options.offset??{x:0,z:0}, floorY=options.floorY??1
+  const feedCounts = new Map()
   const state = new WorldState()
   Object.defineProperty(state, 'worldRevision', {get:()=>revision})
   state.status = 'spawned'; state.dimension = 0; state.position = {x:offset.x+.5,y:floorY+1.62,z:offset.z+.5}
@@ -25,7 +29,7 @@ function setup (t, options = {}) {
   }
   state.collisionAt=collision
   state.terrain=new Terrain(collision); state.planningTerrain=state.terrain
-  state.inventory.setRegistry([{name:'minecraft:wheat',runtime_id:1},{name:'minecraft:iron_sword',runtime_id:2},{name:'minecraft:leather',runtime_id:3},{name:'minecraft:beef',runtime_id:4}])
+  state.inventory.setRegistry(itemNames.map((name,i)=>({name:'minecraft:'+name,runtime_id:i+1})))
   const content=options.content??Array(36).fill({network_id:0}); if(!options.content)content[0]=raw(1,options.wheat??64)
   if(options.sword)content[1]=raw(2)
   state.inventory.setContent(content)
@@ -37,7 +41,8 @@ function setup (t, options = {}) {
   const navigator=new Navigator(state)
   let breeder
   function cow (id, opts={}) {
-    const entity={uniqueId:'cow-'+id,type:'cow',position:{x:offset.x+1.5,y:floorY,z:offset.z+.5},yaw:0,headYaw:0,pitch:0,living:true,name:opts.name??'',flags:new Set(),health:10}
+    const type=opts.type??'cow'
+    const entity={uniqueId:type+'-'+id,type,position:{x:offset.x+1.5,y:floorY,z:offset.z+.5},yaw:0,headYaw:0,pitch:0,living:true,name:opts.name??'',flags:new Set(),health:10}
     applyMetadata(entity,[{key:'flags',value:{baby:!!opts.baby,leashed:!!opts.leashed}}])
     if(opts.position)entity.position={...opts.position}
     if(opts.unknown)entity.flagsKnown=false
@@ -52,7 +57,7 @@ function setup (t, options = {}) {
         if(n<options.pickupAfter||walks.length<(options.pickupAfterWalks??0))continue
         const slots=state.inventory.slotList(), existing=slots.findIndex(s=>s?.name===drop.name), slot=existing>=0?existing:slots.findIndex(s=>s===null)
         if(slot<0)continue
-        const networkId=drop.name==='minecraft:beef'?4:3
+        const networkId=itemId(drop.name.replace('minecraft:',''))
         state.inventory.setSlot(slot,raw(networkId,(slots[slot]?.count??0)+drop.count))
         state.items.delete(id);pickups.push(id)
       }
@@ -71,11 +76,11 @@ function setup (t, options = {}) {
       fed.push(id)
       if(options.rejectFeeding)return
       assert.equal(e.flags.has('baby'),false,'never feed calves to accelerate growth')
-      feeds++;e.flags.add('inlove');breeder.entityEvent(id,'in_love_particles')
-      const slots=state.inventory.slotList();state.inventory.setSlot(data.hotbar_slot,raw(1,slots[data.hotbar_slot].count-1))
-      if(feeds%2===0&&!options.noBirths){
-        if(options.delayedBirths)births.push({at:now+8000,spawn:()=>cow(babyId++,{baby:true})})
-        else cow(babyId++,{baby:true})
+      feeds++;feedCounts.set(e.type,(feedCounts.get(e.type)??0)+1);e.flags.add('inlove');breeder.entityEvent(id,'in_love_particles')
+      const slots=state.inventory.slotList();state.inventory.setSlot(data.hotbar_slot,raw(itemId(slots[data.hotbar_slot].name.replace('minecraft:','')),slots[data.hotbar_slot].count-1))
+      if(feedCounts.get(e.type)%2===0&&!options.noBirths){
+        if(options.delayedBirths)births.push({at:now+8000,spawn:()=>cow(babyId++,{baby:true,type:e.type})})
+        else cow(babyId++,{baby:true,type:e.type})
       }
     }else{
       attacks.push({id,held:data.held_item.network_id})
@@ -462,4 +467,121 @@ test('disconnect and sleep cancel the round before another attack',async t=>{
     assert.equal(f.attacks.length,1)
     if(mode==='disconnect')assert.equal(f.breeder.status().enabled,false)
   }
+})
+
+
+for (const [species, foods] of Object.entries({chicken:['wheat_seeds','beetroot_seeds','melon_seeds','pumpkin_seeds','pitcher_pod','torchflower_seeds'],pig:['carrot','beetroot','potato'],sheep:['wheat']})) {
+  test(`${species} breeds with every valid food and keeps its own minimum`, async t => {
+    for (const food of foods) {
+      const content=Array(36).fill({network_id:0});content[15]=raw(itemId(food),8)
+      const f=setup(t,{content})
+      f.breeder.configure(undefined,animalSettings([species],2))
+      for(let i=1;i<=4;i++)f.cow(i,{type:species})
+      f.cow(50)
+      await f.select();f.breeder.start();await f.run(()=>f.breeder.status().lastSummary!==null)
+      assert.equal(f.fed.length,4,food);assert.equal(f.attacks.length,4,food)
+      assert.equal(f.breeder.status().animals[species].counted,2)
+      assert.equal(f.breeder.status().animals[species].babies,2)
+      assert.equal(f.state.entities.get('50').health,10,'disabled cow stays untouched')
+    }
+  })
+}
+
+test('all species share a pen while keeping separate minima and protected animals',async t=>{
+  const f=setup(t,{wheat:0})
+  const animals=animalSettings(['cow','chicken','pig','sheep'])
+  animals.chicken.minimum=2;animals.pig.minimum=3;animals.sheep.minimum=5
+  f.breeder.configure(undefined,animals)
+  let id=1
+  for(const type of Object.keys(animals)){
+    for(let i=0;i<6;i++)f.cow(id++,{type,baby:i===5})
+    f.cow(id++,{type,name:'Geschützt'});f.cow(id++,{type,leashed:true});f.cow(id++,{type,unknown:true})
+  }
+  const preview=await f.select()
+  assert.equal(preview.animals.chicken.counted,6)
+  f.breeder.start();await f.run(()=>f.attacks.length===10&&!f.breeder.running)
+  for(const [type,settings] of Object.entries(animals)){
+    const status=f.breeder.status().animals[type]
+    assert.equal(status.counted,settings.minimum,type);assert.equal(status.babies,1,type);assert.equal(status.protected,2,type)
+  }
+  assert.equal(f.fed.length,0)
+})
+
+test('mixed foods can feed a pair without using another species food',async t=>{
+  const content=Array(36).fill({network_id:0});content[0]=raw(itemId('carrot'));content[1]=raw(itemId('potato'));content[2]=raw(1,8)
+  const f=setup(t,{content});f.cow(1,{type:'pig'});f.cow(2,{type:'pig'})
+  f.breeder.configure(undefined,animalSettings(['pig']))
+  await f.select();f.breeder.start();await f.run(()=>f.breeder.status().lastSummary!==null)
+  assert.equal(f.fed.length,2);assert.equal(f.breeder.status().animals.pig.babies,1)
+  assert.equal(f.state.inventory.slotList()[2].count,8)
+})
+
+test('new species withdraw only suitable food from reachable pen chests',async t=>{
+  for(const [species,food] of [['chicken','torchflower_seeds'],['pig','beetroot'],['sheep','wheat']]){
+    const slots=[{name:'minecraft:leather',count:64,stackId:8,raw:raw(3,64)},{name:'minecraft:'+food,count:4,stackId:9,raw:raw(itemId(food),4)}]
+    let latePlanner
+    const f=setup(t,{wheat:0,chests:[{x:1,y:0,z:1},{x:10,y:0,z:0}],useChest:async(state,planner)=>{
+      latePlanner=planner
+      const step=planner(state.inventory,{slots})
+      if(step.move){
+        assert.equal(step.move.name,'minecraft:'+food)
+        state.inventory.setSlot(step.move.to.slot,raw(itemId(food),step.move.count))
+        slots[1].count-=step.move.count
+      }
+      return {opened:true,moved:step.move?.count??0,stop:'done',size:27}
+    }})
+    f.breeder.configure(undefined,animalSettings([species]));f.cow(1,{type:species});f.cow(2,{type:species})
+    await f.select();f.breeder.start();await f.run(()=>f.breeder.status().lastSummary!==null)
+    assert.equal(f.fed.length,2,species);assert.equal(slots[0].count,64)
+    assert.ok(f.chestVisits.every(c=>c.x===1))
+    f.breeder.configure(undefined,animalSettings([species]))
+    assert.deepEqual(latePlanner(f.state.inventory,{slots}),{stop:'done'},'cancelled chest planners cannot resume after settings change')
+  }
+})
+
+test('eggs feathers meat and all wool colors are collected and offered for storage',async t=>{
+  const names=itemNames.filter(name=>['porkchop','cooked_porkchop','chicken','cooked_chicken','feather','egg','brown_egg','blue_egg','mutton','cooked_mutton','wool'].includes(name)||name.endsWith('_wool'))
+  const stored=new Set()
+  const f=setup(t,{wheat:0,pickupAfter:2,chests:[{x:1,y:0,z:1}],useChest:async(state,planner)=>{
+    const slots=Array(54).fill(null)
+    for(let i=0;i<36;i++){
+      const step=planner(state.inventory,{slots})
+      if(!step.move)break
+      assert.equal(step.move.to.container,'container')
+      stored.add(step.move.name.replace('minecraft:',''))
+      state.inventory.setSlot(step.move.from.slot,{network_id:0})
+    }
+    return {opened:true,moved:stored.size,stop:'done',size:54}
+  }})
+  f.breeder.configure(undefined,animalSettings(['chicken','pig','sheep']))
+  for(const name of names)drop(f,name,{x:1.5,y:1.2,z:.5},'minecraft:'+name)
+  drop(f,'disabled-beef',{x:-1.5,y:1.2,z:-1.5})
+  await firstCollection(f)
+  assert.deepEqual(stored,new Set(names));assert.ok(f.state.items.has('disabled-beef'))
+})
+
+test('animal settings survive restart, migrate old files, and reject malformed changes atomically',async t=>{
+  const root=mkdtempSync(path.join(tmpdir(),'mc-breeder-species-'));t.after(()=>rmSync(root,{recursive:true,force:true}))
+  const file=path.join(root,'settings.json');writeFileSync(file,JSON.stringify({anchor:null,shape:null,minimum:7}))
+  const f=setup(t);f.breeder.loadSettings(file)
+  assert.equal(f.breeder.status().animals.cow.minimum,7);assert.equal(f.breeder.status().animals.pig.enabled,false)
+  const animals=animalSettings(['chicken','sheep'],6);animals.sheep.minimum=9
+  f.breeder.configure(undefined,animals);animals.sheep.minimum=100
+  const other=setup(t);other.breeder.loadSettings(file)
+  assert.equal(other.breeder.status().animals.sheep.minimum,9);assert.equal(other.breeder.status().animals.chicken.enabled,true)
+  assert.equal(other.breeder.status().enabled,false)
+  const before=readFileSync(file,'utf8')
+  for(const bad of [null,[],{}, {...animalSettings(),pig:{enabled:'yes',minimum:4}}, {...animalSettings(),sheep:{enabled:true,minimum:1}}, {...animalSettings(),wolf:{enabled:true,minimum:4}}]){
+    assert.throws(()=>f.breeder.configure(undefined,bad));assert.equal(readFileSync(file,'utf8'),before)
+  }
+  f.breeder.configure(undefined,animalSettings([]));assert.match(f.breeder.start(),/Tierart/)
+})
+
+test('turning off a species cancels its pending attacks and preserves the other selections',async t=>{
+  const f=setup(t,{wheat:0,ignoreAttack:true});for(let i=1;i<=6;i++)f.cow(i,{type:'pig'})
+  f.breeder.configure(undefined,animalSettings(['pig','sheep']))
+  await f.select();f.breeder.start();await f.run(()=>f.attacks.length===1)
+  f.breeder.configure(undefined,animalSettings(['sheep']))
+  for(let i=0;i<300;i++)await f.tick()
+  assert.equal(f.attacks.length,1);assert.equal(f.breeder.status().enabled,true)
 })

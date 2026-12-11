@@ -391,14 +391,14 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
         let body: Record<string, unknown>
         try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { return reply(400, { error: 'Invalid JSON' }) }
         if (!body || typeof body !== 'object' || Array.isArray(body) || !['on', 'off', 'inspect', 'confirm', 'settings'].includes(body.action as string) ||
-          Object.keys(body).some(key => !['action', ...(body.action === 'confirm' ? ['id'] : body.action === 'settings' ? ['minimum'] : [])].includes(key))) return reply(400, { error: 'Provide a breeder action and its settings only' })
+          Object.keys(body).some(key => !['action', ...(body.action === 'confirm' ? ['id'] : body.action === 'settings' ? ['minimum', 'animals'] : [])].includes(key))) return reply(400, { error: 'Provide a breeder action and its settings only' })
         try {
           if (body.action === 'inspect') {
             void bot.breeder.inspect().then(preview => reply(200, { preview })).catch(error => reply(error instanceof WorldError ? error.status : 500, { error: error instanceof WorldError ? error.message : 'Gehegeprüfung fehlgeschlagen' }))
             return
           }
           if (body.action === 'confirm') bot.breeder.confirm(body.id)
-          else if (body.action === 'settings') bot.breeder.configure(body.minimum)
+          else if (body.action === 'settings') bot.breeder.configure(body.minimum, body.animals)
           else if (body.action === 'off') bot.breeder.off('Web-UI')
           else { const error = bot.breeder.start(); if (error) return reply(409, { error }) }
           broadcast(); reply(202, { breeder: bot.breeder.status() })

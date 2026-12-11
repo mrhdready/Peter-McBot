@@ -177,8 +177,9 @@ details.panel[open] > summary { margin-bottom: .6rem; }
 .farm-switch input:checked + .switch-track::after { transform: translateX(1.25rem); }
 .farm-switch input:focus-visible + .switch-track { outline: 2px solid currentColor; outline-offset: 3px; }
 .farm-switch input:disabled + .switch-track { opacity: .5; }
-.breeder-cow-row { display: flex; align-items: center; flex-wrap: wrap; gap: .75rem; margin-top: .75rem; }
-.breeder-cow-row .farm-switch { min-width: 7rem; flex: 1; }
+.breeder-animal-row { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem .75rem; margin-top: .75rem; }
+.breeder-animal-row .farm-switch { min-width: 7rem; flex: 1; }
+.breeder-animal-row > .hint { flex-basis: 100%; margin: 0; }
 .breeder-minimum { display: flex; align-items: center; gap: .5rem; font-size: .85rem; }
 .breeder-minimum input { width: 5rem; }
 #breeder-footprint { display: block; width: 100%; max-height: 180px; margin-top: .75rem; background: #e8eee8; border-radius: .5rem; }

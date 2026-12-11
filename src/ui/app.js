@@ -869,17 +869,26 @@ byId('lumberjack-toggle').onclick = () => lumberjackAction(lumberjackState?.enab
 let breederState = null;
 let breederPending = false;
 let breederPreview = null;
+const breederAnimals = {cow:['cows', 'Kühe'], chicken:['chickens', 'Hühner'], pig:['pigs', 'Schweine'], sheep:['sheep', 'Schafe']};
+const breederMinimumId = species => species === 'cow' ? 'breeder-minimum' : 'breeder-' + breederAnimals[species][0] + '-minimum';
 function renderBreeder () {
   const job = breederState;
   if (!job) return;
-  byId('breeder-cows').checked = job.enabled;
-  byId('breeder-cows').disabled = breederPending || (!job.enabled && (botStatus !== 'spawned' || !job.anchor));
+  for (const [species, [id]] of Object.entries(breederAnimals)) {
+    const animal = job.animals[species];
+    byId('breeder-' + id).checked = animal.enabled;
+    byId('breeder-' + id).disabled = breederPending;
+    const minimum = byId(breederMinimumId(species));
+    minimum.disabled = breederPending;
+    if (document.activeElement !== minimum) minimum.value = animal.minimum;
+    byId('breeder-' + id + '-stock').textContent = `Bestand: ${animal.counted}, davon ${animal.babies} Jungtiere. Geschützt: ${animal.protected}.`;
+  }
+  byId('breeder-toggle').textContent = job.enabled ? 'Züchter beenden' : 'Züchter starten';
+  byId('breeder-toggle').disabled = breederPending || (!job.enabled && (botStatus !== 'spawned' || !job.anchor || !Object.values(job.animals).some(animal => animal.enabled)));
   byId('breeder-inspect').disabled = breederPending || job.enabled || botStatus !== 'spawned';
   byId('breeder-confirm').disabled = breederPending;
-  byId('breeder-minimum').disabled = breederPending;
-  if (document.activeElement !== byId('breeder-minimum')) byId('breeder-minimum').value = job.minimum;
   const anchor = job.anchor ? `Gehege bei ${Math.floor(job.anchor.x)} / ${job.anchor.y.toFixed(2)} / ${Math.floor(job.anchor.z)}.` : 'Noch kein Gehege bestätigt.';
-  byId('breeder-status').textContent = `${job.enabled ? job.activity : 'Züchter ist aus.'} ${anchor} Bestand: ${job.counted}, davon ${job.calves} Kälber. Geschützt: ${job.protected}.` + (job.lastSummary ? ' Zuletzt: ' + job.lastSummary : '');
+  byId('breeder-status').textContent = `${job.enabled ? job.activity : 'Züchter ist aus.'} ${anchor}` + (job.lastSummary ? ' Zuletzt: ' + job.lastSummary : '');
 }
 async function breederAction (body) {
   if (breederPending) return;
@@ -892,7 +901,8 @@ async function breederAction (body) {
     if (result.breeder) breederState = result.breeder;
     if (result.preview) {
       breederPreview = result.preview;
-      const {columns, anchor, cows, counted} = breederPreview;
+      const {columns, anchor, animals} = breederPreview;
+      const stocks = Object.entries(breederAnimals).map(([species, [, label]]) => `${animals[species].counted + animals[species].protected} ${label}, davon ${animals[species].counted} ungeschützt`).join('; ');
       const xs = columns.map(p => p[0]), zs = columns.map(p => p[1]);
       const minX = Math.min(...xs), minZ = Math.min(...zs);
       const width = Math.max(...xs) - minX + 1, height = Math.max(...zs) - minZ + 1;
@@ -905,12 +915,12 @@ async function breederAction (body) {
       const marker = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
       for (const [key, value] of Object.entries({cx:anchor.x-minX, cy:anchor.z-minZ, r:.3, fill:'#fbbf24'})) marker.setAttribute(key, value);
       svg.append(marker);
-      byId('breeder-preview-text').textContent = `Geschlossener Bereich: X ${minX} bis ${minX+width-1}, Z ${minZ} bis ${minZ+height-1}. ${cows} Kühe, davon ${counted} ungeschützt. Gelber Punkt: Anker. Prüfe den Grundriss und bestätige das gewünschte Gehege.`;
+      byId('breeder-preview-text').textContent = `Geschlossener Bereich: X ${minX} bis ${minX+width-1}, Z ${minZ} bis ${minZ+height-1}. ${stocks}. Gelber Punkt: Anker. Prüfe den Grundriss und bestätige das gewünschte Gehege.`;
       byId('breeder-preview').hidden = false;
       byId('breeder-feedback').textContent = 'Gehege erkannt. Bitte Vorschau prüfen.';
     } else {
       byId('breeder-preview').hidden = true; breederPreview = null;
-      byId('breeder-feedback').textContent = body.action === 'confirm' ? 'Gehege gespeichert. Kühe können jetzt eingeschaltet werden.' : body.action === 'settings' ? 'Mindestbestand gespeichert.' : body.action === 'on' ? 'Züchter eingeschaltet; Gehege wird erneut geprüft.' : 'Züchter ausgeschaltet.';
+      byId('breeder-feedback').textContent = body.action === 'confirm' ? 'Gehege gespeichert. Züchter kann jetzt gestartet werden.' : body.action === 'settings' ? 'Tierauswahl und Mindestbestände gespeichert.' : body.action === 'on' ? 'Züchter eingeschaltet; Gehege wird erneut geprüft.' : 'Züchter ausgeschaltet.';
     }
   } catch (error) {
     byId('breeder-feedback').textContent = error.message;
@@ -919,11 +929,20 @@ async function breederAction (body) {
 }
 byId('breeder-inspect').onclick = () => breederAction({action:'inspect'});
 byId('breeder-confirm').onclick = () => breederPreview && breederAction({action:'confirm', id:breederPreview.id});
-byId('breeder-cows').onchange = event => breederAction({action:event.target.checked ? 'on' : 'off'});
-byId('breeder-minimum').onchange = event => {
-  if (!event.target.reportValidity()) return;
-  return breederAction({action:'settings', minimum:Number(event.target.value)});
-};
+function breederSettings () {
+  const animals = {};
+  for (const [species, [id]] of Object.entries(breederAnimals)) {
+    const minimum = byId(breederMinimumId(species));
+    if (!minimum.reportValidity()) return;
+    animals[species] = {enabled:byId('breeder-' + id).checked, minimum:Number(minimum.value)};
+  }
+  return breederAction({action:'settings', animals});
+}
+for (const [species, [id]] of Object.entries(breederAnimals)) {
+  byId('breeder-' + id).onchange = breederSettings;
+  byId(breederMinimumId(species)).onchange = breederSettings;
+}
+byId('breeder-toggle').onclick = () => breederAction({action:breederState?.enabled ? 'off' : 'on'});
 let cookState = null;
 function renderCook () {
   const job = cookState;

@@ -173,13 +173,34 @@
 <p id="breeder-preview-text"></p>
 <div class="actions"><button id="breeder-confirm" type="button">Dieses Gehege bestätigen</button></div>
 </div>
-<div class="breeder-cow-row">
-<label class="farm-switch"><span>Kühe</span><input id="breeder-cows" type="checkbox" role="switch"><span class="switch-track" aria-hidden="true"></span></label>
-<label class="breeder-minimum" for="breeder-minimum">Mindestbestand <input id="breeder-minimum" type="number" min="2" max="10000" step="1" value="4"></label>
+<div class="breeder-animal-row">
+<label class="farm-switch"><span>Kühe</span><input id="breeder-cows" aria-describedby="breeder-cows-food" type="checkbox" role="switch"><span class="switch-track" aria-hidden="true"></span></label>
+<label class="breeder-minimum" for="breeder-minimum">Mindestbestand <input id="breeder-minimum" aria-label="Mindestbestand Kühe" type="number" min="2" max="10000" step="1" value="4"></label>
+<small id="breeder-cows-food" class="hint">Futter: Weizen</small>
+<span id="breeder-cows-stock" class="hint"></span>
 </div>
+<div class="breeder-animal-row">
+<label class="farm-switch"><span>Hühner</span><input id="breeder-chickens" aria-describedby="breeder-chickens-food" type="checkbox" role="switch"><span class="switch-track" aria-hidden="true"></span></label>
+<label class="breeder-minimum" for="breeder-chickens-minimum">Mindestbestand <input id="breeder-chickens-minimum" aria-label="Mindestbestand Hühner" type="number" min="2" max="10000" step="1" value="4"></label>
+<small id="breeder-chickens-food" class="hint">Futter: Weizen-, Rote-Bete-, Melonen-, Kürbis-, Fackelliliensamen oder Kannenpflanzenkapseln</small>
+<span id="breeder-chickens-stock" class="hint"></span>
+</div>
+<div class="breeder-animal-row">
+<label class="farm-switch"><span>Schweine</span><input id="breeder-pigs" aria-describedby="breeder-pigs-food" type="checkbox" role="switch"><span class="switch-track" aria-hidden="true"></span></label>
+<label class="breeder-minimum" for="breeder-pigs-minimum">Mindestbestand <input id="breeder-pigs-minimum" aria-label="Mindestbestand Schweine" type="number" min="2" max="10000" step="1" value="4"></label>
+<small id="breeder-pigs-food" class="hint">Futter: Karotten, Kartoffeln oder Rote Bete</small>
+<span id="breeder-pigs-stock" class="hint"></span>
+</div>
+<div class="breeder-animal-row">
+<label class="farm-switch"><span>Schafe</span><input id="breeder-sheep" aria-describedby="breeder-sheep-food" type="checkbox" role="switch"><span class="switch-track" aria-hidden="true"></span></label>
+<label class="breeder-minimum" for="breeder-sheep-minimum">Mindestbestand <input id="breeder-sheep-minimum" aria-label="Mindestbestand Schafe" type="number" min="2" max="10000" step="1" value="4"></label>
+<small id="breeder-sheep-food" class="hint">Futter: Weizen</small>
+<span id="breeder-sheep-stock" class="hint"></span>
+</div>
+<div class="actions"><button id="breeder-toggle" class="primary" type="button">Züchter starten</button></div>
 <p id="breeder-status" role="status">Züchter ist aus.</p>
 <p id="breeder-feedback" role="status"></p>
-<p class="hint">Wenn möglich zuerst züchten, dann erwachsenen Überschuss schlachten – auch ohne Weizen. Kälber zählen mit. Benannte und angebundene Tiere dürfen züchten, werden aber weder mitgezählt noch getötet. Weizen und Drops nutzen erreichbare Gehegetruhen. Schwert bevorzugt, sonst leere Hand.</p>
+<p class="hint">Wenn möglich zuerst züchten, dann erwachsenen Überschuss schlachten – auch ohne Futter. Jungtiere zählen je Tierart mit. Benannte und angebundene Tiere dürfen züchten, werden aber weder mitgezählt noch getötet. Futter und Drops nutzen erreichbare Gehegetruhen. Fleisch, Leder, Federn, Eier und alle Wollfarben werden gesammelt. Kein Scheren oder Eierausbrüten. Schwert bevorzugt, sonst leere Hand.</p>
 </details>
 <details class="panel" id="cook-panel" open>
 <summary><h2>Koch</h2></summary>

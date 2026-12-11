@@ -265,8 +265,8 @@ test('map markers select underground hits, survive map refresh and discard obsol
       }
       if (url === '/api/breeder') {
         const body=JSON.parse(options.body)
-        if(body.action==='inspect')return {ok:true,json:async()=>({preview:{id:'pen-preview',anchor:{x:.5,y:68,z:.5,dimension:0},columns:[[0,0],[1,0]],cows:6,counted:4}})}
-        state.breeder={...state.breeder,...(body.action==='settings'?{minimum:body.minimum}:body.action==='on'?{enabled:true}:body.action==='off'?{enabled:false}:{anchor:{x:.5,y:68,z:.5,dimension:0}})}
+        if(body.action==='inspect')return {ok:true,json:async()=>({preview:{id:'pen-preview',anchor:{x:.5,y:68,z:.5,dimension:0},columns:[[0,0],[1,0]],animals:{...state.breeder.animals,cow:{...state.breeder.animals.cow,counted:4,protected:2}}}})}
+        state.breeder={...state.breeder,...(body.action==='settings'?{animals:Object.fromEntries(Object.entries(body.animals).map(([species,value])=>[species,{...state.breeder.animals[species],...value}]))}:body.action==='on'?{enabled:true}:body.action==='off'?{enabled:false}:{anchor:{x:.5,y:68,z:.5,dimension:0}})}
         return {ok:true,json:async()=>({breeder:state.breeder})}
       }
       if (url === '/api/inventory' && options?.method === 'POST') {
@@ -591,9 +591,9 @@ test('map markers select underground hits, survive map refresh and discard obsol
   await publish()
   assert.match(byId('collector-status').textContent, /Basis.*wheat/ )
   assert.match(byId('collector-status').textContent, /Zuletzt: Collector-Runde: 3 wheat gesammelt\./)
-  state.breeder={enabled:false,minimum:4,anchor:null,counted:4,calves:2,protected:2,activity:'Aus',lastSummary:null}
+  state.breeder={enabled:false,animals:Object.fromEntries(['cow','chicken','pig','sheep'].map(species=>[species,{enabled:species==='cow',minimum:4,counted:0,babies:0,protected:0}])),anchor:null,activity:'Aus',lastSummary:null}
   await publish()
-  assert.equal(byId('breeder-cows').disabled,true)
+  assert.equal(byId('breeder-toggle').disabled,true)
   const navBeforeBreeder=requests.filter(r=>r.url==='/api/navigate').length
   await byId('breeder-inspect').onclick()
   assert.equal(byId('breeder-preview').hidden,false)
@@ -604,10 +604,25 @@ test('map markers select underground hits, survive map refresh and discard obsol
   assert.equal(byId('breeder-cows').disabled,false)
   byId('breeder-minimum').value='6'
   await byId('breeder-minimum').onchange({target:byId('breeder-minimum')})
-  assert.equal(state.breeder.minimum,6)
+  assert.equal(state.breeder.animals.cow.minimum,6)
   byId('breeder-cows').checked=true
   await byId('breeder-cows').onchange({target:byId('breeder-cows')})
+  assert.equal(state.breeder.enabled,false,'species switches select animals without starting the job')
+  for(const id of ['chickens','pigs','sheep']){
+    byId('breeder-'+id).checked=true
+    await byId('breeder-'+id).onchange()
+    byId('breeder-'+id+'-minimum').value='8'
+    await byId('breeder-'+id+'-minimum').onchange()
+  }
+  for(const species of ['chicken','pig','sheep']){
+    assert.equal(state.breeder.animals[species].enabled,true)
+    assert.equal(state.breeder.animals[species].minimum,8)
+  }
+  await byId('breeder-toggle').onclick()
   assert.equal(state.breeder.enabled,true)
+  await byId('breeder-toggle').onclick()
+  assert.equal(state.breeder.enabled,false)
+  assert.equal(state.breeder.animals.chicken.enabled,true,'stopping preserves species selection')
   assert.equal(requests.filter(r=>r.url==='/api/navigate').length,navBeforeBreeder,'enclosure preview never sends navigation')
   const navBeforeItems = requests.filter(r => r.url === '/api/navigate').length
   byId('items-tab').onclick()
@@ -782,4 +797,20 @@ test('cook HTTP validates requests, resolves anchors, excludes other jobs and ex
   await reader.cancel()
   assert.equal((await post({action:'off'})).status, 202)
   assert.equal(bot.cook.status().enabled, false)
+})
+
+
+test('breeder HTTP validates and exposes independent animal settings',async t=>{
+  const bot=new BotController(readConfig({BEDROCK_HOST:'localhost'}),()=>{throw new Error('test factory')})
+  const web=createWebServer(bot);t.after(()=>{bot.stop();web.close()})
+  web.server.listen(0,'127.0.0.1');await once(web.server,'listening')
+  const post=body=>fetch(`http://127.0.0.1:${web.server.address().port}/api/breeder`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
+  const animals={cow:{enabled:false,minimum:4},chicken:{enabled:true,minimum:2},pig:{enabled:true,minimum:6},sheep:{enabled:false,minimum:8}}
+  const response=await post({action:'settings',animals});assert.equal(response.status,202)
+  const status=(await response.json()).breeder
+  assert.equal(status.animals.chicken.minimum,2);assert.equal(status.animals.pig.enabled,true);assert.equal(status.enabled,false)
+  for(const body of [{action:'settings',animals:{}},{action:'settings',animals:{...animals,pig:{enabled:true,minimum:1}}},{action:'settings',animals,extra:true},{action:'on',animals},{action:'settings'}]){
+    assert.equal((await post(body)).status,400)
+  }
+  assert.equal(bot.breeder.status().animals.pig.minimum,6)
 })

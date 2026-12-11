@@ -22,20 +22,40 @@ type Host = {
   useChest (chest: Position, planner: ChestPlanner): Promise<ChestResult>; cancelChest (): void; publish (): void
 }
 type Wait = { done: () => boolean; until: number; each?: (send: Send) => void; resolve: (ok: boolean) => void; reject: (error: Error) => void }
-type Selection = { anchor: EnclosureAnchor | null; minimum: number; shape: string | null }
+const SPECIES = ['cow', 'chicken', 'pig', 'sheep'] as const
+type Species = typeof SPECIES[number]
+type AnimalSettings = Record<Species, { enabled: boolean; minimum: number }>
+const defaults = (): AnimalSettings => ({ cow: { enabled: true, minimum: 4 }, chicken: { enabled: false, minimum: 4 }, pig: { enabled: false, minimum: 4 }, sheep: { enabled: false, minimum: 4 } })
+const WOOL = ['white', 'orange', 'magenta', 'light_blue', 'yellow', 'lime', 'pink', 'gray', 'light_gray', 'cyan', 'purple', 'blue', 'brown', 'green', 'red', 'black'].map(color => color + '_wool')
+const ANIMALS: Record<Species, { label: string; food: string[]; meat: string[]; drops: string[] }> = {
+  cow: { label: 'Kühe', food: ['wheat'], meat: ['beef', 'cooked_beef'], drops: ['leather'] },
+  chicken: { label: 'Hühner', food: ['wheat_seeds', 'beetroot_seeds', 'melon_seeds', 'pumpkin_seeds', 'pitcher_pod', 'torchflower_seeds'], meat: ['chicken', 'cooked_chicken'], drops: ['feather', 'egg', 'brown_egg', 'blue_egg'] },
+  pig: { label: 'Schweine', food: ['carrot', 'beetroot', 'potato'], meat: ['porkchop', 'cooked_porkchop'], drops: [] },
+  sheep: { label: 'Schafe', food: ['wheat'], meat: ['mutton', 'cooked_mutton'], drops: ['wool', ...WOOL] }
+}
+type Selection = { anchor: EnclosureAnchor | null; minimum: number; shape: string | null; animals?: AnimalSettings }
 type Preview = { id: string; anchor: EnclosureAnchor; session: number; revision: number; area: EnclosureArea }
 class Cancelled extends Error {}
 export const protectedAnimal = (e: Entity) => !!e.name.trim() || e.flags.has('leashed') || (e.leashHolder !== undefined && e.leashHolder !== '-1')
 export const countableCow = (e: Entity) => e.type === 'cow' && e.flagsKnown === true && (e.health === undefined || e.health > 0) && !protectedAnimal(e)
-const aliveCow = (e: Entity) => e.type === 'cow' && e.flagsKnown === true && (e.health === undefined || e.health > 0)
+const aliveAnimal = (e: Entity, species: Species) => e.type === species && e.flagsKnown === true && (e.health === undefined || e.health > 0)
+const countableAnimal = (e: Entity) => !protectedAnimal(e)
 const count = (slots: (Slot | null)[], name: string) => slots.reduce((n, slot) => n + (slot && shortName(slot.name) === name ? slot.count : 0), 0)
-const DROPS = ['beef', 'cooked_beef', 'leather']
 const distance = (a: Position, b: Position) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z)
 const isColumnCentre = (p: Position) => Number.isInteger(p.x - .5) && Number.isInteger(p.z - .5)
 const shapeOf = (area: EnclosureArea) => createHash('sha256').update(area.points.map(p => `${Math.round(p.x * 4)}:${Math.round(p.y * 16)}:${Math.round(p.z * 4)}`).sort().join(';')).digest('hex')
 
+function validateAnimals (input: unknown): asserts input is AnimalSettings {
+  if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length !== SPECIES.length || SPECIES.some(species => {
+    const value = (input as AnimalSettings)[species]
+    return !value || typeof value !== 'object' || Object.keys(value).some(key => !['enabled', 'minimum'].includes(key)) ||
+      typeof value.enabled !== 'boolean' || !Number.isInteger(value.minimum) || value.minimum < 2 || value.minimum > 10000
+  })) throw new WorldError('Ungültige Tierauswahl oder Mindestbestand (2–10000).')
+}
+
 function validate (input: unknown): asserts input is Selection {
   const s = input as Selection
+  if (s?.animals !== undefined) validateAnimals(s.animals)
   if (!s || typeof s !== 'object' || !Number.isInteger(s.minimum) || s.minimum < 2 || s.minimum > 10000 ||
     (s.anchor === null ? s.shape !== null : typeof s.shape !== 'string' || !/^[a-f0-9]{64}$/.test(s.shape)) ||
     (s.anchor !== null && (!s.anchor || ![s.anchor.x, s.anchor.y, s.anchor.z].every(n => Number.isFinite(n) && Math.abs(n) <= 30000000) ||
@@ -47,7 +67,10 @@ export class Breeder implements ModeJob {
   onReport: (text: string) => void = text => console.log('[breeder] ' + text)
   private file?: string
   private selection: Selection | null = null
-  private minimum = 4
+  private animals = defaults()
+  private get minimum () { return this.animals.cow.minimum }
+  private get drops () { return SPECIES.filter(species => this.animals[species].enabled).flatMap(species => [...ANIMALS[species].meat, ...ANIMALS[species].drops]) }
+  private foodCount (species: Species) { return ANIMALS[species].food.reduce((n, name) => n + count(this.host.state.inventory.slotList(), name), 0) }
   private enabled = false
   private activity = 'Aus'
   private summary: string | null = null
@@ -82,21 +105,28 @@ export class Breeder implements ModeJob {
 
   loadSettings (file: string) {
     this.file = file
-    try { const saved: unknown = JSON.parse(readFileSync(file, 'utf8')); validate(saved); this.selection = saved; this.minimum = saved.minimum }
+    try { const saved: unknown = JSON.parse(readFileSync(file, 'utf8')); validate(saved); this.selection = saved; this.animals = saved.animals ?? { ...defaults(), cow: { enabled: true, minimum: saved.minimum } } }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
   }
   private save (selection: Selection) {
+    selection = { ...selection, animals: selection.animals ?? structuredClone(this.animals) }
     validate(selection)
     if (this.file) {
       mkdirSync(path.dirname(this.file), { recursive: true })
       const tmp = this.file + '.' + randomUUID() + '.tmp'
       writeFileSync(tmp, JSON.stringify(selection), 'utf8'); renameSync(tmp, this.file)
     }
-    this.selection = { anchor: selection.anchor && { ...selection.anchor }, minimum: selection.minimum, shape: selection.shape }; this.minimum = selection.minimum
+    this.selection = { anchor: selection.anchor && { ...selection.anchor }, minimum: selection.minimum, shape: selection.shape, animals: structuredClone(selection.animals ?? this.animals) }; this.animals = structuredClone(this.selection.animals!)
   }
-  configure (minimum: unknown) {
-    if (!Number.isInteger(minimum) || (minimum as number) < 2 || (minimum as number) > 10000) throw new WorldError('Mindestbestand muss eine ganze Zahl von 2 bis 10000 sein.')
-    this.save({ anchor: this.selection?.anchor ?? null, minimum: minimum as number, shape: this.selection?.shape ?? null })
+  configure (minimum?: unknown, animals?: unknown) {
+    if (minimum === undefined && animals === undefined) throw new WorldError('Züchtereinstellungen fehlen.')
+    const next = structuredClone(this.animals)
+    if (minimum !== undefined) {
+      if (!Number.isInteger(minimum) || (minimum as number) < 2 || (minimum as number) > 10000) throw new WorldError('Mindestbestand muss eine ganze Zahl von 2 bis 10000 sein.')
+      next.cow.minimum = minimum as number
+    }
+    if (animals !== undefined) { validateAnimals(animals); Object.assign(next, structuredClone(animals)) }
+    this.save({ anchor: this.selection?.anchor ?? null, minimum: next.cow.minimum, shape: this.selection?.shape ?? null, animals: next })
     this.cancel(); this.host.publish()
   }
 
@@ -113,7 +143,7 @@ export class Breeder implements ModeJob {
   private previewStatus () {
     const p = this.preview!
     const columns = [...new Set(p.area.points.map(p => `${Math.floor(p.x)}:${Math.floor(p.z)}`))].map(s => s.split(':').map(Number))
-    return { id: p.id, anchor: { ...p.anchor }, columns, cows: this.cows(p.area).length, counted: this.cows(p.area).filter(([, e]) => countableCow(e)).length }
+    return { id: p.id, anchor: { ...p.anchor }, columns, cows: this.animalsInArea('cow', p.area).length, counted: this.animalsInArea('cow', p.area).filter(([, e]) => countableAnimal(e)).length, animals: Object.fromEntries(SPECIES.map(species => [species, this.animalStatus(species, p.area)])) }
   }
   confirm (id: unknown) {
     const p = this.preview; const state = this.host.state
@@ -123,6 +153,7 @@ export class Breeder implements ModeJob {
     this.area = p.area; this.checkedRevision = p.revision; this.checkedSession = p.session; this.preview = null; this.host.publish()
   }
   start (): string | null {
+    if (!SPECIES.some(species => this.animals[species].enabled)) return 'Zuerst mindestens eine Tierart auswählen.'
     if (this.host.busy?.()) return 'Andere Inventaraktion zuerst beenden.'
     if (!this.selection?.anchor) return 'Zuerst ein Gehege übernehmen und bestätigen.'
     if (this.host.state.status !== 'spawned' || !this.host.state.position) return 'Bot ist nicht verbunden.'
@@ -163,9 +194,9 @@ export class Breeder implements ModeJob {
     if (event === 'death_animation' || event === '3') { const e = this.host.state.entities.get(id); if (e) e.health = 0 }
   }
   status () {
-    const cows = this.area ? this.cows() : []
-    const counted = cows.filter(([, e]) => countableCow(e))
-    return { enabled: this.enabled, minimum: this.minimum, anchor: this.selection?.anchor ? { ...this.selection.anchor } : null, radius: this.radius,
+    const cows = this.area ? this.animalsInArea('cow') : []
+    const counted = cows.filter(([, e]) => countableAnimal(e))
+    return { enabled: this.enabled, minimum: this.minimum, animals: Object.fromEntries(SPECIES.map(species => [species, this.animalStatus(species)])), anchor: this.selection?.anchor ? { ...this.selection.anchor } : null, radius: this.radius,
       activity: !this.enabled ? 'Aus' : this.suspended.has('sleep') ? 'Pausiert (Schlafen)' : this.suspended.has('command') ? 'Pausiert (Chat-Befehl)' : this.activity,
       pausedUntil: this.enabled && this.suspended.has('command') ? this.host.holdUntil?.() ?? null : null,
       counted: counted.length, calves: counted.filter(([, e]) => e.flags.has('baby')).length, protected: cows.filter(([, e]) => protectedAnimal(e)).length,
@@ -240,7 +271,12 @@ export class Breeder implements ModeJob {
     return this.enabled && !this.paused && state.status === 'spawned' && p && this.area && this.checkedRevision === state.worldRevision && this.checkedSession === state.worldSession &&
       this.selection?.anchor?.dimension === dimensionId(state.dimension) && this.area.contains({ ...p, y: p.y - EYE_HEIGHT })
   }
-  private cows (area = this.area!) { return [...this.host.state.entities].filter(([, e]) => aliveCow(e) && area.contains(e.position)) }
+  private animalsInArea (species: Species, area = this.area!) { return [...this.host.state.entities].filter(([, e]) => aliveAnimal(e, species) && area.contains(e.position)) }
+  private animalStatus (species: Species, area = this.area) {
+    const animals = area ? this.animalsInArea(species, area) : []
+    const counted = animals.filter(([, e]) => countableAnimal(e))
+    return { ...this.animals[species], counted: counted.length, babies: counted.filter(([, e]) => e.flags.has('baby')).length, protected: animals.filter(([, e]) => protectedAnimal(e)).length }
+  }
   private setActivity (text: string) { if (text !== this.activity) { this.activity = text; this.host.publish() } }
   private cancel () {
     const wasRunning = this.running
@@ -301,10 +337,10 @@ export class Breeder implements ModeJob {
     return false
   }
 
-  private async hold (kind: 'wheat' | 'weapon', look: Position): Promise<number | null> {
+  private async hold (kind: 'food' | 'weapon', look: Position, species: Species): Promise<number | null> {
     const token = this.token
     const inventory = this.host.state.inventory; let slots = inventory.slotList()
-    let from = kind === 'wheat' ? slots.findIndex(slot => slot && shortName(slot.name) === 'wheat') : -1
+    let from = kind === 'food' ? slots.findIndex(slot => slot && ANIMALS[species].food.includes(shortName(slot.name))) : -1
     if (kind === 'weapon') {
       const swords = ['netherite_sword', 'diamond_sword', 'iron_sword', 'stone_sword', 'copper_sword', 'golden_sword', 'wooden_sword']
       for (const name of swords) { from = slots.findIndex(slot => slot && shortName(slot.name) === name); if (from >= 0) break }
@@ -330,16 +366,18 @@ export class Breeder implements ModeJob {
       await this.ticks(500, () => this.window === null)
       slots = inventory.slotList()
     }
-    if (kind === 'wheat' && shortName(slots[selected]?.name ?? '') !== 'wheat') return null
+    if (kind === 'food' && !ANIMALS[species].food.includes(shortName(slots[selected]?.name ?? ''))) return null
     await this.act(send => send('mob_equipment', { runtime_entity_id: this.host.entityId(), item: inventory.packetItem(selected), slot: selected, selected_slot: selected, window_id: 'inventory' }))
     await this.ticks(250, () => false, send => this.host.navigator.lookAt(send, look))
     return selected
   }
 
-  private async chests (get: boolean, needed = 0) {
+  private async chests (get: boolean, needed = 0, species: Species = 'cow') {
     if (!this.running || !this.safe()) throw new Cancelled()
     const state = this.host.state
-    if (!get && !state.inventory.slotList().some(s => s && DROPS.includes(shortName(s.name)))) return
+    const drops = this.drops
+    if (!get && !state.inventory.slotList().some(s => s && drops.includes(shortName(s.name)))) return
+    const token = this.token
     const result = await this.external(state.searchBlocks(CHEST_IDS, 100, state.position!))
     const inside = (c: Position) => this.area!.contains({ x: c.x + .5, y: c.y + .875, z: c.z + .5 }, .25)
     const candidates = result.hits.filter(c => inside(c) && !result.hits.some(other => other.y === c.y && Math.abs(other.x - c.x) + Math.abs(other.z - c.z) === 1 && !inside(other)))
@@ -349,15 +387,15 @@ export class Breeder implements ModeJob {
         .sort((a, b) => distance(a, state.position!) - distance(b, state.position!))
       if (!stands.length || !await this.walk(stands[0])) continue
       const planner: ChestPlanner = (inventory, window) => {
-        if (!this.safe()) return { stop: 'done' }
+        if (token !== this.token || !this.safe()) return { stop: 'done' }
         const own = inventory.slotList()
         if (get) {
-          const left = needed - count(own, 'wheat')
+          const left = needed - this.foodCount(species)
           if (left <= 0) return { stop: 'done' }
-          const name = window.slots.find(slot => slot && shortName(slot.name) === 'wheat')?.name
+          const name = window.slots.find(slot => slot && ANIMALS[species].food.includes(shortName(slot.name)))?.name
           return name ? nextTransfer(window.slots, () => CHEST_CONTAINER, own, playerContainer, name, left) : { stop: 'source_empty' }
         }
-        for (const name of DROPS) {
+        for (const name of drops) {
           const full = own.find(slot => slot && shortName(slot.name) === name)?.name
           if (!full) continue
           const step = nextTransfer(own, playerContainer, window.slots, () => CHEST_CONTAINER, full, Infinity)
@@ -367,7 +405,7 @@ export class Breeder implements ModeJob {
       }
       this.chestOpen = true
       try { await this.external(this.host.useChest(chest, planner)) } finally { this.chestOpen = false }
-      if (get ? count(state.inventory.slotList(), 'wheat') >= needed : !state.inventory.slotList().some(s => s && DROPS.includes(shortName(s.name)))) break
+      if (get ? this.foodCount(species) >= needed : !state.inventory.slotList().some(s => s && drops.includes(shortName(s.name)))) break
     }
   }
 
@@ -375,13 +413,14 @@ export class Breeder implements ModeJob {
     this.setActivity('Sammelt Drops')
     const skipped = new Set<string>()
     const state = this.host.state
+    const drops = this.drops
     for (let i = 0; i < 30; i++) {
-      const drop = nearestDrop(state, (id, item) => !skipped.has(id) && DROPS.includes(shortName(item.name)) && this.area!.contains(item.position, 1))
+      const drop = nearestDrop(state, (id, item) => !skipped.has(id) && drops.includes(shortName(item.name)) && this.area!.contains(item.position, 1))
       if (!drop) return
       const [id, original] = drop
       const current = () => {
         const item = state.items.get(id)
-        return item?.uniqueId === original.uniqueId && DROPS.includes(shortName(item.name)) && this.area!.contains(item.position, 1) ? item : null
+        return item?.uniqueId === original.uniqueId && drops.includes(shortName(item.name)) && this.area!.contains(item.position, 1) ? item : null
       }
       const blocked = new Set<string>()
       for (let attempt = 0; attempt < 3; attempt++) {
@@ -416,45 +455,49 @@ export class Breeder implements ModeJob {
     }
   }
 
-  private dropSpace () {
+  private dropSpace (species: Species, target: Entity) {
     const slots = this.host.state.inventory.slotList()
     const free = slots.filter(s => s === null).length
     const needsSlot = (name: string) => slots.reduce((n, s) => n + (s && shortName(s.name) === name ? stackSize(s.name) - s.count : 0), 0) >= 8 ? 0 : 1
-    return free >= Math.max(needsSlot('beef'), needsSlot('cooked_beef')) + needsSlot('leather')
+    let extra = species === 'cow' ? ['leather'] : species === 'chicken' ? ['feather'] : []
+    if (species === 'sheep' && !target.flags.has('sheared')) {
+      extra = Number.isInteger(target.color) && WOOL[target.color!] ? [WOOL[target.color!]] : WOOL
+    }
+    return free >= Math.max(...ANIMALS[species].meat.map(needsSlot)) + (extra.length ? Math.max(...extra.map(needsSlot)) : 0)
   }
 
-  private async breed () {
+  private async breed (species: Species) {
     const state = this.host.state
-    const adults = this.cows().filter(([, e]) => !e.flags.has('baby') && !e.flags.has('inlove') && (this.cooldown.get(e.uniqueId) ?? 0) <= this.host.now())
-    if (adults.length < 2) { this.setActivity('Wartet auf erwachsene, zuchtbereite Kühe'); return 0 }
+    const adults = this.animalsInArea(species).filter(([, e]) => !e.flags.has('baby') && !e.flags.has('inlove') && (this.cooldown.get(e.uniqueId) ?? 0) <= this.host.now())
+    if (adults.length < 2) { this.setActivity('Wartet auf erwachsene, zuchtbereite ' + ANIMALS[species].label); return 0 }
     const needed = Math.min(2304, adults.length - adults.length % 2)
-    if (count(state.inventory.slotList(), 'wheat') < needed) { this.setActivity('Sucht Weizen in Gehegetruhen'); await this.chests(true, needed) }
-    if (count(state.inventory.slotList(), 'wheat') < 2) { this.setActivity('Zucht pausiert: Kein Weizen für ein Kuhpaar'); return 0 }
-    const before = new Set([...state.entities.values()].filter(e => e.type === 'cow').map(e => e.uniqueId))
+    if (this.foodCount(species) < needed) { this.setActivity('Sucht Futter für ' + ANIMALS[species].label + ' in Gehegetruhen'); await this.chests(true, needed, species) }
+    if (this.foodCount(species) < 2) { this.setActivity('Zucht pausiert: Kein Futter für ein Paar ' + ANIMALS[species].label); return 0 }
+    const before = new Set([...state.entities.values()].filter(e => e.type === species).map(e => e.uniqueId))
     const fed: Entity[] = []
-    this.setActivity('Züchtet Kühe')
+    this.setActivity('Züchtet ' + ANIMALS[species].label)
     // Pair nearby adults first, so distant cows are never fed as unrelated single animals.
     const remaining = [...adults]
-    while (remaining.length >= 2 && count(state.inventory.slotList(), 'wheat') >= 2) {
+    while (remaining.length >= 2 && this.foodCount(species) >= 2) {
       const first = remaining.shift()!
       const partner = remaining.findIndex(([, e]) => distance(e.position, first[1].position) <= 6)
       if (partner < 0) continue
       const second = remaining.splice(partner, 1)[0]
       for (const [id, original] of [first, second]) {
         const current = state.entities.get(id)
-        if (current !== original || !aliveCow(current) || current.flags.has('baby') || !this.area!.contains(current.position) || !await this.approach(current)) continue
-        const slot = await this.hold('wheat', this.point(current))
+        if (current !== original || !aliveAnimal(current, species) || current.flags.has('baby') || !this.area!.contains(current.position) || !await this.approach(current)) continue
+        const slot = await this.hold('food', this.point(current), species)
         if (slot === null || !this.reachable(current)) continue
-        const amount = count(state.inventory.slotList(), 'wheat'); const at = this.host.now()
+        const amount = this.foodCount(species); const at = this.host.now()
         await this.act(send => {
           if (state.entities.get(id) !== current || current.flags.has('baby') || !this.area!.contains(current.position) || !this.reachable(current)) return
           this.host.navigator.interactEntity(send, id, this.point(current), 'interact', slot)
         })
-        const accepted = await this.ticks(2500, () => count(state.inventory.slotList(), 'wheat') < amount && (current.flags.has('inlove') || (this.love.get(id) ?? -1) >= at))
+        const accepted = await this.ticks(2500, () => this.foodCount(species) < amount && (current.flags.has('inlove') || (this.love.get(id) ?? -1) >= at))
         if (accepted) { fed.push(current); this.cooldown.set(current.uniqueId, this.host.now() + 300000) }
       }
     }
-    const newborns = () => this.cows().filter(([, e]) => e.flags.has('baby') && !before.has(e.uniqueId) && fed.filter(parent => distance(parent.position, e.position) <= 6).length >= 2)
+    const newborns = () => this.animalsInArea(species).filter(([, e]) => e.flags.has('baby') && !before.has(e.uniqueId) && fed.filter(parent => distance(parent.position, e.position) <= 6).length >= 2)
     if (fed.length >= 2) await this.ticks(15000, () => newborns().length >= Math.floor(fed.length / 2))
     if (fed.length < 2 || newborns().length === 0) {
       this.setActivity('Kein Nachwuchs bestätigt; prüft Bestand'); return 0
@@ -463,38 +506,46 @@ export class Breeder implements ModeJob {
   }
 
   private async round () {
-    const state = this.host.state
     await this.collect()
     this.setActivity('Lagert Drops ein'); await this.chests(false)
-    const born = await this.breed()
+    for (const species of SPECIES) {
+      if (this.animals[species].enabled) await this.speciesRound(species)
+    }
+    if (!SPECIES.some(species => this.animals[species].enabled)) this.setActivity('Wartet auf Tierauswahl')
+  }
+
+  private async speciesRound (species: Species) {
+    const state = this.host.state
+    const minimum = this.animals[species].minimum
+    const born = await this.breed(species)
     this.born += born
-    const stock = this.cows().filter(([, e]) => countableCow(e))
-    if (born === 0 && (stock.length <= this.minimum || !stock.some(([, e]) => !e.flags.has('baby')))) {
+    const stock = this.animalsInArea(species).filter(([, e]) => countableAnimal(e))
+    if (born === 0 && (stock.length <= minimum || !stock.some(([, e]) => !e.flags.has('baby')))) {
       if (this.born || this.killed()) this.report()
       return
     }
     this.setActivity('Reduziert erwachsenen Überschuss')
     const skipped = new Set<string>()
     for (let tries = 0; tries < 200; tries++) {
-      const cows = this.cows().filter(([, e]) => countableCow(e))
-      if (cows.length <= this.minimum) break
+      const cows = this.animalsInArea(species).filter(([, e]) => countableAnimal(e))
+      if (cows.length <= minimum) break
       const target = cows.find(([, e]) => !e.flags.has('baby') && !skipped.has(e.uniqueId))
       if (!target) break
-      if (!this.dropSpace()) {
+      if (!this.dropSpace(species, target[1])) {
         await this.collect(); this.setActivity('Schafft Platz für Drops'); await this.chests(false)
-        if (!this.dropSpace()) { this.setActivity('Pausiert: Inventar voll, kein Ablageplatz'); return }
+        if (!this.dropSpace(species, target[1])) { this.setActivity('Pausiert: Inventar voll, kein Ablageplatz'); return }
       }
       const [id, e] = target
       if (!await this.approach(e)) { skipped.add(e.uniqueId); continue }
       const deadline = this.host.now() + 45000
       while (this.host.now() < deadline) {
-        if (state.entities.get(id) !== e || !aliveCow(e) || e.flags.has('baby') || protectedAnimal(e) || !this.area!.contains(e.position) || this.cows().filter(([, c]) => countableCow(c)).length <= this.minimum) break
+        if (state.entities.get(id) !== e || !aliveAnimal(e, species) || e.flags.has('baby') || protectedAnimal(e) || !this.area!.contains(e.position) || this.animalsInArea(species).filter(([, c]) => countableAnimal(c)).length <= minimum) break
         if (!await this.approach(e)) break
-        const slot = await this.hold('weapon', this.point(e))
+        const slot = await this.hold('weapon', this.point(e), species)
         if (slot === null) break
         await this.act(send => {
-          if (state.entities.get(id) !== e || !aliveCow(e) || e.flags.has('baby') || protectedAnimal(e) || !this.area!.contains(e.position) ||
-            this.cows().filter(([, c]) => countableCow(c)).length <= this.minimum || !this.reachable(e)) return
+          if (state.entities.get(id) !== e || !aliveAnimal(e, species) || e.flags.has('baby') || protectedAnimal(e) || !this.area!.contains(e.position) ||
+            this.animalsInArea(species).filter(([, c]) => countableAnimal(c)).length <= minimum || !this.reachable(e)) return
           this.host.navigator.interactEntity(send, id, this.point(e), 'attack', slot)
           this.victims.add(e)
         })
@@ -510,7 +561,7 @@ export class Breeder implements ModeJob {
 
   private report () {
     const killed = this.killed()
-    this.summary = this.born ? `${this.born} Kälber bestätigt, ${killed} Erwachsene geschlachtet.` : `${killed} überzählige Erwachsene geschlachtet.`
+    this.summary = this.born ? `${this.born} ${SPECIES.some(species => species !== 'cow' && this.animals[species].enabled) ? 'Jungtiere' : 'Kälber'} bestätigt, ${killed} Erwachsene geschlachtet.` : `${killed} überzählige Erwachsene geschlachtet.`
     this.born = 0; this.victims.clear()
     this.onReport(this.summary); this.setActivity('Wartet auf nächste Zuchtrunde')
   }
