@@ -9,7 +9,7 @@ import type { NavArchive } from './nav-archive.js'
 import { POI_ICONS, type PlaceStore } from './places.js'
 import { mapPerformancePanel, mapRuntimeMetrics } from './map-performance.js'
 import { SKIN_PNG_MAX, type SkinStore } from './skin.js'
-import { readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { createReadStream } from 'node:fs'
 import { createViewerStream } from './viewer-stream.js'
 import { bundledAssetFiles, type ViewerAssets } from './viewer-assets.js'
@@ -241,6 +241,20 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
       void bot.state.surfaceMap(abort.signal)
         .then(result => reply(200, result))
         .catch(error => reply(error instanceof WorldError ? error.status : 500, { error: error instanceof WorldError ? error.message : 'Map failed' }))
+    } else if (request.method === 'GET' && /^\/neu(\/|$)/.test(request.url?.split('?')[0] || '')) {
+      const url = request.url!.split('?')[0]
+      const file = neuFiles.get(url === '/neu' ? '/neu/' : url)
+      if (!file) return reply(404, { error: 'Not found' })
+      // Vite's hashed assets never change under their name; everything else is revalidated.
+      response.writeHead(200, {
+        'Content-Type': NEU_TYPES[path.extname(file)],
+        'Cache-Control': url.startsWith('/neu/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache',
+        ...(file.endsWith('.html') ? { 'Content-Security-Policy': "default-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'" } : {})
+      })
+      const stream = createReadStream(file)
+      stream.on('error', () => response.destroy())
+      response.once('close', () => stream.destroy())
+      stream.pipe(response)
     } else if (request.method === 'GET' && ['/', '/?measure=1'].includes(request.url || '')) {
       response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; worker-src 'self'; img-src 'self' data:; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'" })
       const content = page.replace('const archiveEnabled = false;', `const archiveEnabled = ${Boolean(archive)};`)
@@ -250,6 +264,9 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
       response.end(request.url === '/?measure=1' ? content.replace('</html>', mapPerformancePanel + '</html>') : content)
     } else if (request.method === 'GET' && request.url === '/api/status') {
       reply(200, { ...bot.state.snapshot(), environment: bot.environment(), inventoryAction: bot.inventoryActions.status(), jobs: bot.jobs.snapshot(), sleep: bot.sleep.status(), farm: bot.farm.status(), lumberjack: bot.lumberjack.status(), collector: bot.collector.status(), cook: bot.cook.status(), breeder: bot.breeder.status() })
+    } else if (request.method === 'GET' && request.url === '/api/features') {
+      // Which optional stores this server was started with; the old UI gets the same flags patched into its page.
+      reply(200, { archive: Boolean(archive), nav: Boolean(archive && nav), places: Boolean(places), skin: Boolean(skins) })
     } else if (request.method === 'GET' && request.url === '/api/chat') {
       reply(200, bot.chatLog())
     } else if (request.method === 'GET' && request.url === '/api/inventory') {
@@ -562,3 +579,19 @@ const page = ui('index.html')
   .replace('<!-- ui:version -->', () => '@' + ui('version.txt').trim())
   .replace('<!-- ui:style -->', () => `<style>${ui('style.css')}</style>`)
   .replace('<!-- ui:script -->', () => `<script>${ui('app.js')}</script>`)
+
+/*
+ * The new UI (ui/, built by Vite into dist/ui-neu/) is served under /neu/.
+ * Only files listed once at startup are served, so request paths never reach the file system.
+ */
+const NEU_TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2' }
+const neuRoot = path.join(__dirname, 'ui-neu')
+const neuFiles = new Map<string, string>(existsSync(neuRoot)
+  ? readdirSync(neuRoot, { recursive: true, withFileTypes: true })
+    .filter(entry => entry.isFile() && Object.hasOwn(NEU_TYPES, path.extname(entry.name)))
+    .map(entry => {
+      const file = path.join(entry.parentPath, entry.name)
+      const route = '/neu/' + path.relative(neuRoot, file).split(path.sep).join('/')
+      return [route === '/neu/index.html' ? '/neu/' : route, file]
+    })
+  : [])

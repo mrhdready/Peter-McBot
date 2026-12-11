@@ -6,8 +6,11 @@ COPY patches ./patches
 RUN pnpm install --frozen-lockfile
 COPY tsconfig.json ./
 COPY src ./src
+COPY ui ./ui
 COPY scripts/bump-build.cjs scripts/build-viewer.cjs scripts/viewer-globals.js ./scripts/
 RUN pnpm build
+# Build tools (Vite, Tailwind, Vitest …) stay out of the runtime image; CI=true keeps pnpm from prompting.
+RUN CI=true pnpm prune --prod
 
 FROM node:24-bookworm-slim
 ENV NODE_ENV=production WEB_HOST=0.0.0.0

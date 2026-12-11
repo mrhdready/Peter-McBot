@@ -814,3 +814,37 @@ test('breeder HTTP validates and exposes independent animal settings',async t=>{
   }
   assert.equal(bot.breeder.status().animals.pig.minimum,6)
 })
+
+test('serves the new UI from dist/ui-neu under /neu with cache and CSP headers', async t => {
+  const bot = new BotController(readConfig({ BEDROCK_HOST: 'localhost' }), () => { throw new Error('test factory') })
+  const web = createWebServer(bot); t.after(() => { bot.stop(); web.close() })
+  web.server.listen(0, '127.0.0.1'); await once(web.server, 'listening')
+  const base = `http://127.0.0.1:${web.server.address().port}`
+  for (const route of ['/neu', '/neu/']) {
+    const page = await fetch(base + route)
+    assert.equal(page.status, 200)
+    assert.match(page.headers.get('content-type'), /^text\/html/)
+    assert.equal(page.headers.get('cache-control'), 'no-cache')
+    assert.match(page.headers.get('content-security-policy'), /default-src 'self'/)
+    const html = await page.text()
+    const script = html.match(/<script type="module"[^>]*src="(\/neu\/assets\/[^"]+\.js)"/)[1]
+    const asset = await fetch(base + script)
+    assert.equal(asset.status, 200)
+    assert.equal(asset.headers.get('content-type'), 'text/javascript')
+    assert.match(asset.headers.get('cache-control'), /immutable/)
+  }
+  for (const route of ['/neu/index.html', '/neu/assets/missing.js', '/neu/../package.json', '/neu/%2e%2e/web.js', '/neue']) {
+    assert.equal((await fetch(base + route)).status, 404, route)
+  }
+})
+
+test('GET /api/features reports the optional stores the server was started with', async t => {
+  const bot = new BotController(readConfig({ BEDROCK_HOST: 'localhost' }), () => { throw new Error('test factory') })
+  const plain = createWebServer(bot)
+  const full = createWebServer(bot, {}, {}, {}, undefined, {})
+  t.after(() => { bot.stop(); plain.close(); full.close() })
+  for (const web of [plain, full]) { web.server.listen(0, '127.0.0.1'); await once(web.server, 'listening') }
+  const features = web => fetch(`http://127.0.0.1:${web.server.address().port}/api/features`).then(r => r.json())
+  assert.deepEqual(await features(plain), { archive: false, nav: false, places: false, skin: false })
+  assert.deepEqual(await features(full), { archive: true, nav: true, places: true, skin: true })
+})

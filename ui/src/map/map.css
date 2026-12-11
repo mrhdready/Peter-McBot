@@ -1,0 +1,20 @@
+/* Canvases, pins and the pin overlay of the 2D map, taken over from src/ui/style.css. */
+.map-ground, .map-canvas { position: absolute; inset: 0; width: 100%; height: 100%; image-rendering: pixelated; }
+.map-ground { pointer-events: none; }
+.map-canvas { z-index: 1; touch-action: none; background: transparent; }
+.map-canvas:focus-visible { outline: 2px solid var(--color-primary); outline-offset: -2px; }
+.map-pins { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
+.pin { position: absolute; margin: 0; padding: 0; font-size: 1.5rem; line-height: 1; pointer-events: none; filter: drop-shadow(0 1px 1px rgb(0 0 0 / .8)); }
+.pin-center { transform: translate(-50%, -50%); }
+/* Players sit in a small round chip so they read as creatures, not markers. */
+.pin-player { display: flex; align-items: center; justify-content: center; box-sizing: border-box; width: 1.6rem; height: 1.6rem; font-size: 1.05rem;
+  border-radius: 50%; background: rgb(17 24 39 / .8); box-shadow: 0 0 0 1px rgb(255 255 255 / .55); }
+.pin-overlay { position: absolute; z-index: 3; margin: 0; max-width: 15rem; padding: .4rem .6rem; font-size: .85rem; white-space: pre-line; color: #f3f4f6;
+  background: rgb(17 24 39 / .92); border: 1px solid rgb(255 255 255 / .2); border-radius: .5rem; pointer-events: none; }
+.pin-overlay.above { transform: translate(-50%, calc(-100% - 1.2rem)); }
+.pin-overlay.below { transform: translate(-50%, 1.2rem); }
+.pin-overlay[hidden] { display: none; }
+.pin-tip { transform: translate(-50%, -100%); }
+.pin-pushpin { transform: translate(-25%, -90%); }
+.pin-hit, .pin-item { font-size: 1.1rem; border-radius: 50%; }
+.pin-world { font-size: 1rem; opacity: .9; }

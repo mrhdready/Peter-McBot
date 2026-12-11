@@ -1,0 +1,5 @@
+/* Scan only ui/ for classes, not the old UI or the backend. */
+@import "tailwindcss" source("../");
+@plugin "daisyui" {
+  themes: light --default, dark --prefersdark;
+}
