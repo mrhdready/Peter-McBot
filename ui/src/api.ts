@@ -6,6 +6,27 @@ export type ActiveJob = ModeId | CommandId | 'sleep'
 
 export interface SleepStatus { enabled: boolean, onlyWithPlayers: boolean, blocked: boolean, message: string }
 
+/** Where a mode works: the bot position or a saved place at start. */
+export interface ModeAnchor { x: number, z: number, y?: number, label: string }
+/** Common part of the mode statuses in the snapshot (`farm`, `lumberjack`, `collector`, `cook`). */
+export interface ModeStatus { enabled: boolean, anchor: ModeAnchor | null, radius: number, activity: string, pausedUntil: number | null, lastSummary: string | null }
+export type FarmGroup = 'field' | 'blocks' | 'cane' | 'cocoa' | 'berries'
+export type WoodType = 'bamboo' | 'birch' | 'spruce'
+/** Farm and lumberjack share one class; only the lumberjack reports `woods`. */
+export interface FarmStatus extends ModeStatus { groups: Record<FarmGroup, boolean>, woods?: Record<WoodType, boolean> }
+export interface CollectorStatus extends ModeStatus { item: string | null }
+export type Species = 'cow' | 'chicken' | 'pig' | 'sheep'
+export interface AnimalStatus { enabled: boolean, minimum: number, counted: number, babies: number, protected: number }
+export interface BreederStatus {
+  enabled: boolean, animals: Record<Species, AnimalStatus>, anchor: { x: number, y: number, z: number } | null, radius: number
+  activity: string, pausedUntil: number | null, lastSummary: string | null
+}
+/** `POST /api/breeder {action: 'inspect'}`: the enclosure around the bot, to be confirmed. */
+export interface BreederPreview {
+  id: string, anchor: { x: number, y: number, z: number }, columns: [number, number][]
+  animals: Record<Species, { counted: number, protected: number }>
+}
+
 export interface Snapshot {
   status: BotStatus
   lastError: string | null
@@ -40,6 +61,11 @@ export interface Snapshot {
     message?: string | null
   }
   jobs: { active: ActiveJob | null, command: { id: CommandId, player: string | null } | null, suspended: ModeId[], holdUntil: number | null }
+  farm?: FarmStatus
+  lumberjack?: FarmStatus
+  collector?: CollectorStatus
+  cook?: ModeStatus
+  breeder?: BreederStatus
 }
 
 export type PoiIcon = 'home' | 'mine' | 'portal' | 'farm' | 'storage' | 'star'

@@ -121,7 +121,7 @@ Jeder Schritt ist für sich unter `/neu` nutzbar.
 - [x] 4a. Karte anzeigen: Kacheln, Karte/Navigation, Dimension, Verschieben, Zoom inkl. Pinch, Bot folgen, Bot- und Spieler-Pins, Legende, Feldinfo
 - [x] 4b. Ziel und Navigation: Ziel per Tippen, Vorschau, Los, laufende Route, Orte (Liste, Speichern, Löschen, Verlauf) mit Pins
 - [x] 4c. Weitere Pins: Weltorte mit Ein/Aus, Suchtreffer, Drops
-- [ ] 5. Jobs: Liste → Detail für alle Berufe
+- [x] 5. Jobs: Liste → Detail für alle Berufe
 - [ ] 6. Inventar-Raster mit API-Erweiterung (`slots`, `selected`, Haltbarkeit) und Icons
 - [ ] 7. „Mehr“: Chat, Spieler, Suche, Skin, Server-Pin, Hilfe; 3D-Viewer als Kartenmodus (lazy)
 - [ ] 8. Umschalten: `/neu` → `/`, alte UI und alte UI-Tests löschen, `CLAUDE.md`, `AGENTS.md` und `docs/` anpassen

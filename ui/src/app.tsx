@@ -1,3 +1,4 @@
+import { JobsTab } from './jobs/jobs-tab'
 import { MapTab } from './map/map-tab'
 import { MapView } from './map/map-view'
 import { StatusBar } from './status-bar'
@@ -12,7 +13,7 @@ const TAB_INFO: Record<Tab, { label: string, icon: string }> = {
   more: { label: 'Mehr', icon: '☰' }
 }
 
-// Placeholders until the tabs are built (steps 3–7 in docs/UI_KONZEPT.md).
+// Placeholders until the tabs are built (steps 6–7 in docs/UI_KONZEPT.md).
 function Placeholder ({ title, step }: { title: string, step: number | string }) {
   return (
     <div class="p-4">
@@ -26,7 +27,7 @@ function Panel ({ version }: { version: string }) {
   switch (tab.value) {
     case 'status': return <StatusTab />
     case 'map': return <MapTab />
-    case 'jobs': return <Placeholder title="Jobs" step={5} />
+    case 'jobs': return <JobsTab />
     case 'inventory': return <Placeholder title="Inventar" step={6} />
     case 'more': return (
       <div>

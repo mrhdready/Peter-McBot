@@ -43,7 +43,7 @@ test('Tab-Leiste und Seitenleisten-Reiter wechseln denselben Bereich', async () 
   // The dock button (phone) and the tab (laptop) both exist; CSS shows one of them.
   const [dockJobs] = screen.getAllByRole('button', { name: /Jobs/ })
   fireEvent.click(dockJobs)
-  await waitFor(() => expect(screen.getByRole('heading', { name: 'Jobs' })).toBeTruthy())
+  await waitFor(() => expect(screen.getByRole('list', { name: 'Berufe' })).toBeTruthy())
   expect(screen.getByRole('tab', { name: 'Jobs' }).getAttribute('aria-selected')).toBe('true')
   fireEvent.click(screen.getByRole('tab', { name: 'Mehr' }))
   await waitFor(() => expect(screen.getByText('@1.2.3')).toBeTruthy())
