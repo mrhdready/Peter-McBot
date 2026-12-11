@@ -1,6 +1,6 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
-const { Inventory, playerContainer } = require('../dist/inventory.js')
+const { Inventory, itemDamage, playerContainer, slotView } = require('../dist/inventory.js')
 
 test('slot counts count partial stacks once, preserve unknown state and follow confirmed transfers', async () => {
   const inventory = new Inventory()
@@ -104,4 +104,13 @@ test('rejected, expired and disconnected swaps preserve inventory until the serv
   const lost = inventory.swap(send, move, 3000)
   inventory.reset()
   await assert.rejects(lost, /getrennt/)
+})
+
+test('slot views carry damage and maximum durability only for items that wear', () => {
+  const nbt = { has_nbt: true, nbt: { version: 1, nbt: { type: 'compound', name: '', value: { Damage: { type: 'int', value: 37 } } } } }
+  assert.equal(itemDamage({ network_id: 5, extra: nbt }), 37)
+  assert.equal(itemDamage({ network_id: 5, extra: { has_nbt: false } }), null)
+  assert.deepEqual(slotView({ name: 'minecraft:iron_pickaxe', count: 1, stackId: 3, raw: { extra: nbt } }), { name: 'minecraft:iron_pickaxe', count: 1, damage: 37, maxDurability: 250 })
+  assert.deepEqual(slotView({ name: 'minecraft:iron_pickaxe', count: 1, stackId: 3, raw: { extra: { has_nbt: false } } }), { name: 'minecraft:iron_pickaxe', count: 1, damage: 0, maxDurability: 250 })
+  assert.deepEqual(slotView({ name: 'minecraft:dirt', count: 12, stackId: 4, raw: {} }), { name: 'minecraft:dirt', count: 12 })
 })

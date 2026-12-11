@@ -30,11 +30,35 @@ export const shortName = (name: string) => name.replace(/^minecraft:/, '')
 /** Main slots use the combined container so request indices match inventory_content (9–35). */
 export const playerContainer = (slot: number) => slot < HOTBAR ? 'hotbar' : 'hotbar_and_inventory'
 
-let itemsByName: Record<string, { stackSize?: number }> | null = null
+let itemsByName: Record<string, { stackSize?: number; maxDurability?: number }> | null = null
+const itemData = (name: string, version: string) => {
+  itemsByName ??= require('prismarine-registry')('bedrock_' + version).itemsByName as Record<string, { stackSize?: number; maxDurability?: number }>
+  return itemsByName[shortName(name)]
+}
 /** Maximum stack size of an item from minecraft-data; 64 when the item is unknown. */
 export function stackSize (name: string, version = '1.26.70') {
-  itemsByName ??= require('prismarine-registry')('bedrock_' + version).itemsByName as Record<string, { stackSize?: number }>
-  return itemsByName[shortName(name)]?.stackSize ?? 64
+  return itemData(name, version)?.stackSize ?? 64
+}
+
+/** The `Damage` tag of a packet item's NBT (tools, armour), searched at any depth; null without one. */
+export function itemDamage (raw: unknown, depth = 0): number | null {
+  if (!raw || typeof raw !== 'object' || depth > 8) return null
+  for (const [key, value] of Object.entries(raw)) {
+    if (key === 'Damage') {
+      const damage = typeof value === 'number' ? value : (value as { value?: unknown })?.value
+      if (typeof damage === 'number' && Number.isFinite(damage)) return damage
+    }
+    const found = itemDamage(value, depth + 1)
+    if (found !== null) return found
+  }
+  return null
+}
+
+/** One slot for the web UI: name, count and, for items that wear, damage and maximum durability. */
+export type SlotView = { name: string; count: number; damage?: number; maxDurability?: number }
+export function slotView (slot: Slot, version = '1.26.70'): SlotView {
+  const max = itemData(slot.name, version)?.maxDurability
+  return { name: slot.name, count: slot.count, ...(max ? { damage: itemDamage(slot.raw) ?? 0, maxDurability: max } : {}) }
 }
 
 /**

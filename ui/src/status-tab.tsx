@@ -1,6 +1,6 @@
 import { useSignal } from '@preact/signals'
 import type { ComponentChildren } from 'preact'
-import { command, message, post, type SleepStatus, type Snapshot } from './api'
+import { command, message, post, type ServerKeyChallenge, type SleepStatus, type Snapshot } from './api'
 import { Confirm } from './confirm'
 import { JOB_LABELS, STATUS_LABELS, STATUS_TONES } from './labels'
 import { snapshot } from './store'
@@ -34,6 +34,32 @@ function Fact ({ label, children }: { label: string, children: ComponentChildren
   return <><dt class="text-base-content/70">{label}</dt><dd class="tabular-nums text-right">{children}</dd></>
 }
 
+/** The changed server key: the decision itself is the confirmation (accept saves the new pin and connects). */
+function ServerKey ({ challenge }: { challenge: ServerKeyChallenge }) {
+  const pending = useSignal(false)
+  const error = useSignal<string | null>(null)
+  const decide = async (accept: boolean) => {
+    pending.value = true
+    error.value = null
+    try { await post('/api/server-key', { id: challenge.id, accept }) } catch (failure) { error.value = message(failure) } finally { pending.value = false }
+  }
+  return (
+    <div role="alert" class="alert alert-warning flex-col items-stretch text-sm gap-2">
+      <p class="font-semibold">Der Schlüssel von {challenge.server} hat sich geändert.</p>
+      <dl class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
+        <dt>Bisher</dt><dd class="font-mono break-all">{challenge.oldPin ?? 'Kein Pin gespeichert'}</dd>
+        <dt>Neu</dt><dd class="font-mono break-all">{challenge.newPin}</dd>
+      </dl>
+      <p>Nur übernehmen, wenn du weißt, warum sich der Schlüssel geändert hat (z. B. neu aufgesetzter Server).</p>
+      <div class="flex gap-2 justify-end">
+        <button type="button" class="btn btn-sm" disabled={pending.value} onClick={() => decide(false)}>Abbrechen</button>
+        <button type="button" class="btn btn-sm btn-error" disabled={pending.value} onClick={() => decide(true)}>Neuen Pin übernehmen</button>
+      </div>
+      {error.value && <p class="text-error">{error.value}</p>}
+    </div>
+  )
+}
+
 function Connection ({ state }: { state: Snapshot }) {
   const pending = useSignal(false)
   const asking = useSignal(false)
@@ -53,11 +79,7 @@ function Connection ({ state }: { state: Snapshot }) {
           ? <button type="button" class="btn btn-primary btn-sm" disabled={pending.value} onClick={() => send('/api/connect')}>Verbinden</button>
           : <button type="button" class="btn btn-sm" disabled={pending.value} onClick={() => { asking.value = true }}>Trennen</button>}
       </div>
-      {state.status === 'awaiting_pin' && (
-        <div role="alert" class="alert alert-warning text-sm">
-          <span>Der Server-Schlüssel muss bestätigt werden. Das geht vorerst in der <a class="link" href="/">bisherigen Oberfläche</a>.</span>
-        </div>
-      )}
+      {state.serverKey && <ServerKey key={state.serverKey.id} challenge={state.serverKey} />}
       {state.lastError && <p class="text-sm text-error">Letzter Fehler: {state.lastError}</p>}
       {error.value && <p role="alert" class="text-sm text-error">Fehlgeschlagen: {error.value}</p>}
       {asking.value && <Confirm question="Bot vom Server trennen? Laufende Jobs werden unterbrochen." action="Trennen" onConfirm={() => send('/api/disconnect')} onCancel={() => { asking.value = false }} />}

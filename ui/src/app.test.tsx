@@ -38,6 +38,8 @@ test('Stopp sendet stop_navigation und zeigt einen Fehler an', async () => {
 })
 
 test('Tab-Leiste und Seitenleisten-Reiter wechseln denselben Bereich', async () => {
+  // "Mehr" loads the chat log.
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ revision: 0, lines: [] }), { status: 200 })))
   render(<App version="1.2.3" />)
   expect(screen.getByText('Warte auf Daten vom Bot …')).toBeTruthy()
   // The dock button (phone) and the tab (laptop) both exist; CSS shows one of them.

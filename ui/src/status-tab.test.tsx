@@ -66,3 +66,16 @@ test('die Schlafschalter speichern beide Einstellungen', async () => {
   fireEvent.change(enabled, { target: { checked: false } })
   await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/sleep', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: false, onlyWithPlayers: false }) }))
 })
+
+test('ein geänderter Server-Schlüssel zeigt beide Pins und schickt die Entscheidung', async () => {
+  const id = '12345678-1234-1234-1234-123456789abc'
+  snapshot.value = { ...spawnedSnapshot, status: 'awaiting_pin', serverKey: { id, server: 'mc.local:19132', oldPin: 'aa11', newPin: 'bb22' } }
+  const fetch = vi.fn().mockImplementation(async () => new Response('{"status":"done"}', { status: 200 }))
+  vi.stubGlobal('fetch', fetch)
+  render(<StatusTab />)
+  expect(screen.getByText('Der Schlüssel von mc.local:19132 hat sich geändert.')).toBeTruthy()
+  expect(screen.getByText('aa11')).toBeTruthy()
+  expect(screen.getByText('bb22')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Neuen Pin übernehmen' }))
+  await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/server-key', expect.objectContaining({ method: 'POST', body: JSON.stringify({ id, accept: true }) })))
+})

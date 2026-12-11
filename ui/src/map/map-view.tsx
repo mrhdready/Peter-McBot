@@ -8,6 +8,7 @@ import { dimensionNumber } from './colors'
 import { MapController, type MapInput, type MapMarks } from './controller'
 import { MapTab } from './map-tab'
 import { TargetCard } from './target-card'
+import { ViewerPane, type BotViewer, type CameraMode } from './viewer-pane'
 import './map.css'
 
 const NAV_KEY = 'ui.map.nav'
@@ -16,6 +17,8 @@ const DIMENSIONS = ['Oberwelt', 'Nether', 'End']
 function storedNav () {
   try { return localStorage.getItem(NAV_KEY) === 'true' } catch { return false }
 }
+const storedFlag = (key: string) => { try { return localStorage.getItem(key) === 'true' } catch { return false } }
+const storeFlag = (key: string, value: boolean) => { try { localStorage.setItem(key, String(value)) } catch { /* private mode */ } }
 
 export function mapInput (state: Snapshot): MapInput {
   return {
@@ -90,6 +93,13 @@ export function MapView () {
   const following = useSignal(true)
   const dimension = useSignal(0)
   const navView = useSignal(storedNav())
+  // 3D is not remembered: it loads a large bundle and a WebGL context.
+  const threeD = useSignal(false)
+  const camera = useSignal<CameraMode>('free')
+  const invertX = useSignal(storedFlag('ui.viewer.invertX'))
+  const invertY = useSignal(storedFlag('ui.viewer.invertY'))
+  const viewer = useRef<BotViewer | null>(null)
+  const notice = useSignal('')
   const menu = useSignal(false)
   const legend = useSignal(false)
   const sheet = useSignal(false)
@@ -131,6 +141,8 @@ export function MapView () {
   if (!available.archive) return <div class="absolute inset-0 flex items-center justify-center p-4 text-center text-base-content/60">Dieser Server läuft ohne Kartenarchiv; die Karte ist nicht verfügbar.</div>
 
   const setNav = (value: boolean) => {
+    threeD.value = false
+    notice.value = ''
     navView.value = value
     try { localStorage.setItem(NAV_KEY, String(value)) } catch { /* private mode */ }
     controller.current?.setNavView(value)
@@ -142,6 +154,8 @@ export function MapView () {
       <canvas ref={canvas} class="map-canvas" tabIndex={0} aria-label="Draufsicht der Umgebung, Nord oben. Pfeiltasten zeigen benachbarte Blöcke, Umschalt und Pfeiltasten verschieben die Karte." />
       <div ref={pins} class="map-pins" aria-label="Markierungen" />
       <div ref={overlay} class="pin-overlay above" role="tooltip" hidden />
+      {threeD.value && <ViewerPane mode={camera.value} invertX={invertX.value} invertY={invertY.value}
+        ready={instance => { viewer.current = instance }} failed={text => { threeD.value = false; notice.value = text }} />}
 
       <div class="absolute top-2 left-2 z-10">
         <button type="button" class="btn btn-sm shadow" aria-expanded={menu.value} onClick={() => { menu.value = !menu.value }}>Ebenen</button>
@@ -149,9 +163,29 @@ export function MapView () {
           <div class="mt-2 w-60 rounded-box bg-base-100 shadow-lg p-3 space-y-3 text-sm" role="group" aria-label="Ebenen">
             <fieldset>
               <legend class="font-semibold mb-1">Ansicht</legend>
-              <label class="flex items-center gap-2 cursor-pointer"><input type="radio" class="radio radio-sm" name="map-view" checked={!navView.value} onChange={() => setNav(false)} />Karte</label>
-              <label class={`flex items-center gap-2 ${navAvailable ? 'cursor-pointer' : 'opacity-50'}`}><input type="radio" class="radio radio-sm" name="map-view" checked={navView.value} disabled={!navAvailable} onChange={() => setNav(true)} />Navigation</label>
+              <label class="flex items-center gap-2 cursor-pointer"><input type="radio" class="radio radio-sm" name="map-view" checked={!navView.value && !threeD.value} onChange={() => setNav(false)} />Karte</label>
+              <label class={`flex items-center gap-2 ${navAvailable ? 'cursor-pointer' : 'opacity-50'}`}><input type="radio" class="radio radio-sm" name="map-view" checked={navView.value && !threeD.value} disabled={!navAvailable} onChange={() => setNav(true)} />Navigation</label>
+              <label class="flex items-center gap-2 cursor-pointer"><input type="radio" class="radio radio-sm" name="map-view" checked={threeD.value} onChange={() => { threeD.value = true; notice.value = '' }} />3D</label>
             </fieldset>
+            {threeD.value && <>
+              <label class="block">
+                <span class="font-semibold">Kamera</span>
+                <select class="select select-sm w-full mt-1" value={camera.value} onChange={event => { camera.value = event.currentTarget.value as CameraMode }}>
+                  <option value="free">Frei</option>
+                  <option value="bot">Bot-Sicht</option>
+                </select>
+              </label>
+              <label class="flex items-center justify-between cursor-pointer">
+                <span>Maus horizontal invertieren</span>
+                <input type="checkbox" class="toggle toggle-sm" checked={invertX.value} onChange={event => { invertX.value = event.currentTarget.checked; storeFlag('ui.viewer.invertX', invertX.value) }} />
+              </label>
+              <label class="flex items-center justify-between cursor-pointer">
+                <span>Maus vertikal invertieren</span>
+                <input type="checkbox" class="toggle toggle-sm" checked={invertY.value} onChange={event => { invertY.value = event.currentTarget.checked; storeFlag('ui.viewer.invertY', invertY.value) }} />
+              </label>
+              <p class="text-xs text-base-content/70">Ziehen zum Umsehen, WASD bewegt, Q/E abwärts/aufwärts. 3D zeigt nur die geladenen Chunks; Ziele setzt du auf der Karte.</p>
+            </>}
+            {!threeD.value && <>
             <label class="block">
               <span class="font-semibold">Dimension</span>
               <select class="select select-sm w-full mt-1" value={String(dimension.value)} onChange={event => {
@@ -173,25 +207,31 @@ export function MapView () {
               <span>Legende</span>
               <input type="checkbox" class="toggle toggle-sm" checked={legend.value} onChange={event => { legend.value = event.currentTarget.checked }} />
             </label>
+            </>}
           </div>
         )}
       </div>
 
       <div class="absolute top-2 right-2 z-10 flex flex-col gap-2">
-        <div class="join join-vertical shadow">
-          <button type="button" class="btn btn-sm join-item text-lg" aria-label="Karte vergrößern" onClick={() => controller.current?.zoom(0.5)}>+</button>
-          <button type="button" class="btn btn-sm join-item text-lg" aria-label="Karte verkleinern" onClick={() => controller.current?.zoom(2)}>−</button>
-        </div>
-        <button type="button" class={`btn btn-sm shadow ${following.value ? 'btn-primary' : ''}`} aria-pressed={following.value} aria-label="Bot folgen" title="Zum Bot und ihm folgen" onClick={() => controller.current?.home()}>🎯</button>
+        {!threeD.value && (
+          <div class="join join-vertical shadow">
+            <button type="button" class="btn btn-sm join-item text-lg" aria-label="Karte vergrößern" onClick={() => controller.current?.zoom(0.5)}>+</button>
+            <button type="button" class="btn btn-sm join-item text-lg" aria-label="Karte verkleinern" onClick={() => controller.current?.zoom(2)}>−</button>
+          </div>
+        )}
+        <button type="button" class={`btn btn-sm shadow ${following.value && !threeD.value ? 'btn-primary' : ''}`} aria-pressed={!threeD.value && following.value} aria-label={threeD.value ? 'Kamera zum Bot' : 'Bot folgen'} title={threeD.value ? 'Kamera zum Bot' : 'Zum Bot und ihm folgen'} onClick={() => threeD.value ? viewer.current?.home() : controller.current?.home()}>🎯</button>
         <button type="button" class={`btn btn-sm shadow lg:hidden ${sheet.value ? 'btn-active' : ''}`} aria-expanded={sheet.value} aria-label="Ziel und Orte" onClick={() => { sheet.value = !sheet.value }}>📍</button>
       </div>
 
       <div class="absolute bottom-2 left-2 right-2 z-10 flex flex-col items-start gap-2 pointer-events-none">
-        {legend.value && <Legend nav={navView.value && navAvailable} />}
-        <div class="bg-base-100/85 rounded-box px-2 py-1 text-xs max-w-full" role="status">
-          <p>{status.value}</p>
-          {info.value && <p class="hidden lg:block">{info.value}</p>}
-        </div>
+        {legend.value && !threeD.value && <Legend nav={navView.value && navAvailable} />}
+        {!threeD.value && (
+          <div class="bg-base-100/85 rounded-box px-2 py-1 text-xs max-w-full" role="status">
+            {notice.value && <p class="text-error">{notice.value}</p>}
+            <p>{status.value}</p>
+            {info.value && <p class="hidden lg:block">{info.value}</p>}
+          </div>
+        )}
         {/* Phone only: the chosen target as a bottom sheet, or the whole "Ziel und Orte" panel via 📍. */}
         {(sheet.value || chosen) && (
           <div class="lg:hidden pointer-events-auto w-full max-h-[60dvh] overflow-y-auto rounded-box bg-base-100 shadow-lg" role="dialog" aria-label="Ziel und Orte">

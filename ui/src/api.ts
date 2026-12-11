@@ -39,6 +39,9 @@ export interface Snapshot {
   armor: number | null
   experienceLevel: number | null
   inventorySlots: { occupied: number, free: number, total: number } | null
+  inventoryRevision?: number
+  /** The running or last put/get/drop/give; one at a time. */
+  inventoryAction?: { busy: boolean, action: 'put' | 'get' | 'drop' | 'give' | null, item: string | null, requested: number | null, moved: number, activity: string, lastSummary: string }
   position: { x: number, y: number, z: number } | null
   positionSource: 'server' | 'predicted' | null
   dimension: number | string | null
@@ -49,6 +52,13 @@ export interface Snapshot {
   worldRevision: number
   coverage: { session: unknown, ready: boolean, knownSubchunks: number } | null
   players: { id: number | string, name: string, x: number, y: number, z: number }[]
+  /** Everyone on the server except the bot; position only while in entity range. */
+  roster?: { name: string, position: { x: number, y: number, z: number } | null }[]
+  chatRevision?: number
+  /** Set while the server key changed and waits for a decision (`POST /api/server-key`). */
+  serverKey?: ServerKeyChallenge | null
+  /** Only with a skin store: `saved`/`active` are SHA-256 hashes, null for the default skin. */
+  skin?: SkinStatus
   /** Item drops the server reported in range. */
   items?: { id: string, name: string, count: number, x: number, y: number, z: number }[]
   placesRevision?: number
@@ -68,11 +78,19 @@ export interface Snapshot {
   breeder?: BreederStatus
 }
 
+export interface ServerKeyChallenge { id: string, server: string, oldPin: string | null, newPin: string }
+export interface SkinStatus { saved: string | null, model: 'classic' | 'slim' | null, active: string | null, error: string | null }
+export interface ChatLine { at: number, kind: 'chat' | 'whisper' | 'bot' | 'event', name: string, text: string }
+
 export type PoiIcon = 'home' | 'mine' | 'portal' | 'farm' | 'storage' | 'star'
 export interface Poi { id: string, name: string, icon: PoiIcon, x: number, z: number, y?: number, dimension: number }
 export interface HistoryEntry { x: number, z: number, dimension: number, at: number }
 /** `GET /api/pois?dimension=N`: saved places and the last navigation targets of one dimension. */
 export interface Places { dimension: number, pois: Poi[], history: HistoryEntry[] }
+
+/** One inventory slot (`GET /api/inventory`); damage and maxDurability only for items that wear. */
+export interface SlotView { name: string, count: number, damage?: number, maxDurability?: number }
+export interface InventoryData { revision: number, known: boolean, items: { name: string, count: number }[], selected: number, slots: (SlotView | null)[] }
 
 /** Optional stores the server was started with (`GET /api/features`). */
 export interface Features { archive: boolean, nav: boolean, places: boolean, skin: boolean }
@@ -82,7 +100,7 @@ async function failure (response: Response) {
 }
 
 /** POSTs a command without body, as the bot requires `Content-Type: application/json` on every POST. */
-export async function command (path: '/api/stop_navigation' | '/api/connect' | '/api/disconnect') {
+export async function command (path: '/api/stop_navigation' | '/api/connect' | '/api/disconnect' | '/api/skin/delete') {
   const response = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' } })
   if (!response.ok) throw await failure(response)
 }

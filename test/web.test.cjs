@@ -45,7 +45,7 @@ test('HTTP queues commands, validates requests, and streams state using SSE', as
   assert.deepEqual(await fetch(base + '/api/block-ids').then(r => r.json()), { blockIds: [] })
   assert.equal((await fetch(base + '/api/status').then(r => r.json())).status, 'disconnected')
   assert.deepEqual(await fetch(base + '/api/chat').then(r => r.json()), { revision: 0, lines: [] })
-  assert.deepEqual(await fetch(base + '/api/inventory').then(r => r.json()), { revision: 0, known: false, items: [] })
+  assert.deepEqual(await fetch(base + '/api/inventory').then(r => r.json()), { revision: 0, known: false, items: [], selected: 0, slots: Array(36).fill(null) })
   assert.equal((await fetch(base + '/api/blocks?block=stone')).status, 409)
   assert.equal((await fetch(base + '/api/blocks?block=%3Cbad%3E')).status, 400)
   assert.equal((await fetch(base + '/api/blocks?block=stone&limit=101')).status, 400)

@@ -1,6 +1,7 @@
 import { createServer, type ServerResponse } from 'node:http'
 import type { BotController, Command } from './bot.js'
 import { itemFilter } from './item-collection.js'
+import { slotView } from './inventory.js'
 import { POI_KINDS, RESOURCE_GROUPS, WorldError, dimensionId } from './world.js'
 import { CoarsePlanner } from './coarse-planner.js'
 import { EYE_HEIGHT } from './pathfinder.js'
@@ -271,7 +272,8 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
       reply(200, bot.chatLog())
     } else if (request.method === 'GET' && request.url === '/api/inventory') {
       const inventory = bot.state.inventory
-      reply(200, { revision: inventory.revision, known: inventory.known, items: inventory.items() })
+      // Totals for lists, plus the 36 slots (hotbar 0–8) with wear and the held hotbar slot for the grid.
+      reply(200, { revision: inventory.revision, known: inventory.known, items: inventory.items(), selected: inventory.selected, slots: inventory.slotList().map(slot => slot && slotView(slot)) })
     } else if (request.method === 'GET' && request.url === '/api/item-ids') {
       reply(200, { itemIds: bot.state.inventory.itemIds() })
     } else if (request.method === 'POST' && request.url === '/api/inventory') {
