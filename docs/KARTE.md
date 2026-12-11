@@ -30,7 +30,7 @@ Für eine spätere LLM-Anbindung gibt es eine lesende Welt-API: `/api/world/pois
 
 Das Gelände liegt auf einer eigenen Canvas-Ebene. Jede sichtbare Kachel erhält ein wiederverwendbares Raster. Beim vollständigen Neuaufbau wird ein Pixelpuffer mit einem `putImageData` je Kachel übertragen; aufgelöste Blockfarben werden begrenzt zwischengespeichert. Cursor, Route und Suchtreffer werden auf einer separaten transparenten Ebene gezeichnet. Die Route ist eine dunkle Linie mit einer vom Zoom unabhängigen Breite von 2 Bildschirmpixeln. Ihre Ecken werden nur für die Anzeige abgerundet: Jeder Wegpunkt dient als Kontrollpunkt einer Kurve durch die Abschnittsmitten. Der Bot läuft weiterhin exakt die Wegpunkte ab; die Vorschau ist gestrichelt, die aktive Navigation durchgezogen. Bot (🤖), Ziel (📌) und gespeicherte Orte (📍) liegen als DOM-Pins mit konstanter Größe darüber. Erreicht der Bot das gewählte Ziel, wird es geleert und 📌 verschwindet. Sie fangen keine Zeiger-Ereignisse ab; die Karte ermittelt den Pin im Umkreis von 20 Bildschirmpixeln selbst. Dadurch bleiben Ziehen und Zoomen unverändert. Zeigen auf einen Pin blendet ein Overlay mit Symbol, Name, Koordinaten und Entfernung ein. Ein Klick auf einen Ort übernimmt ihn als Ziel. Auf Touch-Geräten öffnet das erste Tippen das Overlay; ein Tippen auf das Overlay oder erneut auf den Pin übernimmt das Ziel. Orte sind per Tab erreichbar und zeigen das Overlay auch bei Tastaturfokus. Mausbewegungen werden mit `requestAnimationFrame` zusammengefasst; Bewegungen innerhalb derselben Zelle zeichnen nicht erneut.
 
-- Die Karte füllt die Hauptfläche; Zoom, „Zum Bot“ und Dimensionswähler liegen als Overlay oben rechts, die Farblegende unten links. Ausführliche Erklärungen stehen im aufklappbaren Bereich „Hilfe“ der Seitenleiste.
+- Die Karte füllt die Hauptfläche; Zoom und 🎯 (Bot folgen) liegen oben rechts, das Ebenen-Menü (Ansicht, Dimension, Weltorte, Legende) oben links. Kurze Erklärungen stehen unter „Hilfe“ im Tab „Mehr“.
 - Ziehen verschiebt den Ausschnitt; ein Ziehen wählt kein Navigationsziel.
 - Mausrad und +/− ändern den Zoom. „Zum Bot“ aktiviert erneut die Verfolgung der Botposition und öffnet dessen Dimension.
 - Pfeiltasten lesen Zellen; Enter oder Leertaste übernimmt ein Ziel. Umschalt + Pfeiltasten verschiebt den Ausschnitt.
@@ -49,12 +49,12 @@ Der sichtbare Ausschnitt startet weiterhin mit 112 × 112 Blöcken und lässt si
 
 Die Antworten enthalten die aktuelle Weltsitzung. Veraltete Antworten nach Weltwechsel oder geänderten Ausschnitten werden verworfen. Bei Änderungen zwischen Manifest und Kachelabruf wird eine weitere Aktualisierung vorgemerkt.
 
-`GET /api/map` bleibt für bisherige Clients als unpersistierter Live-Ausschnitt verfügbar. Eingebettete Webserver ohne übergebenes `MapArchive` verwenden weiterhin diesen Endpunkt. Der reguläre Prozess aus `main.ts` aktiviert das Archiv und die Kacheloberfläche.
+Ohne übergebenes `MapArchive` gibt es keine Karte; die Oberfläche meldet das (`GET /api/features` liefert `archive: false`). Der reguläre Prozess aus `main.ts` aktiviert das Archiv immer.
 
 ## Prüfungen und Grenzen
 
-Automatisierte Tests prüfen Persistenz nach Neustart, Trennung der Welten und Dimensionen, Schutz bestätigter Oberflächen, bedingte HTTP-Abrufe, begrenzte Ausschnitte und Aufzeichnung ohne Dashboard. Browserlogiktests prüfen Rasterwiederverwendung, gebündelte Mausereignisse, historische Darstellung, Übersicht bis 448 × 448 Blöcke, leere Kacheln, Zoom und verspätete Antworten.
+Automatisierte Tests prüfen Persistenz nach Neustart, Trennung der Welten und Dimensionen, Schutz bestätigter Oberflächen, bedingte HTTP-Abrufe, begrenzte Ausschnitte und Aufzeichnung ohne Dashboard. Die Oberflächentests (`ui/src/map/*.test.ts`) prüfen Rasterwiederverwendung, historische Darstellung, Übersicht bis 448 × 448 Blöcke, Zoom und verspätete Antworten.
 
-Der Messmodus wird mit `/?measure=1` geöffnet und startet erst nach Betätigen der Schaltfläche. `GET /api/map-performance` liefert Node- und cgroup-Laufzeitzähler. Renderzeiten erfassen JavaScript-/Canvas-Aufrufe; FPS bezeichnen den rAF-Takt, keine bestätigten GPU-Präsentationen. Gesamt-CPU und Gesamt-RAM des Browsers werden nicht gemessen. Ein größerer Ausschnitt ist nicht durch die Messwerte des Standardausschnitts abgedeckt.
+Der frühere Messmodus (`/?measure=1`, `GET /api/map-performance`) ist mit dem Wechsel auf die neue Oberfläche entfallen; seine Ergebnisse stehen in [Kartenperformance](KARTENPERFORMANCE.md).
 
 Allgemeine Ergebnisse und Grenzen: [Kartenperformance](KARTENPERFORMANCE.md). Architektur: [ARCHITEKTUR.md](ARCHITEKTUR.md). Interne Betriebsberichte, Bereitstellungsadressen, Weltpositionen und Laufzeit-Screenshots sind nicht Teil dieser Public-Kopie.

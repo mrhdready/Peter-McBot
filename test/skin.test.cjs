@@ -4,7 +4,6 @@ const { once } = require('node:events')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
-const vm = require('node:vm')
 const { PNG } = require('pngjs')
 const { BotController } = require('../dist/bot.js')
 const { readConfig } = require('../dist/config.js')
@@ -111,7 +110,6 @@ test('skin HTTP API validates uploads, serves the preview and publishes the stat
   web.server.listen(0, '127.0.0.1'); await once(web.server, 'listening')
   const base = `http://127.0.0.1:${web.server.address().port}`
   const post = (url, body, headers = {}) => fetch(base + url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body })
-  assert.match(await fetch(base).then(r => r.text()), /const skinEnabled = true;/)
   assert.equal((await fetch(base + '/api/skin')).status, 404)
   assert.equal((await fetch(base + '/api/skin', { method: 'POST', body: '{}' })).status, 415)
   assert.equal((await post('/api/skin', '{}', { Origin: 'https://foreign.example' })).status, 403)
@@ -152,71 +150,5 @@ test('skin HTTP API validates uploads, serves the preview and publishes the stat
   t.after(() => plain.close())
   plain.server.listen(0, '127.0.0.1'); await once(plain.server, 'listening')
   const plainBase = `http://127.0.0.1:${plain.server.address().port}`
-  assert.match(await fetch(plainBase).then(r => r.text()), /const skinEnabled = false;/)
   assert.equal((await fetch(plainBase + '/api/skin', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).status, 404)
-})
-
-test('skin panel uploads the file, shows a pending skin and reconnects on request', async t => {
-  const bot = new BotController(readConfig({ BEDROCK_HOST: 'localhost' }), () => { throw new Error('unused') })
-  const web = createWebServer(bot, undefined, undefined, new SkinStore(temporaryFile(t)))
-  t.after(() => { bot.stop(); web.close() })
-  web.server.listen(0, '127.0.0.1'); await once(web.server, 'listening')
-  const page = await fetch(`http://127.0.0.1:${web.server.address().port}`).then(r => r.text())
-  const elements = new Map()
-  const context = new Proxy({}, { get (target, key) { return target[key] || (() => {}) } })
-  const element = () => ({
-    children: [], textContent: '', value: '', hidden: false, disabled: false, style: {},
-    replaceChildren (...children) { this.children = children },
-    append (...children) { this.children.push(...children) },
-    getContext: () => context,
-    getBoundingClientRect: () => ({ left: 0, top: 0, width: 320, height: 320 })
-  })
-  const byId = id => { if (!elements.has(id)) elements.set(id, element()); return elements.get(id) }
-  const saved = { saved: 'a'.repeat(64), model: 'slim', active: null, error: null }
-  const requests = []
-  let events
-  const browser = vm.createContext({
-    document: { getElementById: byId, createElement: element },
-    AbortController, URLSearchParams, setTimeout, clearTimeout, Date, btoa,
-    requestAnimationFrame: callback => { callback(); return null },
-    EventSource: class { constructor () { events = this } },
-    fetch: async (url, options = {}) => {
-      requests.push({ url, options })
-      const body = url === '/api/skin' ? saved : url === '/api/block-ids' ? { blockIds: [] } : { command: url }
-      return { ok: true, json: async () => body }
-    }
-  })
-  vm.runInContext(page.match(/<script>([\s\S]*?)<\/script>/)[1], browser)
-  const state = { status: 'spawned', position: null, dimension: null, loadedChunks: 0, skin: { saved: null, model: null, active: null, error: null },
-    navigation: { status: 'idle', target: null, feetY: null, remaining: 0, message: null, path: [] } }
-  const publish = () => events.onmessage({ data: JSON.stringify(state) })
-  publish()
-  assert.equal(byId('skin-panel').hidden, false)
-  assert.equal(byId('skin-preview').hidden, true)
-  assert.match(byId('skin-status').textContent, /Standard-Skin aktiv/)
-  assert.equal(byId('skin-reconnect').hidden, true)
-  assert.equal(byId('skin-reset').disabled, true)
-
-  await byId('skin-upload').onclick()
-  assert.match(byId('skin-feedback').textContent, /PNG-Datei wählen/)
-  const png = makePng(64, 64)
-  byId('skin-file').files = [{ size: png.length, arrayBuffer: async () => png.buffer.slice(png.byteOffset, png.byteOffset + png.length) }]
-  byId('skin-model').value = 'slim'
-  await byId('skin-upload').onclick()
-  const upload = requests.filter(r => r.url === '/api/skin').at(-1)
-  assert.deepEqual(JSON.parse(upload.options.body), { png: png.toString('base64'), model: 'slim' })
-  assert.match(byId('skin-feedback').textContent, /nächsten Verbindung/)
-  assert.equal(byId('skin-preview').hidden, false)
-  assert.equal(byId('skin-preview').src, '/api/skin?h=' + saved.saved)
-  assert.match(byId('skin-status').textContent, /Eigener Skin \(Slim\) gespeichert – beim nächsten Verbinden aktiv/)
-  assert.equal(byId('skin-reconnect').hidden, false)
-
-  await byId('skin-reconnect').onclick()
-  assert.deepEqual(requests.slice(-2).map(r => r.url), ['/api/disconnect', '/api/connect'], 'Reconnect disconnects first, then connects')
-  state.skin = { ...saved, active: saved.saved }; publish()
-  assert.match(byId('skin-status').textContent, /Eigener Skin \(Slim\) aktiv/)
-  assert.equal(byId('skin-reconnect').hidden, true)
-  state.status = 'disconnected'; state.skin = { ...saved, error: 'Invalid skin file' }; publish()
-  assert.match(byId('skin-status').textContent, /fehlerhaft/)
-  assert.equal(byId('skin-reset').disabled, false)
 })

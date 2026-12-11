@@ -8,7 +8,7 @@
   },
   "packageManager": "pnpm@11.25.0",
   "scripts": {
-    "build": "node scripts/bump-build.cjs && tsc && tsc -p ui && vite build --config ui/vite.config.mts && node -e \"require('node:fs').cpSync('src/ui','dist/ui',{recursive:true})\" && node scripts/build-viewer.cjs",
+    "build": "node scripts/bump-build.cjs && tsc && tsc -p ui && vite build --config ui/vite.config.mts && node scripts/build-viewer.cjs",
     "dev:ui": "vite --config ui/vite.config.mts",
     "start": "node dist/main.js",
     "test": "pnpm build && node --test test/*.test.cjs && vitest run --config ui/vite.config.mts",

@@ -194,105 +194,11 @@ test('navigation tiles use fingerprints and conditional requests; the manifest c
   for (const query of ['dimension=3&x=0&z=0', 'dimension=0&x=0.5&z=0', 'dimension=0&x=&z=0']) {
     assert.equal((await fetch(base + '/api/nav/tile?' + query)).status, 400)
   }
-  assert.match(await fetch(base).then(r => r.text()), /const navEnabled = true;/)
 })
 
 test('without a navigation archive the view is hidden and the endpoint is unavailable', async t => {
   const { base } = await server(t, false)
   assert.equal((await fetch(base + '/api/nav/tile?dimension=0&x=0&z=0')).status, 404)
-  assert.match(await fetch(base).then(r => r.text()), /const navEnabled = false;/)
-})
-
-test('browser "Navigation" view loads navigation tiles, describes cells and reuses unchanged data', async t => {
-  const vm = require('node:vm')
-  const { base } = await server(t)
-  const page = await fetch(base).then(r => r.text())
-  const elements = new Map(); const frames = []; const requests = []
-  let events; let now = 10000; let navPaints = 0; let strokes = 0; let poiRequests = 0
-  const navHash = 'n1'
-  function element (id) {
-    const context = new Proxy({}, { get (target, key) {
-      // The walkable colour (green 160) marks a navigation raster.
-      if (key === 'createImageData') return (width, height) => ({ width, height, data: new Uint8ClampedArray(width * height * 4) })
-      if (key === 'putImageData') return image => { if (image.data.some((v, i) => i % 4 === 1 && v > 150 && image.data[i - 1] < 110)) navPaints++ }
-      if (key === 'stroke') return () => { strokes++ }
-      return target[key] || (() => {})
-    } })
-    return { style: {}, children: [], value: '', hidden: false, width: 0, height: 0, replaceChildren (...items) { this.children = items }, append (item) { this.children.push(item) },
-      getContext: () => context, getBoundingClientRect: () => ({ left: 0, top: 0, width: 224, height: 224 }), setPointerCapture () {} }
-  }
-  const byId = id => { if (!elements.has(id)) elements.set(id, element(id)); return elements.get(id) }
-  class Clock extends Date { static now () { return now } }
-  const browser = vm.createContext({ document: { getElementById: byId, createElement: element, querySelector: () => element('query') }, AbortController, URLSearchParams, setTimeout, clearTimeout, Date: Clock,
-    requestAnimationFrame: callback => { frames.push(callback); return frames.length },
-    EventSource: class { constructor () { events = this } },
-    fetch: async (url, options) => {
-      requests.push(url)
-      const query = new URL('http://local' + url).searchParams
-      if (url.startsWith('/api/map/tiles?')) {
-        const tiles = []
-        for (let z = 0; z < Number(query.get('height')); z++) for (let x = 0; x < Number(query.get('width')); x++) {
-          const tx = Number(query.get('x')) + x; const tz = Number(query.get('z')) + z
-          tiles.push({ x: tx, z: tz, hash: 'm', empty: false, ...(query.get('nav') === '1' && tx === 0 && tz === 0 ? { nav: navHash } : {}) })
-        }
-        return { ok: true, json: async () => ({ session: 0, tiles }) }
-      }
-      if (url.startsWith('/api/map/tile?')) return { ok: true, json: async () => ({ ...surface(Number(query.get('x')), Number(query.get('z'))), live: Array(256).fill(false), hash: 'm', session: 0 }) }
-      if (url.startsWith('/api/nav/tile?')) {
-        if (options.headers['If-None-Match'] === '"' + navHash + '"') return { status: 304 }
-        const cells = Array(256).fill(null); cells[0] = [NAV_WALK, 64]; cells[1] = [NAV_WATER, 63]
-        return { ok: true, status: 200, json: async () => ({ dimension: 0, x: 0, z: 0, cells, trail: [[0, 64, 0, [[1, 0, 0]]]], hash: navHash, session: 0 }) }
-      }
-      if (url.startsWith('/api/world/pois?')) {
-        poiRequests++
-        if (options.headers['If-None-Match'] === '"p1"') return { status: 304 }
-        return { ok: true, status: 200, json: async () => ({ dimension: 0, hash: 'p1', pois: [{ kind: 'storage', x: 20, y: 64, z: 20 }] }) }
-      }
-      return { ok: true, json: async () => ({ blockIds: [] }) }
-    } })
-  vm.runInContext(page.match(/<script>([\s\S]*?)<\/script>/)[1], browser)
-  const settle = () => new Promise(resolve => setImmediate(resolve))
-  const state = { status: 'disconnected', position: null, dimension: null, coverage: { session: 0, ready: false }, worldRevision: 0 }
-  const publish = async () => { events.onmessage({ data: JSON.stringify(state) }); await settle() }
-  await publish()
-  assert.equal(byId('world-view-nav').hidden, false)
-  assert.ok(!requests.some(url => url.startsWith('/api/nav/tile?')), 'The block map does not load navigation tiles')
-  const worldPin = () => byId('map-pins').children.find(pin => pin.className === 'pin pin-center pin-world')
-  assert.equal(worldPin()?.textContent, '📦', 'Detected places are pinned on the block map too')
-  assert.equal(poiRequests, 1)
-  assert.equal(byId('map-world-pois').hidden, false)
-  byId('map-world-pois').onclick()
-  assert.equal(byId('map-world-pois').ariaPressed, 'false')
-  assert.equal(worldPin(), undefined, 'The switch hides detected places so drops stay visible')
-  byId('map-world-pois').onclick()
-  assert.equal(worldPin()?.textContent, '📦')
-  byId('world-view').value = 'nav'; await byId('world-view').onchange(); await settle(); await settle()
-  assert.equal(byId('legend-nav-walk').hidden, false)
-  assert.equal(byId('legend-historic').hidden, true)
-  const navRequests = () => requests.filter(url => url.startsWith('/api/nav/tile?')).length
-  assert.equal(navRequests(), 1, 'Only tiles with navigation knowledge are fetched')
-  assert.ok(requests.some(url => url.startsWith('/api/map/tiles?') && url.includes('nav=1')))
-  assert.ok(navPaints > 0, 'Walkable cells are painted in the navigation colour')
-  assert.ok(strokes > 0, 'The trail is drawn')
-  // The initial view is 112 blocks wide, starting at X/Z -56, drawn on 224 screen pixels.
-  const map = byId('map')
-  const at = block => (block + 56 + .5) * 2
-  map.onpointermove({ clientX: at(0), clientY: at(0) }); frames.shift()()
-  assert.match(byId('map-info').textContent, /X: 0, Z: 0: Begehbar, Y: 64\./)
-  map.onpointermove({ clientX: at(1), clientY: at(0) }); frames.shift()()
-  assert.match(byId('map-info').textContent, /Wasser, Y: 63\./)
-  const painted = navPaints; const count = navRequests()
-  now += 6000; await publish(); await settle()
-  assert.equal(navPaints, painted, 'Unchanged navigation tiles are not rasterized again')
-  assert.equal(navRequests(), count, 'Unchanged fingerprints need no request')
-  assert.ok(poiRequests >= 2 && worldPin(), 'Places are revalidated with their fingerprint and stay pinned after a 304')
-  map.onpointermove({ clientX: at(20), clientY: at(20) }); frames.shift()()
-  assert.equal(byId('map-pin-overlay').hidden, false)
-  assert.match(byId('map-pin-overlay').textContent, /Lager \(automatisch erkannt\)\nX: 20, Y: 64, Z: 20/)
-  byId('world-view').value = 'map'; await byId('world-view').onchange(); await settle(); await settle()
-  assert.equal(byId('legend-nav-walk').hidden, true)
-  map.onpointermove({ clientX: at(2), clientY: at(0) }); frames.shift()()
-  assert.match(byId('map-info').textContent, /minecraft:stone/, 'Back on the block map')
 })
 
 test('complete columns yield detected places and resource counts; unknown sections yield none', async t => {

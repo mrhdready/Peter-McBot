@@ -1,5 +1,7 @@
 # Kartenperformance und Messmodus
 
+> Historisch: Messmodus (`/?measure=1`) und `GET /api/map-performance` gehörten zur alten Oberfläche und sind mit dem Wechsel auf die neue Oberfläche (Dezember 2026) entfallen. Die Werte unten beschreiben den alten Kartencode, aus dem `ui/src/map/` hervorgegangen ist.
+
 In einer kurzen Vergleichsprüfung mit Chrome 157 unter Linux, sichtbarem Tab und 112 × 112 Blöcken wurden vor und nach der Rasteroptimierung jeweils drei Läufe durchgeführt: zehn Sekunden Ruhe, zehn Sekunden Cursorbewegung und 60 erzwungene vollständige Gelände-Neuaufbauten je Lauf.
 
 | Messwert | Vorher | Optimiert |

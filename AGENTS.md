@@ -4,8 +4,8 @@
 
 - `src/` contains strict TypeScript. `bot.ts` owns the command queue and central 20-Hz heartbeat; `state.ts` and `world.ts` manage position, chunks, and coverage. `chunk-worker.ts` decodes chunks off the main thread.
 - `pathfinder.ts` provides shared planning for previews and navigation. `terrain.ts` handles collisions; `navigation.ts` handles movement. Keep previews free of movement and position changes.
-- `web.ts` contains the HTTP/SSE server. The interface lives in `src/ui/` (`index.html`, `style.css`, `app.js`); `pnpm build` copies it to `dist/ui/`, and `web.ts` reads it once at startup and inlines style and script. There is no frontend framework or bundler.
-- `test/*.test.cjs` contains tests; `test/fixtures/` holds captured protocol data. `scripts/` contains compatibility, probe, smoke-test, and build helpers. `docs/` contains architecture, compatibility, and publication guidance.
+- `web.ts` contains the HTTP/SSE server and serves the web UI at `/`. The UI lives in `ui/` (Preact, `@preact/signals`, Vite, Tailwind v4, DaisyUI 5, strict TSX); `pnpm build` writes it to `dist/web-ui/`. `src/ui/viewer.js` is the 3D viewer, bundled to `dist/ui/viewer/` by `scripts/build-viewer.cjs`.
+- `test/*.test.cjs` contains the Node tests, `ui/**/*.test.tsx` the UI tests (Vitest, happy-dom); `test/fixtures/` holds captured protocol data. `scripts/` contains compatibility, probe, smoke-test, and build helpers. `docs/` contains architecture, compatibility, and publication guidance.
 - `patches/` contains required dependency patches. `dist/` and `data/` are generated or local output.
 
 ## Build, Test, and Development Commands
@@ -14,7 +14,8 @@ Use Node.js 24 and pnpm 11.25.0.
 
 - `pnpm install --frozen-lockfile`: install pinned, patched dependencies.
 - `pnpm build`: compile TypeScript into `dist/`.
-- `pnpm test`: compile and run the Node.js test suite.
+- `pnpm test`: compile and run the Node.js and UI test suites.
+- `pnpm dev:ui`: Vite dev server for `ui/`, forwarding `/api` and `/viewer` to a running bot (`BOT_URL`, default `http://127.0.0.1:3000`).
 - `pnpm build` followed by `node --test test/web.test.cjs`: run focused tests.
 - Copy `.env.example` to `.env`, then run `node --env-file=.env dist/main.js`. `pnpm start` uses existing environment variables; it does not load `.env`.
 - `pnpm check:compatibility`: check dependency/protocol compatibility.

@@ -1,5 +1,7 @@
 # Testplan: Neugestaltete Weboberfläche
 
+> Historisch: Dieser Plan gilt für die alte Oberfläche aus `src/ui/` (`index.html`, `app.js`, `style.css`), die im Dezember 2026 durch die Oberfläche aus `ui/` ersetzt wurde (siehe `UI_KONZEPT.md`).
+
 Manuelle Prüfung der neuen Oberfläche (`src/ui/`). Die automatisierten Tests (`pnpm test`) decken IDs, Inline-Script, Verbindungs-Umschalter und Zielwahl aus der Trefferliste ab. Dieser Plan prüft Layout und Bedienung im echten Browser.
 
 Ergebnis je Fall eintragen: ✅ ok · ❌ Fehler (mit Beobachtung) · ➖ nicht geprüft.

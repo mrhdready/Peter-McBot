@@ -6,7 +6,7 @@ Minecraft-Bedrock-Bot mit Websteuerung für einen vorhandenen Server. TypeScript
 
 - AFK-Verbindung über HTTP-NetherNet; manuelles Verbinden und Trennen, Login-Timeout und begrenzte Wiederverbindung. Keine automatische Verbindung beim Prozessstart.
 - Zentraler Welt-State und 20-Hz-Herzschlag; Chunkdecodierung im Worker. Bekannte und unbekannte Weltdaten bleiben unterscheidbar.
-- Weboberfläche mit der Karte im Zentrum und einer Seitenleiste (Ziel & Navigation, Orte, Bot, Umgebungssuche, Spieler, Inventar, Farm, Holzfäller, Züchter, Koch, Collector, Skin, Hilfe; alle außer Ziel & Navigation einklappbar). Die Spielerliste zeigt alle Spieler auf dem Server, Spieler in Reichweite mit Entfernung. Zielwahl und Start ohne Scrollen; auf schmalen Bildschirmen bleibt eine Navigationsleiste unten fixiert. Manuelle Prüfschritte: [docs/TESTPLAN-WEBUI.md](docs/TESTPLAN-WEBUI.md).
+- Weboberfläche für Laptop und Smartphone: die Karte (2D, Navigationsansicht oder 3D) im Zentrum, dazu die Bereiche Status, Karte (Ziel, Orte, Umgebungssuche), Jobs, Inventar und Mehr (Chat, Spieler, Skin, Hilfe); auf dem Laptop als Seitenleiste, auf dem Smartphone als Leiste unten. Konzept: [docs/UI_KONZEPT.md](docs/UI_KONZEPT.md).
 - Inventarsteuerung: „Weglegen“ und „Abwerfen“ je Itemzeile, „Holen“ mit Item-ID-Vorschlägen aus der Server-Registry. Vorgabe ist 1 Stück; „Alles“ betrifft nur die gewählte Item-ID. Weglegen und Holen suchen automatisch nahe Kisten und laufen sie nötigenfalls an. Abwerfen erfolgt am Standort in Blickrichtung. Fortschritt, Fehler und bestätigte Mengen erscheinen im Inventarbereich, auch bei Teilerfolgen. Jeweils ein Inventarauftrag aus UI oder Chat; Stopp bricht ab, bereits bewegte Items bleiben bewegt. Funktioniert auch mit `CHAT_COMMANDS=off`.
 - Umgebungssuche mit Tabs für Blöcke und live gemeldete Item-Drops (Name, Anzahl, Entfernung, Filter und 📦-Kartenmarker). Blocksuche mit Registry-Autovervollständigung, X/Y/Z-Koordinaten, anklickbaren Kartenmarkern und Zielübernahme aus der Trefferliste.
 - Persistente Draufsicht mit Botposition, leichtem historischem Nebel und Übersicht bis 448 × 448 Blöcke. X/Z-Zielauswahl per Klick oder Tastatur, Wegvorschau ohne Bewegung und laufende Restweg-Anzeige.
@@ -87,7 +87,7 @@ Historische Flächen erhalten einen leichten hellen Nebel mit 16 % Deckkraft. Di
 
 Pixelpuffer, gecachte Blockfarben, getrennte Gelände-/Overlay-Ebenen und gebündelte Mausereignisse vermeiden unnötige Zeichenarbeit. Kachelfingerabdrücke und `If-None-Match` verhindern unveränderte Übertragungen. Vollständig unbekannte Kacheln werden ohne separaten Datenabruf übersprungen. Der Container-Healthcheck verwendet `node:http` bei unverändertem Prüftakt.
 
-`/?measure=1` öffnet den zuschaltbaren Messmodus; die Messschleife startet erst per Schaltfläche. Details: [Karte](docs/KARTE.md), [Performancewerte und Grenzen](docs/KARTENPERFORMANCE.md).
+Details: [Karte](docs/KARTE.md), [Performancewerte und Grenzen](docs/KARTENPERFORMANCE.md).
 
 ## GitHub Actions und GHCR
 

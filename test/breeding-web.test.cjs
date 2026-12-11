@@ -13,8 +13,6 @@ test('breeder API validates settings, rejects foreign origins and confirms only 
   const post=body=>fetch(base+'/api/breeder',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
   const status=await fetch(base+'/api/status').then(r=>r.json())
   assert.equal(status.breeder.enabled,false);assert.equal(status.breeder.minimum,4)
-  const page=await fetch(base).then(r=>r.text())
-  assert.match(page,/id="breeder-cows"/);assert.match(page,/id="breeder-minimum"/);assert.match(page,/id="breeder-footprint"/)
   assert.equal((await post({action:'on'})).status,409)
   assert.equal((await post({action:'confirm',id:'invented'})).status,409)
   assert.equal((await post({action:'inspect'})).status,409)

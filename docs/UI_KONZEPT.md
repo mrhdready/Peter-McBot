@@ -123,5 +123,5 @@ Jeder Schritt ist für sich unter `/neu` nutzbar.
 - [x] 4c. Weitere Pins: Weltorte mit Ein/Aus, Suchtreffer, Drops
 - [x] 5. Jobs: Liste → Detail für alle Berufe
 - [x] 6. Inventar-Raster mit API-Erweiterung (`slots`, `selected`, Haltbarkeit) und Icons
-- [ ] 7. „Mehr“: Chat, Spieler, Suche, Skin, Server-Pin, Hilfe; 3D-Viewer als Kartenmodus (lazy). Die Umgebungssuche steckt schon im Tab „Karte“ (4c); die Server-Pin-Entscheidung sitzt in der Karte „Verbindung“ im Status-Tab, wo der Hinweis ohnehin erscheint.
-- [ ] 8. Umschalten: `/neu` → `/`, alte UI und alte UI-Tests löschen, `CLAUDE.md`, `AGENTS.md` und `docs/` anpassen
+- [x] 7. „Mehr“: Chat, Spieler, Suche, Skin, Server-Pin, Hilfe; 3D-Viewer als Kartenmodus (lazy). Die Umgebungssuche steckt schon im Tab „Karte“ (4c); die Server-Pin-Entscheidung sitzt in der Karte „Verbindung“ im Status-Tab, wo der Hinweis ohnehin erscheint.
+- [x] 8. Umschalten: `/neu` → `/`, alte UI und alte UI-Tests löschen, `CLAUDE.md`, `AGENTS.md` und `docs/` anpassen. Entschieden: Messmodus (`/?measure=1`, `/api/map-performance`) und die alte `/api/map` entfallen; `/neu` leitet auf `/` um; Build-Ausgabe `dist/web-ui/`.

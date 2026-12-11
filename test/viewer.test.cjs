@@ -225,12 +225,6 @@ test('viewer socket streams changes, evictions and resets without moving the bot
   assert.equal(response.headers.get('content-encoding'), 'gzip')
   assert.ok((await response.text()).includes('createBotViewer'))
   assert.equal((await fetch(base + '/viewer/../package.json')).status, 404)
-  const page = await fetch(base)
-  assert.match(page.headers.get('content-security-policy'), /worker-src 'self'/)
-  const html = await page.text()
-  assert.match(html, /id="world-view"/)
-  assert.match(html, /id="viewer-invert-x" type="checkbox" role="switch"/)
-  assert.match(html, /id="viewer-invert-y" type="checkbox" role="switch"/)
 })
 
 test('viewer socket streams the bot identity and other players with viewer-space look', { timeout: 15000 }, async t => {

@@ -209,7 +209,6 @@ export function MoreTab ({ version }: { version: string }) {
       <Help />
       <div class="flex items-center gap-3 px-1 text-sm">
         <span class="badge badge-ghost">@{version}</span>
-        <a class="link" href="/">Zur bisherigen Oberfläche</a>
       </div>
     </div>
   )

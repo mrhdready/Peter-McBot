@@ -10,10 +10,10 @@ const target = process.env.BOT_URL ?? 'http://127.0.0.1:3000'
 
 export default defineConfig({
   root,
-  base: '/neu/',
+  base: '/',
   plugins: [preact(), tailwindcss()],
   define: { __VERSION__: JSON.stringify(readFileSync(new URL('../src/ui/version.txt', import.meta.url), 'utf8').trim()) },
-  build: { outDir: '../dist/ui-neu', emptyOutDir: true },
+  build: { outDir: '../dist/web-ui', emptyOutDir: true },
   server: {
     proxy: {
       // The bot rejects POSTs whose Origin is not its own host, so the proxy presents the bot's origin.
