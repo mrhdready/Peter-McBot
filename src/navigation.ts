@@ -687,7 +687,7 @@ export class Navigator {
         const message = error instanceof Error ? error.message : String(error)
         if (message.startsWith('Kein Weg')) {
           const doors = this.world.describeDoors(p.x, p.z, p.y - EYE_HEIGHT)
-          log(`Kein Weg; Türen/Tore im Umkreis von 8 Blöcken (Türöffnen ${this.world.openDoors ? 'an' : 'aus'}): ${doors.length ? '' : 'keine'}`)
+          log(`Kein Weg; Türen/Tore im Umkreis von 8 Blöcken (Türöffnen ${this.world.openDoors && !this.allowed ? 'an' : 'aus'}): ${doors.length ? '' : 'keine'}`)
           for (const line of doors) log('  ' + line)
         }
         this.segmentFailed(message)

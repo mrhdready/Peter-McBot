@@ -1,10 +1,10 @@
 # Testplan: Aktuelle Weboberfläche
 
-Stand: 13.12.2026, anhand von `ui/` und `src/web.ts` aktualisiert. Dieser Plan beschreibt manuelle Prüfungen, keine bestandene Abnahme. Er ersetzt den Testplan der früheren Inline-Oberfläche unter `src/ui/`.
+Stand: 13.12.2026, anhand von `ui/` und `src/web.ts` aktualisiert. Dieser Plan beschreibt manuelle Prüfungen; ausdrücklich vermerkte Live-Rückmeldungen bestätigen einzelne Abläufe, keine vollständige Abnahme. Er ersetzt den Testplan der früheren Inline-Oberfläche unter `src/ui/`.
 
 `pnpm test` baut Backend, Preact-UI und 3D-Viewer und führt danach `node:test` sowie Vitest mit happy-dom aus. Die UI-Tests prüfen Komponenten, Signals, Kartenlogik und Eingaben; sie ersetzen keine visuelle Prüfung oder WebGL-Abnahme im Browser.
 
-Ergebnis je Fall eintragen: ✅ ok · ❌ Fehler mit Beobachtung · ➖ nicht geprüft. Verbindung, Navigation und Jobs verwenden einen echten Minecraft-Spieler; Farm, Holzfäller, Züchter und Inventaraufträge verändern die Welt oder Bestände.
+Ergebnis je Fall eintragen: ✅ ok · ❌ Fehler mit Beobachtung · ➖ nicht geprüft. Verbindung, Navigation und Jobs verwenden einen echten Minecraft-Spieler; Farm, Holzfäller, Züchter, Schäfer und Inventaraufträge verändern die Welt oder Bestände.
 
 ## 0. Vorbereitung und Layout
 
@@ -59,14 +59,17 @@ Dekorative Kartenpins sind nicht per Tab fokussierbar. Gespeicherte Orte und Suc
 
 ## 4. Jobs und Schlaf
 
-1. Unter „Jobs“ jeden der fünf Berufe öffnen: Einstellungen, Ankerwahl, Start/Ende und Status prüfen. Start eines Berufs beendet den vorherigen. UI-Navigation und Stopp beenden den Beruf.
+1. Unter „Jobs“ jeden der sechs Berufe öffnen: Einstellungen, Ankerwahl, Start/Ende und Status prüfen. Start eines Berufs beendet den vorherigen. UI-Navigation und Stopp beenden den Beruf.
 2. Einen Chat- oder Inventarauftrag während eines Berufs ausführen. Beruf bleibt während des Auftrags pausiert und setzt 30 Sekunden nach dessen Ende fort. Ein neuer Auftrag verlängert die Pause bis zu seinem Ende plus 30 Sekunden.
 3. Unter „Status“ → „Schlafen“ beide Schalter prüfen, auch mit zweitem Browser und nach Neustart. Zweiter Schalter nur bei aktiver Automatik bedienbar. Schlaf startet nicht während manueller Arbeit oder deren Haltezeit; ein neuer Auftrag unterbricht Schlaf und wartet bei Navigation auf bestätigtes Aufwachen.
 4. Farm: Standard nur Feldfrüchte; alle fünf Erntegruppen schalten. Reife/unreife Feldfrüchte, Melonen/Kürbisse mit/ohne reifen Stängel, Zuckerrohr, Kakao und Beeren prüfen. Zuckerrohrbasis und Beerenstrauch bleiben, Kakao wird an derselben Seite nachgepflanzt. Unerreichbare Ziele bleiben erhalten.
 5. Farm auf mehreren erreichbaren Höhen: Rückkehr zur Ankerhöhe nach Ernte/Kistenbesuch und auch bei leerer Runde. Blockierter Rückweg bleibt sichtbar und wird nach 30 Sekunden erneut versucht. Gruppenwechsel beendet begonnene Ernte samt Nachpflanzen, bevor die neue Auswahl gilt.
 6. Holzfäller: unabhängige Schalter Bambus/Birke/Fichte, Persistenz und sichere Unterbrechung beim Erdturm prüfen. Collector: Bot-Position/Ort und Itemfilter, Rückkehr zum Anker, erneuter Versuch unerreichbarer Drops nach 30 Sekunden; bei vollem Inventar warten, keine automatische Ablage.
 7. Züchter: Gehege prüfen und Vorschau bestätigen; Arten und Mindestbestände getrennt einstellen. Schutz benannter/angebundener Tiere, Gehegeänderung und Abbruch prüfen. Koch: vorhandenes brennendes Feuer, Fortschritt, bestätigte Sammelbilanz und Ende nach abgearbeiteten Zutaten prüfen.
-8. Reconnect: Farmer, Holzfäller, Collector und Koch bleiben aktiv; alte Welt-/Dropdaten verschwinden. Züchter bleibt aus. Prozessneustart startet alle Berufe ausgeschaltet; gespeicherte Einstellungen bleiben.
+8. Schäfer: Start an Bot-Position oder Wegpunkt; erwachsene Schafe mit Wolle scheren, Jungtiere und geschorene Schafe auslassen. Wolle gezielt einsammeln und in Bereichstruhen ablegen. Drops dicht am Zaun oder im geschlossenen Zauntor von einem sicheren Nachbarplatz aufnehmen, ohne das Tor zu öffnen. Ersatzschere aus dem Hauptinventar verwenden; ohne verbleibende Schere mit `no_shears` beenden, auch während einer Auftragspause. Bei Platzmangel zuerst Ablage versuchen, sonst Scheren pausieren; nach freiem Platz fortsetzen.
+9. Reconnect: Farmer, Holzfäller, Collector und Koch bleiben aktiv; alte Welt-/Dropdaten verschwinden. Züchter und Schäfer bleiben aus. Prozessneustart startet alle Berufe ausgeschaltet; gespeicherte Einstellungen bleiben.
+
+**Live-Rückmeldung zum Schäfer, 13.12.2026:** Der Nutzer bestätigte zunächst den funktionierenden Grundablauf und meldete nicht aufgenommene Wolle am Zaun. Nach der Korrektur auf sichere Nachbarstandplätze bestätigte er: „Okay, jetzt passt es.“ Damit sind Grundablauf und die gemeldete Zaun-Dropsammlung live bestätigt. Werkzeugwechsel, Scherenverlust, Platzmangel, Truhenwechsel und Abbruchfälle sind automatisiert geprüft; ihre Einzelabnahme im Live-Test wurde nicht berichtet.
 
 ## 5. Inventar und Mehr
 

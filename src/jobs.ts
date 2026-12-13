@@ -3,7 +3,7 @@
  *
  *   reflex (none yet) > command > goal (none yet) > sleep > routine
  *
- * Routines (modes) are the long-running jobs farm, lumberjack, collect, cook and breed; at most one is on.
+ * Routines (modes) are the long-running jobs farm, lumberjack, collect, cook, breed and shepherd; at most one is on.
  * Commands are finite player or web UI orders (navigate, give, put, get, drop); at most one runs, and a new one
  * replaces it. While a command runs and for HOLD_MS after it ended, the mode is suspended with reason 'command' and
  * the sleep automation does not start; a command also wakes the bot or aborts a bed approach. Sleep itself suspends
@@ -15,10 +15,10 @@ export type JobStatus = 'done' | 'failed' | 'cancelled' | 'preempted'
 export type JobReason =
   | 'finished' | 'manual' | 'replaced' | 'stopped' | 'ui_navigation' | 'disconnected' | 'preempted'
   | 'unreachable' | 'world_changed' | 'inventory_full' | 'inventory_error' | 'no_fire' | 'fire_out' | 'no_progress'
-  | 'data_missing' | 'pickup_failed' | 'navigation_failed' | 'error'
+  | 'no_shears' | 'data_missing' | 'pickup_failed' | 'navigation_failed' | 'error'
 /** How a job ended: status, reason code, a German message for chat and UI, and optional numbers. */
 export type JobResult = { status: JobStatus; reason?: JobReason; message: string; data?: Record<string, unknown> }
-export type ModeId = 'farm' | 'lumberjack' | 'collect' | 'cook' | 'breed'
+export type ModeId = 'farm' | 'lumberjack' | 'collect' | 'cook' | 'breed' | 'shepherd'
 export type CommandId = 'navigate' | 'give' | 'put' | 'get' | 'drop'
 /** Owner of a navigation: a mode, a put/get run ('chest') or a give hand-over. */
 export type NavigationJob = { id: ModeId | 'chest' | 'give'; token: number }
@@ -28,7 +28,7 @@ export type SuspendReason = 'command' | 'sleep'
 export const HOLD_MS = 30000
 /** A preemption waits at most this long for the running job to reach a safe point (closed inventory, settled request). */
 export const SETTLE_MS = 5000
-export const MODE_LABELS: Record<ModeId, string> = { farm: 'Farming', lumberjack: 'Holzfäller', collect: 'Collector', cook: 'Koch', breed: 'Züchter' }
+export const MODE_LABELS: Record<ModeId, string> = { farm: 'Farming', lumberjack: 'Holzfäller', collect: 'Collector', cook: 'Koch', breed: 'Züchter', shepherd: 'Schäfer' }
 
 const CANCELLED: JobReason[] = ['manual', 'replaced', 'stopped', 'ui_navigation']
 /** Builds a result whose status follows from the reason. */
@@ -37,7 +37,7 @@ export function jobResult (reason: JobReason, message: string, data?: Record<str
   return { status, reason, message, ...(data ? { data } : {}) }
 }
 
-/** What the scheduler needs from a mode; Farmer, Collector, Cook and Breeder implement it. */
+/** What the scheduler needs from a mode; all routine modes implement it. */
 export interface ModeJob {
   /** True while the mode is switched on. */
   readonly on: boolean

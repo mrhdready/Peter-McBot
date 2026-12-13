@@ -1207,3 +1207,91 @@ test('navigation climbs a ladder onto the wall top and back down; a free-hanging
   // The floor below the platform is reachable; only the platform top needs the vine.
   await assert.rejects(plan(world, { x: -5, z: 3, y: 75, exactY: true }), /Kein Weg/)
 })
+
+test('shepherd skips sheep and wool behind a closed door without opening it', async t => {
+  const { world, navigator, step, sent } = await setup(t)
+  const { Shepherd } = require('../dist/shepherd.js')
+  doorWall(world)
+  world.inventory.setRegistry([{ name: 'minecraft:shears', runtime_id: 1 }])
+  const slots = Array(36).fill({ network_id: 0 }); slots[0] = { network_id: 1, count: 1, has_stack_id: true, stack_id: 10 }
+  world.inventory.setContent(slots)
+  world.entities.set('101', { uniqueId: 'sheep-101', type: 'sheep', position: { x: 4.5, y: 71, z: .5 },
+    yaw: 0, headYaw: 0, pitch: 0, living: true, name: '', flagsKnown: true, flags: new Set(), color: 0 })
+  world.items.set('102', { uniqueId: 'wool-102', name: 'minecraft:white_wool', count: 3, position: { x: 4.5, y: 71.125, z: .5 } })
+  let now = 0, navToken = null, walks = 0
+  const shepherd = new Shepherd({ state: world, reach: 64, navigator, now: () => now, entityId: () => 10n,
+    publish () {}, activate () {}, cancelChest () {}, stopNavigation () { navigator.stop(); navToken = null },
+    useChest: async () => { throw new Error('No chest access expected') },
+    enqueue (command) {
+      walks++; navToken = command.origin.job.token
+      navigator.restrictTo(command.origin.restrict)
+      navigator.start({ x: command.x, y: command.y, z: command.z, exactY: command.origin.exactY }, now)
+      return true
+    }
+  })
+  t.after(() => shepherd.off())
+  assert.equal(shepherd.start({ x: .5, z: .5, label: 'Stall' }), null)
+  for (let i = 0; i < 800; i++) {
+    now += 50; step()
+    if (navToken !== null && ['arrived', 'error', 'stopped'].includes(world.navigation.status)) {
+      shepherd.navigationEnded(navToken, world.navigation.status); navToken = null
+    }
+    shepherd.step((name, params) => sent.push({ name, params }))
+    await new Promise(resolve => setImmediate(resolve))
+    if (shepherd.status().activity.startsWith('Wartet auf scherbare')) break
+  }
+  assert.ok(walks > 0)
+  assert.match(shepherd.status().activity, /^Wartet auf scherbare/)
+  assert.equal(shepherd.status().sheared, 0)
+  assert.equal(world.items.size, 1)
+  assert.ok(world.position.x < 2)
+  assert.equal(sent.filter(p => p.name === 'inventory_transaction').length, 0, 'neither gate clicks nor shearing across the wall')
+})
+
+test('shepherd collects wool overlapping a closed fence gate from inside without opening the gate', async t => {
+  const { world, navigator, step, sent } = await setup(t)
+  const { Shepherd } = require('../dist/shepherd.js')
+  for (let z = -5; z <= 5; z++) if (z !== 0) {
+    world.updateBlock({ x: 2, y: 71, z }, hash('stone'))
+    world.updateBlock({ x: 2, y: 72, z }, hash('stone'))
+  }
+  const closed = hashes.get(stateId('spruce_fence_gate', { open_bit: 0, in_wall_bit: 0, 'minecraft:cardinal_direction': 'east' }))
+  world.updateBlock({ x: 2, y: 71, z: 0 }, closed)
+  assert.equal(world.canStandAt(2.5, .5, 71), false)
+  world.inventory.setRegistry([{ name: 'minecraft:shears', runtime_id: 1 }, { name: 'minecraft:white_wool', runtime_id: 2 }])
+  const slots = Array(36).fill({ network_id: 0 }); slots[0] = { network_id: 1, count: 1, has_stack_id: true, stack_id: 10 }
+  world.inventory.setContent(slots)
+  world.items.set('102', { uniqueId: 'wool-102', name: 'minecraft:white_wool', count: 3, position: { x: 2.375, y: 71.125, z: .5 } })
+  let now = 0, navToken = null, pickedUp = false
+  const shepherd = new Shepherd({ state: world, reach: 64, navigator, now: () => now, entityId: () => 10n,
+    publish () {}, activate () {}, cancelChest () {}, stopNavigation () { navigator.stop(); navToken = null },
+    useChest: async () => { throw new Error('No chest access expected') },
+    enqueue (command) {
+      navToken = command.origin.job.token
+      navigator.restrictTo(command.origin.restrict)
+      navigator.start({ x: command.x, y: command.y, z: command.z, exactY: command.origin.exactY }, now)
+      return true
+    }
+  })
+  t.after(() => shepherd.off())
+  assert.equal(shepherd.start({ x: .5, z: .5, label: 'Stall' }), null)
+  for (let i = 0; i < 500 && !pickedUp; i++) {
+    now += 50; step()
+    if (navToken !== null && ['arrived', 'error', 'stopped'].includes(world.navigation.status)) {
+      shepherd.navigationEnded(navToken, world.navigation.status); navToken = null
+    }
+    shepherd.step((name, params) => {
+      sent.push({ name, params })
+      const drop = world.items.get('102')
+      if (name === 'player_auth_input' && drop && Math.hypot(params.position.x - drop.position.x, params.position.y - 1.62 - drop.position.y, params.position.z - drop.position.z) <= 1) {
+        world.items.delete('102'); pickedUp = true
+        world.inventory.setSlot(1, { network_id: 2, count: 3, has_stack_id: true, stack_id: 11 })
+      }
+    })
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  assert.equal(pickedUp, true, shepherd.status().activity)
+  assert.ok(world.position.x < 2)
+  assert.equal(world.blockRuntimeIdAt(2, 71, 0), closed)
+  assert.equal(sent.filter(p => p.name === 'inventory_transaction').length, 0)
+})

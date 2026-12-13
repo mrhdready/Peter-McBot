@@ -6,7 +6,7 @@ import type { Entity } from './entities.js'
 import { EnclosureArea, EnclosureScan, type EnclosureAnchor } from './enclosure.js'
 import { CHEST_IDS } from './inventory-actions.js'
 import { CHEST_CONTAINER, nextTransfer, playerContainer, shortName, stackSize, type Slot } from './inventory.js'
-import { nearestDrop, PICKUP_MS } from './item-collection.js'
+import { nearestDrop, PICKUP_MS, WOOL } from './item-collection.js'
 import type { Navigator } from './navigation.js'
 import { EYE_HEIGHT } from './pathfinder.js'
 import type { Position, WorldState } from './state.js'
@@ -26,7 +26,6 @@ const SPECIES = ['cow', 'chicken', 'pig', 'sheep'] as const
 type Species = typeof SPECIES[number]
 type AnimalSettings = Record<Species, { enabled: boolean; minimum: number }>
 const defaults = (): AnimalSettings => ({ cow: { enabled: true, minimum: 4 }, chicken: { enabled: false, minimum: 4 }, pig: { enabled: false, minimum: 4 }, sheep: { enabled: false, minimum: 4 } })
-const WOOL = ['white', 'orange', 'magenta', 'light_blue', 'yellow', 'lime', 'pink', 'gray', 'light_gray', 'cyan', 'purple', 'blue', 'brown', 'green', 'red', 'black'].map(color => color + '_wool')
 const ANIMALS: Record<Species, { label: string; food: string[]; meat: string[]; drops: string[] }> = {
   cow: { label: 'Kühe', food: ['wheat'], meat: ['beef', 'cooked_beef'], drops: ['leather'] },
   chicken: { label: 'Hühner', food: ['wheat_seeds', 'beetroot_seeds', 'melon_seeds', 'pumpkin_seeds', 'pitcher_pod', 'torchflower_seeds'], meat: ['chicken', 'cooked_chicken'], drops: ['feather', 'egg', 'brown_egg', 'blue_egg'] },

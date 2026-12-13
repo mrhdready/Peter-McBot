@@ -20,7 +20,7 @@ function fakeMode () {
 function setup () {
   let now = 1000; let sleeping = false
   const interrupts = []; const ended = []; const started = []
-  const modes = { farm: fakeMode(), lumberjack: fakeMode(), collect: fakeMode(), cook: fakeMode(), breed: fakeMode() }
+  const modes = { farm: fakeMode(), lumberjack: fakeMode(), collect: fakeMode(), cook: fakeMode(), breed: fakeMode(), shepherd: fakeMode() }
   const jobs = new JobScheduler(modes, () => now, {
     sleepActive: () => sleeping, interruptSleep: () => interrupts.push(now),
     inventoryBusy: () => Object.values(modes).some(mode => mode.busy),

@@ -15,6 +15,7 @@ const state: Snapshot = {
   lumberjack: { ...off, groups: { field: true, blocks: false, cane: false, cocoa: false, berries: false }, woods: { bamboo: true, birch: false, spruce: false } },
   collector: { ...off, item: null },
   cook: off,
+  shepherd: off,
   breeder: { ...off, anchor: null, animals: { cow: animal(true), chicken: animal(false), pig: animal(false), sheep: animal(false) } }
 }
 
@@ -41,7 +42,7 @@ test('zeigt den aktiven Job und alle Berufe; „Beenden“ schaltet den Modus au
   render(<JobsTab />)
   expect(screen.getByText('Erntet Weizen – Anker: Bot-Position, Radius 24.')).toBeTruthy()
   const rows = screen.getAllByRole('button', { name: /öffnen$/ }).map(row => row.getAttribute('aria-label'))
-  expect(rows).toEqual(['Farm öffnen', 'Holzfäller öffnen', 'Züchter öffnen', 'Koch öffnen', 'Collector öffnen'])
+  expect(rows).toEqual(['Farm öffnen', 'Holzfäller öffnen', 'Züchter öffnen', 'Schäfer öffnen', 'Koch öffnen', 'Collector öffnen'])
   expect(screen.getByRole('button', { name: 'Farm öffnen' }).textContent).toContain('An')
   fireEvent.click(screen.getByRole('button', { name: 'Beenden' }))
   await waitFor(() => expect(posted('/api/farm')).toEqual([{ action: 'off' }]))
@@ -97,4 +98,16 @@ test('Züchter: Gehege prüfen, Grundriss bestätigen, Tiere gesammelt speichern
   fireEvent.input(minimum, { target: { value: '6' } })
   fireEvent.blur(minimum)
   await waitFor(() => expect(posted('/api/breeder').at(-1)?.animals.cow).toEqual({ enabled: true, minimum: 6 }))
+})
+
+test('Schäfer startet am Wegpunkt und zeigt seinen laufenden Status mit Beenden', async () => {
+  render(<JobsTab />)
+  fireEvent.click(screen.getByRole('button', { name: 'Schäfer öffnen' }))
+  fireEvent.change(await screen.findByLabelText('Anker'), { target: { value: 'p1' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Schäfer starten' }))
+  await waitFor(() => expect(posted('/api/shepherd')).toEqual([{ action: 'on', place: 'p1' }]))
+  snapshot.value = { ...state, shepherd: { ...off, enabled: true, anchor: { x: 20, z: 5, label: 'Felder' }, activity: 'Schert Schaf' }, jobs: { ...state.jobs, active: 'shepherd' } }
+  expect(await screen.findByText('Schert Schaf – Anker: Felder, Radius 24.')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Schäfer beenden' }))
+  await waitFor(() => expect(posted('/api/shepherd').at(-1)).toEqual({ action: 'off' }))
 })

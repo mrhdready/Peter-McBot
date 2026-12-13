@@ -95,7 +95,7 @@ test('the bot name prefix is case-insensitive, allows @ and a separator, and mus
   await command('ich sag Peter Bot hallo')
   await command('Peter Bot tanz')
   await command('Peter Bot')
-  assert.deepEqual(said(), ['Hallo Alex!', 'Hallo Alex!', 'Befehle: hallo, go <Wegpunkt>, come, find <Block>, inventory, give <Item> [Anzahl], put <Item>|all [Anzahl], get <Item> [Anzahl], farming on|once|off [Wegpunkt], collect [<Item>|off], cook on|off [Wegpunkt], stop', 'Befehle: hallo, go <Wegpunkt>, come, find <Block>, inventory, give <Item> [Anzahl], put <Item>|all [Anzahl], get <Item> [Anzahl], farming on|once|off [Wegpunkt], collect [<Item>|off], cook on|off [Wegpunkt], stop'])
+  assert.deepEqual(said(), ['Hallo Alex!', 'Hallo Alex!', 'Befehle: hallo, go <Wegpunkt>, come, find <Block>, inventory, give <Item> [Anzahl], put <Item>|all [Anzahl], get <Item> [Anzahl], farming on|once|off [Wegpunkt], collect [<Item>|off], cook on|off [Wegpunkt], shepherd on|off [Wegpunkt], stop', 'Befehle: hallo, go <Wegpunkt>, come, find <Block>, inventory, give <Item> [Anzahl], put <Item>|all [Anzahl], get <Item> [Anzahl], farming on|once|off [Wegpunkt], collect [<Item>|off], cook on|off [Wegpunkt], shepherd on|off [Wegpunkt], stop'])
 })
 
 test('a player gets one command per 2 s; other players are not throttled', async t => {
@@ -798,4 +798,22 @@ test('cook and koch support status, named anchors, manual pause and stop', async
   assert.equal(bot.cook.status().anchor.label, 'meiner Position')
   await command('Peter Bot stop')
   assert.equal(bot.cook.status().enabled, false)
+})
+
+test('shepherd chat aliases start at a waypoint, report status and stop; missing shears are reported', async t => {
+  const { bot, client, places, command, said } = setup(t)
+  client.emit('item_registry', { itemstates: [{ name: 'minecraft:shears', runtime_id: 1 }] })
+  client.emit('inventory_content', { window_id: 'inventory', input: Array(36).fill({ network_id: 0 }) })
+  await command('Peter Bot shepherd on')
+  assert.match(said().at(-1), /Schere/); assert.equal(bot.shepherd.on, false)
+  client.emit('inventory_slot', { window_id: 'inventory', slot: 12, item: { network_id: 1, count: 1, has_stack_id: true, stack_id: 20 } })
+  const place = await places.add({ name: 'Schafweide', x: 4, z: 2, dimension: 0, icon: 'farm' })
+  await command('Peter Bot schäfer an Schafweide')
+  assert.equal(bot.shepherd.on, true); assert.equal(bot.jobs.snapshot().active, 'shepherd')
+  assert.deepEqual(bot.shepherd.status().anchor, { x: place.x + .5, z: place.z + .5, label: place.name })
+  await command('Peter Bot schaefer')
+  assert.match(said().at(-1), /Schäfer:/)
+  await command('Peter Bot shepherd off')
+  assert.equal(bot.shepherd.on, false)
+  assert.ok(bot.events.read(0, 500).events.some(e => e.type === 'job_ended' && e.job === 'shepherd' && e.reason === 'manual'))
 })

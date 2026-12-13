@@ -23,6 +23,7 @@ const DEFAULT_WOODS: Record<WoodType, boolean> = { bamboo: true, birch: false, s
 const HINTS: Partial<Record<ModeId, string>> = {
   farm: 'Auswahl wird gespeichert. Nach jeder Runde kehrt der Bot zum Anker zurück.',
   lumberjack: 'Erntet Bambus ab zwei Blöcken Höhe und fällt Birken und normale Fichten im Radius von 24 Blöcken, sammelt Drops und lagert die Ernte in Kisten ein. Für hohe Bäume braucht der Bot Erde im Inventar.',
+  shepherd: 'Schert erwachsene Schafe mit nachgewachsener Wolle im gleichen Radius wie die Farm. Sammelt Wolle und lagert sie in erreichbaren Kisten ein. Benötigt eine Schere; ohne Ersatzschere endet der Job. Bei Platzmangel pausiert er.',
   cook: 'Grillt vorhandene Lebensmittel an einem brennenden Lagerfeuer im Umkreis von bis zu 24 Blöcken und sammelt fertiges Essen ein.',
   collect: 'Sammelt Items im Umkreis des Ankers ein, auf Wunsch nur eine Item-ID.'
 }

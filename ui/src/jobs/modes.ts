@@ -1,17 +1,18 @@
-// The five modes of the job scheduler: names, endpoints and their part of the SSE snapshot.
+// The modes of the job scheduler: names, endpoints and their part of the SSE snapshot.
 import { signal } from '@preact/signals'
 import { post, type ModeId, type ModeStatus, type Snapshot } from '../api'
 
-export interface ModeInfo { name: string, icon: string, endpoint: string, key: 'farm' | 'lumberjack' | 'collector' | 'cook' | 'breeder', summary: string }
+export interface ModeInfo { name: string, icon: string, endpoint: string, key: 'farm' | 'lumberjack' | 'collector' | 'cook' | 'breeder' | 'shepherd', summary: string }
 
 export const MODES: Record<ModeId, ModeInfo> = {
   farm: { name: 'Farm', icon: '🌾', endpoint: '/api/farm', key: 'farm', summary: 'Erntet reife Pflanzen, pflanzt nach und lagert Überschuss ein.' },
   lumberjack: { name: 'Holzfäller', icon: '🪓', endpoint: '/api/lumberjack', key: 'lumberjack', summary: 'Erntet Bambus und fällt Birken und Fichten.' },
   breed: { name: 'Züchter', icon: '🐄', endpoint: '/api/breeder', key: 'breeder', summary: 'Züchtet Tiere im Gehege bis zum Mindestbestand.' },
+  shepherd: { name: 'Schäfer', icon: '🐑', endpoint: '/api/shepherd', key: 'shepherd', summary: 'Schert erwachsene Schafe, sammelt Wolle und lagert sie ein.' },
   cook: { name: 'Koch', icon: '🍳', endpoint: '/api/cook', key: 'cook', summary: 'Grillt Lebensmittel am Lagerfeuer.' },
   collect: { name: 'Collector', icon: '🧺', endpoint: '/api/collector', key: 'collector', summary: 'Sammelt herumliegende Items ein.' }
 }
-export const MODE_ORDER: ModeId[] = ['farm', 'lumberjack', 'breed', 'cook', 'collect']
+export const MODE_ORDER: ModeId[] = ['farm', 'lumberjack', 'breed', 'shepherd', 'cook', 'collect']
 
 /** The detail view the "Jobs" tab shows; null is the list. */
 export const jobDetail = signal<ModeId | null>(null)
@@ -22,7 +23,7 @@ export function modeStatus (state: Snapshot | null, id: ModeId): ModeStatus | nu
     const breeder = state?.breeder
     return breeder ? { ...breeder, anchor: breeder.anchor && { ...breeder.anchor, label: 'Gehege' } } : null
   }
-  return state?.[MODES[id].key as 'farm' | 'lumberjack' | 'collector' | 'cook'] ?? null
+  return state?.[MODES[id].key as 'farm' | 'lumberjack' | 'collector' | 'cook' | 'shepherd'] ?? null
 }
 
 const clock = (ms: number) => new Date(ms).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })

@@ -44,3 +44,6 @@ export function nearestDrop (state: WorldState, accepts: (id: string, item: Item
 
 export const dropColumn = (item: ItemEntity) => ({ x: Math.floor(item.position.x), z: Math.floor(item.position.z) })
 export const PICKUP_MS = 1500
+
+/** Metadata colour order shared by sheep jobs; old servers may report the generic `wool` item too. */
+export const WOOL = ['white', 'orange', 'magenta', 'light_blue', 'yellow', 'lime', 'pink', 'gray', 'light_gray', 'cyan', 'purple', 'blue', 'brown', 'green', 'red', 'black'].map(color => color + '_wool')

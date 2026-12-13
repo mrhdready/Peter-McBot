@@ -17,7 +17,7 @@ const COME_DISTANCE = 2
 // After walking up, the receiver must still be this close (horizontally) or the bot keeps the items.
 const GIVE_REACH = 4
 const INVENTORY_LINES = 8
-const HELP = 'Befehle: hallo, go <Wegpunkt>, come, find <Block>, inventory, give <Item> [Anzahl], put <Item>|all [Anzahl], get <Item> [Anzahl], farming on|once|off [Wegpunkt], collect [<Item>|off], cook on|off [Wegpunkt], stop'
+const HELP = 'Befehle: hallo, go <Wegpunkt>, come, find <Block>, inventory, give <Item> [Anzahl], put <Item>|all [Anzahl], get <Item> [Anzahl], farming on|once|off [Wegpunkt], collect [<Item>|off], cook on|off [Wegpunkt], shepherd on|off [Wegpunkt], stop'
 const MAX_AMOUNT = 2304
 // The player name of commands from the web UI (see BotController and InventoryActions).
 const WEB_UI = 'Web-UI'
@@ -66,7 +66,8 @@ export class ChatCommands {
         case 'get': return await this.get(sender, rest)
         case 'farming': case 'farm': return await this.farming(sender, rest)
         case 'collect': return this.collect(rest)
-        case 'cook': case 'koch': return await this.cooking(rest)
+        case 'cook': case 'koch': return await this.anchoredMode(rest, 'cook')
+        case 'shepherd': case 'schäfer': case 'schaefer': return await this.anchoredMode(rest, 'shepherd')
         case 'stop': return this.stop()
         default: return this.say(HELP)
       }
@@ -246,15 +247,16 @@ export class ChatCommands {
     return { query, requested }
   }
 
-  private async cooking (words: string[]) {
+  private async anchoredMode (words: string[], id: 'cook' | 'shepherd') {
     const [action = '', ...placeWords] = words
-    const cook = this.bot.cook
+    const mode = this.bot[id]
+    const label = id === 'shepherd' ? 'Schäfer' : 'Koch'
     if (!action) {
-      const status = cook.status()
-      return this.say(`Koch: ${status.activity}.` + (status.lastSummary ? ' Zuletzt: ' + status.lastSummary : ''))
+      const status = mode.status()
+      return this.say(`${label}: ${status.activity}.` + (status.lastSummary ? ' Zuletzt: ' + status.lastSummary : ''))
     }
-    if (action === 'off' || action === 'aus') { if (!cook.off()) this.say('Koch ist schon aus.'); return }
-    if (action !== 'on' && action !== 'an') return this.say('cook on [Wegpunkt], cook off oder cook (Status)')
+    if (action === 'off' || action === 'aus') { if (!mode.off()) this.say(label + ' ist schon aus.'); return }
+    if (action !== 'on' && action !== 'an') return this.say(`${id} on [Wegpunkt], ${id} off oder ${id} (Status)`)
     const p = this.bot.state.position
     if (!p) return this.say('Meine Position ist gerade unbekannt.')
     const session = this.bot.state.worldSession
@@ -265,7 +267,7 @@ export class ChatCommands {
       if (session !== this.bot.state.worldSession) return this.say('Welt gewechselt; bitte erneut starten.')
       anchor = { x: place.x + .5, z: place.z + .5, label: place.name }
     }
-    const error = cook.start(anchor)
+    const error = mode.start(anchor)
     if (error) this.say(error)
   }
 

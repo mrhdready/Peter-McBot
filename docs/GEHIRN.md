@@ -42,7 +42,7 @@ Bot-Prozess
 
 ### Job-Scheduler
 
-Aktuell implementiert `ModeJob` die gemeinsame Schnittstelle für die fünf Berufsmodi; Ergebnisse kommen über `onEnded(result)` zum Scheduler und als `job_ended` auf den Bus. Endliche Aufträge werden über `beginCommand`/`finishCommand` mit Token verwaltet. Es gibt keine allgemeine `start → Promise<JobResult>`-Schnittstelle. Priorität im Code: `command > sleep > routine`; Reflex- und Zielstufe sind noch unbelegt. Aufträge pausieren Berufe während ihrer Laufzeit und für `HOLD_MS = 30000` nach Ende. Eine UI-Navigation beendet den Beruf.
+Aktuell implementiert `ModeJob` die gemeinsame Schnittstelle für die sechs Berufsmodi; Ergebnisse kommen über `onEnded(result)` zum Scheduler und als `job_ended` auf den Bus. Endliche Aufträge werden über `beginCommand`/`finishCommand` mit Token verwaltet. Es gibt keine allgemeine `start → Promise<JobResult>`-Schnittstelle. Priorität im Code: `command > sleep > routine`; Reflex- und Zielstufe sind noch unbelegt. Aufträge pausieren Berufe während ihrer Laufzeit und für `HOLD_MS = 30000` nach Ende. Eine UI-Navigation beendet den Beruf.
 
 Der ursprüngliche Entwurf sah Folgendes vor (Abweichungen siehe oben):
 
@@ -108,7 +108,8 @@ Aktuelle Abweichungen vom Entwurf unten:
 - Der Snapshot ist `jobs: {active, command, suspended, holdUntil}`.
 - `AutoSleeper` bleibt eine eigene, mit dem Scheduler verdrahtete Klasse. Sichere Punkte werden über `jobs.settling()` geprüft (höchstens 5 s); Inventaranfragen werden vor dem Schließen abgewickelt.
 - Eine zweite Inventaraktion wird abgelehnt, statt die erste zu ersetzen. `find` sucht nur und startet keine Navigation. Navigationsgrenzen heißen `origin.restrict`, nicht `restrictTo`.
-- Nach Verbindungsverlust bleiben Farmer, Holzfäller, Collector und Koch aktiv; der Züchter schaltet sich aus.
+- Nach Verbindungsverlust bleiben Farmer, Holzfäller, Collector und Koch aktiv; Züchter und Schäfer schalten sich aus.
+- Seit 13.12.2026 ergänzt `shepherd` (Schäfer) die Berufsmodi: eigener `ModeJob`, tokenbasierter Abbruch und strukturierter Abschluss, bei fehlender Schere mit `reason: 'no_shears'`. Beginn, Ende und bestätigte Scherfortschritte nutzen die bestehenden Jobereignisse.
 - Die Host-Callbacks `activate` bestehen als dünne Aufrufe von `jobs.activate(id)` fort; die frühere fünffache Abstimmung ist zentralisiert.
 
 Die folgenden Unterabschnitte bewahren den ursprünglichen M1-Plan und sind keine Beschreibung der aktuellen Schnittstellen.

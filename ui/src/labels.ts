@@ -9,6 +9,6 @@ export const STATUS_TONES: Record<BotStatus, string> = {
   dead: 'badge-error', error: 'badge-error', awaiting_pin: 'badge-warning'
 }
 export const JOB_LABELS: Record<ActiveJob, string> = {
-  farm: 'Farm', lumberjack: 'Holzfäller', collect: 'Collector', cook: 'Koch', breed: 'Züchter', sleep: 'Schlafen',
+  farm: 'Farm', lumberjack: 'Holzfäller', collect: 'Collector', cook: 'Koch', breed: 'Züchter', shepherd: 'Schäfer', sleep: 'Schlafen',
   navigate: 'Unterwegs', give: 'Übergabe', put: 'Einlagern', get: 'Holen', drop: 'Abwerfen'
 }

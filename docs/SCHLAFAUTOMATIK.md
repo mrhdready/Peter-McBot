@@ -23,7 +23,7 @@ Der gesamte Bettanlauf einschließlich Vorbereitung dauert höchstens 60 Sekunde
 
 **Stopp** verwirft das pausierte Ziel und wartende Aufträge, beendet alle fünf Berufsmodi und sperrt weitere Schlafversuche. Ein neuer manueller Arbeitsauftrag oder Aus- und Einschalten der Automatik gibt die Sperre frei. Ausschalten während eines Schlafablaufs fordert Aufstehen an und setzt die pausierte Arbeit nach bestätigtem Aufwachen fort. Bei fehlender Wachbestätigung bleibt die Arbeit pausiert und die Oberfläche zeigt den Grund.
 
-Reconnects verwerfen alte Schlafsignale, Suchergebnisse und Bettkoordinaten. Navigation wird nicht aus einem früheren Weltzustand übernommen. Farmer, Holzfäller, Collector und Koch bleiben für Reconnect aktiv; der Züchter schaltet sich bei Verbindungsverlust aus. Bettbenutzung kann den Respawnpunkt des Bots ändern.
+Reconnects verwerfen alte Schlafsignale, Suchergebnisse und Bettkoordinaten. Navigation wird nicht aus einem früheren Weltzustand übernommen. Farmer, Holzfäller, Collector und Koch bleiben für Reconnect aktiv; Züchter und Schäfer schalten sich bei Verbindungsverlust aus. Bettbenutzung kann den Respawnpunkt des Bots ändern.
 
 ## Andere Spieler
 
