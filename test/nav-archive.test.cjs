@@ -215,7 +215,7 @@ test('complete columns yield detected places and resource counts; unknown sectio
   const column = { x: 1, z: 0, sections: new Map(), attempts: new Map(), requests: new Map() }
   for (let sy = -4; sy <= 19; sy++) column.sections.set(sy, { data: new Uint32Array(8192).fill(id('air')) })
   const put = (x, y, z, name, layer = 0) => { column.sections.get(Math.floor(y / 16)).data[layer * 4096 + (x << 8) | ((y & 15) << 4) | z] = id(name) }
-  put(1, 64, 1, 'chest'); put(2, 64, 1, 'chest') // double chest
+  put(1, 64, 1, 'chest'); put(2, 64, 1, 'chest') // retain both blocks; block entities identify pairing
   put(3, 64, 3, 'bed'); put(3, 64, 4, 'bed') // both bed halves
   put(5, 70, 5, 'chest') // a second chest further up
   put(6, 64, 6, 'lit_furnace'); put(7, 64, 7, 'crafting_table'); put(8, 64, 8, 'brewing_stand')
@@ -225,7 +225,7 @@ test('complete columns yield detected places and resource counts; unknown sectio
   put(14, 64, 14, 'reeds'); put(15, 64, 15, 'bamboo')
   const features = world.columnFeatures(column)
   assert.deepEqual(features.pois, [
-    ['storage', 17, 64, 1], ['bed', 19, 64, 3], ['storage', 21, 70, 5], ['cooking', 22, 64, 6], ['crafting', 23, 64, 7], ['magic', 24, 64, 8]
+    ['storage', 17, 64, 1, 'minecraft:chest'], ['storage', 18, 64, 1, 'minecraft:chest'], ['bed', 19, 64, 3], ['storage', 21, 70, 5, 'minecraft:chest'], ['cooking', 22, 64, 6], ['crafting', 23, 64, 7], ['magic', 24, 64, 8]
   ])
   assert.deepEqual(features.resources, { farmland: 3, crops: 3, logs: 2, bamboo: 1, sugar_cane: 1, water: 2 })
   column.sections.delete(-4)

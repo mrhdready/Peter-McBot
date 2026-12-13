@@ -1,3 +1,4 @@
+import { storageEntity } from './storage-blocks.js'
 import { parentPort } from 'node:worker_threads'
 import { campfireEntity } from './campfire.js'
 
@@ -117,7 +118,8 @@ port.on('message', async message => {
       data[l * 4096 + i] = column.getBlockStateId({ x: i >>> 8, y: message.y * 16 + ((i >>> 4) & 15), z: i & 15, l })
     }
     const campfires = Object.values(column.blockEntities).map(campfireEntity).filter(Boolean)
-    port.postMessage({ type: 'decoded', id: message.id, data, campfires }, [data.buffer])
+    const chestPairs = Object.values(column.blockEntities).map(storageEntity).filter(Boolean)
+    port.postMessage({ type: 'decoded', id: message.id, data, campfires, chestPairs }, [data.buffer])
   } catch (error) {
     port.postMessage({ type: 'error', id: message.id, error: error instanceof Error ? error.message : String(error) })
   }

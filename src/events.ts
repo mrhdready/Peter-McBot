@@ -28,6 +28,7 @@ export type BotEventBody =
   | { type: 'player_near' | 'player_far'; name: string; distance: number }
   | { type: 'time_phase'; phase: DayPhase }
   | { type: 'weather_changed'; rain: boolean; thunder: boolean }
+  | { type: 'storage_changed'; dimension: number; blocks: Position[]; observedAt: number | null; invalid: boolean }
   | { type: 'item_picked'; name: string; count: number }
 export type BotEvent = BotEventBody & { seq: number; time: number }
 export type EventType = BotEventBody['type']

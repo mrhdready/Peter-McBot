@@ -1,7 +1,7 @@
 // The part of the SSE snapshot (`GET /api/stream`) the new UI reads so far; see `snapshot` in src/web.ts and src/state.ts.
 export type BotStatus = 'disconnected' | 'connecting' | 'spawned' | 'reconnecting' | 'dead' | 'error' | 'awaiting_pin'
 export type ModeId = 'farm' | 'lumberjack' | 'collect' | 'cook' | 'breed' | 'shepherd'
-export type CommandId = 'navigate' | 'give' | 'put' | 'get' | 'drop'
+export type CommandId = 'navigate' | 'give' | 'put' | 'get' | 'drop' | 'inspect'
 export type ActiveJob = ModeId | CommandId | 'sleep'
 
 export interface SleepStatus { enabled: boolean, onlyWithPlayers: boolean, blocked: boolean, message: string }
@@ -39,6 +39,8 @@ export interface Snapshot {
   armor: number | null
   experienceLevel: number | null
   inventorySlots: { occupied: number, free: number, total: number } | null
+  storageRevision?: number
+  inspection?: { busy: boolean, activity: string, result: { status: string, reason?: string, message: string, data?: { entries?: { position: { x: number, y: number, z: number }, result: { status: string, message: string } }[] } } | null }
   inventoryRevision?: number
   /** The running or last put/get/drop/give; one at a time. */
   inventoryAction?: { busy: boolean, action: 'put' | 'get' | 'drop' | 'give' | null, item: string | null, requested: number | null, moved: number, activity: string, lastSummary: string }
@@ -90,11 +92,11 @@ export interface HistoryEntry { x: number, z: number, dimension: number, at: num
 export interface Places { dimension: number, pois: Poi[], history: HistoryEntry[] }
 
 /** One inventory slot (`GET /api/inventory`); damage and maxDurability only for items that wear. */
-export interface SlotView { name: string, count: number, damage?: number, maxDurability?: number }
+export interface SlotView { name: string, count: number, damage?: number, maxDurability?: number, customName?: string, details?: string[] }
 export interface InventoryData { revision: number, known: boolean, items: { name: string, count: number }[], selected: number, slots: (SlotView | null)[] }
 
 /** Optional stores the server was started with (`GET /api/features`). */
-export interface Features { archive: boolean, nav: boolean, places: boolean, skin: boolean }
+export interface Features { archive: boolean, nav: boolean, places: boolean, skin: boolean, storage?: boolean }
 
 async function failure (response: Response) {
   return new Error((await response.json().catch(() => null))?.error ?? `HTTP ${response.status}`)

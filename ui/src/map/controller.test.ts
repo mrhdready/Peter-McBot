@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { playerAnimal } from './colors'
-import { MapController, type MapInput } from './controller'
+import { MapController, type MapInput, type WorldPoi } from './controller'
 
 // happy-dom has no 2D canvas: a context whose drawing calls do nothing.
 function fakeContext () {
@@ -40,7 +40,7 @@ const input = (overrides: Partial<MapInput> = {}): MapInput => ({
 
 let map: MapController
 let pins: HTMLElement
-let calls: { status: string[], follow: boolean[], dimension: number[], select: number[][], place: string[], info: string[], labels: (string | undefined)[] }
+let calls: { status: string[], follow: boolean[], dimension: number[], select: number[][], place: string[], info: string[], labels: (string | undefined)[], storage: { pois: WorldPoi[], dimension: number }[] }
 let canvas: HTMLCanvasElement
 let fetch: ReturnType<typeof fakeFetch>
 
@@ -49,12 +49,13 @@ beforeEach(() => {
   fetch = fakeFetch()
   vi.stubGlobal('fetch', fetch)
   pins = document.createElement('div')
-  calls = { status: [], follow: [], dimension: [], select: [], place: [], info: [], labels: [] }
+  calls = { status: [], follow: [], dimension: [], select: [], place: [], info: [], labels: [], storage: [] }
   canvas = document.createElement('canvas')
   map = new MapController(
     { canvas, ground: document.createElement('canvas'), pins, overlay: document.createElement('div') },
     {
       status: text => calls.status.push(text), info: text => calls.info.push(text), follow: value => calls.follow.push(value), dimension: value => calls.dimension.push(value),
+      storage: (pois, dimension) => calls.storage.push({ pois, dimension }),
       select: (x, z, label) => { calls.select.push([x, z]); calls.labels.push(label) }, place: poi => calls.place.push(poi.name)
     }
   )
@@ -164,4 +165,20 @@ test('Weltorte, Suchtreffer (ein Pin je Spalte) und Drops werden gezeigt und als
   at(-19.5, -19.5)
   expect(calls.select).toEqual([[-30, -30], [-6, -26], [-20, -20]])
   expect(calls.labels).toEqual(['diamond_ore', 'wheat', 'Bett'])
+})
+
+
+test('gestapelte Lager teilen einen Pin; ein Klick erhält alle Höhen für die Seitenleiste', async () => {
+  const baseFetch = fakeFetch()
+  const pois = [{ kind: 'storage', x: -20, y: 64, z: -20, block: 'minecraft:chest' }, { kind: 'storage', x: -20, y: 66, z: -20, block: 'minecraft:barrel' }]
+  fetch.mockImplementation(async url => String(url).startsWith('/api/world/pois') ? reply({ hash: 'stack', pois }) : baseFetch(url))
+  vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 448, 448))
+  map.setWorldPois(true)
+  map.setState(input())
+  await vi.waitFor(() => expect(calls.status.at(-1)).toMatch(/^112 × 112/))
+  map.setMarks({ ...marks, target: null, places: null, showWorld: true })
+  expect([...pins.children].filter(pin => pin.textContent === '📦')).toHaveLength(1)
+  at(-19.5, -19.5)
+  expect(calls.storage).toEqual([{ pois, dimension: 0 }])
+  expect(calls.select).toEqual([])
 })

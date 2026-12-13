@@ -1,3 +1,4 @@
+import { selectedStorage, StoragePanel } from './storage-panel'
 import { useSignal } from '@preact/signals'
 import type { ComponentChildren } from 'preact'
 import { message, type Poi } from '../api'
@@ -112,6 +113,7 @@ export function MapTab () {
   const placesEnabled = features.value?.places === true
   return (
     <div class="p-3 space-y-3">
+      {selectedStorage.value && <StoragePanel key={`${selectedStorage.value.dimension}:${selectedStorage.value.pois[0].x}:${selectedStorage.value.pois[0].z}`} />}
       <Section title="Ziel">
         {target.value
           ? <TargetCard />

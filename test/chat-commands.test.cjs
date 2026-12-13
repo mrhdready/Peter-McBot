@@ -817,3 +817,79 @@ test('shepherd chat aliases start at a waypoint, report status and stop; missing
   assert.equal(bot.shepherd.on, false)
   assert.ok(bot.events.read(0, 500).events.some(e => e.type === 'job_ended' && e.job === 'shepherd' && e.reason === 'manual'))
 })
+
+test('inspect reads stacked chests without transfers; put/get persist confirmed contents through the same window path', async t => {
+  const { StorageStore } = require('../dist/storage.js')
+  const lower = chestAt(1, 0, 27, { 0: slotItem(3, 5, 50) })
+  const upper = { ...chestAt(1, 0, 27, { 1: slotItem(3, 8, 51) }), y: 73 }
+  const env = chestSetup(t, [lower, upper], { 0: slotItem(3, 10, 1) })
+  const { bot, client, ticks, requests } = env
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-storage-window-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  bot.storage = new StorageStore(root, 'server', 'world')
+  bot.state.blockNameAt = () => 'minecraft:chest'
+  const positions = [lower, upper].map(({ x, y, z }) => ({ x, y, z }))
+  const inspect = bot.inspection.start(0, positions)
+  assert.equal(bot.jobs.snapshot().active, 'inspect')
+  await ticks(1)
+  // Another player's server update arrives while the container is open.
+  client.emit('inventory_slot', { window_id: 2, slot: 0, item: packetItem(slotItem(3, 6, 55)) })
+  client.emit('inventory_slot', { window_id: 99, slot: 0, item: packetItem(slotItem(3, 99, 55)) })
+  await ticks(200, () => !bot.inspection.status().busy)
+  assert.equal((await inspect).status, 'done')
+  assert.equal(requests.length, 0)
+  const records = await bot.storage.list(0)
+  assert.equal(records.length, 2)
+  assert.equal(records.find(r => r.blocks[0].y === 71).slots[0].count, 6)
+  assert.equal(records.find(r => r.blocks[0].y === 73).slots[1].count, 8)
+  assert.equal(bot.state.inventory.items()[0].count, 10)
+  bot.inventoryActions.execute('put', 'dirt', 4)
+  await ticks(200, () => !bot.inventoryActions.status().busy)
+  assert.equal((await bot.storage.list(0)).find(r => r.blocks[0].y === 71).slots[0].count, 9)
+  bot.inventoryActions.execute('get', 'dirt', 2)
+  await ticks(200, () => !bot.inventoryActions.status().busy)
+  assert.equal((await bot.storage.list(0)).find(r => r.blocks[0].y === 71).slots[0].count, 7)
+})
+
+test('inspection skips unavailable chests, deduplicates true double chests and preserves memory on cancellation', async t => {
+  const { StorageStore } = require('../dist/storage.js')
+  const locked = chestAt(1, 0, 27, {}, { locked: true })
+  const double = chestAt(-1, 0, 54, { 0: slotItem(3, 8, 51) })
+  const other = { x: -2, y: 71, z: 0 }
+  const { bot, ticks, clicks } = chestSetup(t, [locked, double], {})
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-storage-inspect-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  bot.storage = new StorageStore(root, 'server', 'world')
+  bot.state.blockNameAt = () => 'minecraft:chest'
+  bot.state.storagePairAt = p => p.x === -1 ? other : null
+  const position = ({ x, y, z }) => ({ x, y, z })
+  const work = bot.inspection.start(0, [position(locked), position(double), other])
+  await ticks(300, () => !bot.inspection.status().busy)
+  const result = await work
+  assert.equal(result.status, 'failed')
+  assert.equal(result.message, '1 von 2 Lager inspiziert.')
+  assert.equal(clicks.length, 2)
+  assert.equal((await bot.storage.list(0, -2, 0))[0].slots.length, 54)
+  const stopped = bot.inspection.start(0, [position(locked), position(double)])
+  bot.enqueue('stop_navigation')
+  await ticks(30, () => !bot.inspection.status().busy)
+  assert.equal((await stopped).reason, 'stopped')
+  assert.equal((await bot.storage.list(0, -2, 0))[0].slots[0].count, 8)
+})
+
+test('a storage write failure after put reports storage_error without undoing confirmed transfers', async t => {
+  const chest = chestAt(1, 0, 27)
+  const { bot, ticks } = chestSetup(t, [chest], { 0: slotItem(3, 10, 1) })
+  bot.state.blockNameAt = () => 'minecraft:chest'
+  bot.storage = { observe: async () => { throw new Error('disk full') }, failed: async () => {} }
+  const ended = []
+  bot.events.subscribe(event => { if (event.type === 'job_ended' && event.job === 'put') ended.push(event) })
+  bot.inventoryActions.execute('put', 'dirt', 4)
+  await ticks(80, () => !bot.inventoryActions.status().busy)
+  assert.equal(ended.length, 1)
+  assert.equal(ended[0].reason, 'storage_error')
+  assert.equal(ended[0].data.moved, 4)
+  assert.match(ended[0].message, /Bereits ausgeführte Transfers bleiben bestehen/)
+  assert.equal(bot.state.inventory.items()[0].count, 6)
+  assert.equal(chest.slots[0].count, 4)
+})

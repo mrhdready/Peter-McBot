@@ -1,3 +1,4 @@
+import { blockKey, inspectable, storageKind } from './storage-blocks.js'
 import { createServer, type ServerResponse } from 'node:http'
 import type { BotController, Command } from './bot.js'
 import { itemFilter } from './item-collection.js'
@@ -46,7 +47,7 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
   let mapClients = 0
   // One coarse reach estimate at a time; it runs in short slices between ticks.
   let reaching = false
-  const snapshot = () => JSON.stringify({ ...bot.state.snapshot(), environment: bot.environment(), sleep: bot.sleep.status(), chatRevision: bot.chatRevision, inventoryRevision: bot.state.inventory.revision, inventoryAction: bot.inventoryActions.status(), jobs: bot.jobs.snapshot(), farm: bot.farm.status(), lumberjack: bot.lumberjack.status(), collector: bot.collector.status(), cook: bot.cook.status(), breeder: bot.breeder.status(), shepherd: bot.shepherd.status(), ...(places ? { placesRevision: places.revision } : {}), ...(skins ? { skin: skins.status() } : {}) })
+  const snapshot = () => JSON.stringify({ ...bot.state.snapshot(), environment: bot.environment(), sleep: bot.sleep.status(), chatRevision: bot.chatRevision, inventoryRevision: bot.state.inventory.revision, inventoryAction: bot.inventoryActions.status(), storageRevision: bot.storage?.revision, inspection: bot.inspection?.status(), jobs: bot.jobs.snapshot(), farm: bot.farm.status(), lumberjack: bot.lumberjack.status(), collector: bot.collector.status(), cook: bot.cook.status(), breeder: bot.breeder.status(), shepherd: bot.shepherd.status(), ...(places ? { placesRevision: places.revision } : {}), ...(skins ? { skin: skins.status() } : {}) })
   const broadcast = () => {
     const data = `data: ${snapshot()}\n\n`
     for (const response of streams) {
@@ -160,10 +161,10 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
           const etag = '"' + hash + '"'
           response.setHeader('ETag', etag)
           if (request.headers['if-none-match'] === etag) { response.writeHead(304); response.end(); return }
-          return reply(200, { dimension, hash, pois: pois.map(([kind, x, y, z]) => ({ kind, x, y, z })) })
+          return reply(200, { dimension, hash, pois: pois.map(([kind, x, y, z, block]) => ({ kind, x, y, z, ...(block ? { block } : {}) })) })
         }
         let list: Array<{ kind: string; x: number; y: number; z: number; distance?: number }> = pois
-          .filter(p => kind === null || p[0] === kind).map(([kind, x, y, z]) => ({ kind, x, y, z }))
+          .filter(p => kind === null || p[0] === kind).map(([kind, x, y, z, block]) => ({ kind, x, y, z, ...(block ? { block } : {}) }))
         if (x !== undefined && z !== undefined) {
           for (const p of list) p.distance = Math.round(Math.hypot(p.x - x!, p.z - z!) * 10) / 10
           list = list.filter(p => radius === undefined || p.distance! <= radius!).sort((a, b) => a.distance! - b.distance!)
@@ -248,16 +249,62 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
       response.once('close', () => stream.destroy())
       stream.pipe(response)
     } else if (request.method === 'GET' && request.url === '/api/status') {
-      reply(200, { ...bot.state.snapshot(), environment: bot.environment(), inventoryAction: bot.inventoryActions.status(), jobs: bot.jobs.snapshot(), sleep: bot.sleep.status(), farm: bot.farm.status(), lumberjack: bot.lumberjack.status(), collector: bot.collector.status(), cook: bot.cook.status(), breeder: bot.breeder.status(), shepherd: bot.shepherd.status() })
+      reply(200, { ...bot.state.snapshot(), environment: bot.environment(), inventoryAction: bot.inventoryActions.status(), storageRevision: bot.storage?.revision, inspection: bot.inspection?.status(), jobs: bot.jobs.snapshot(), sleep: bot.sleep.status(), farm: bot.farm.status(), lumberjack: bot.lumberjack.status(), collector: bot.collector.status(), cook: bot.cook.status(), breeder: bot.breeder.status(), shepherd: bot.shepherd.status() })
     } else if (request.method === 'GET' && request.url === '/api/features') {
       // Which optional stores this server was started with, so the UI shows only what works.
-      reply(200, { archive: Boolean(archive), nav: Boolean(archive && nav), places: Boolean(places), skin: Boolean(skins) })
+      reply(200, { archive: Boolean(archive), nav: Boolean(archive && nav), places: Boolean(places), skin: Boolean(skins), storage: Boolean(bot.storage) })
     } else if (request.method === 'GET' && request.url === '/api/chat') {
       reply(200, bot.chatLog())
     } else if (request.method === 'GET' && request.url === '/api/inventory') {
       const inventory = bot.state.inventory
       // Totals for lists, plus the 36 slots (hotbar 0–8) with wear and the held hotbar slot for the grid.
       reply(200, { revision: inventory.revision, known: inventory.known, items: inventory.items(), selected: inventory.selected, slots: inventory.slotList().map(slot => slot && slotView(slot)) })
+    } else if (request.method === 'GET' && request.url?.split('?')[0] === '/api/storage') {
+      const storage = bot.storage
+      if (!storage) return reply(404, { error: 'Lagerspeicher ist nicht verfügbar.' })
+      if (request.url.length > 512) return reply(400, { error: 'Query is too long' })
+      const query = new URL(request.url, 'http://localhost').searchParams
+      const dimension = queryDimension(query); const x = integer(query, 'x'); const z = integer(query, 'z')
+      if (dimension === null || x == null || z == null) return reply(400, { error: 'Dimension, X und Z angeben.' })
+      void (async () => {
+        const records = await storage.list(dimension, x, z)
+        const pois = nav ? (await nav.pois(dimension)).pois.filter(p => p[0] === 'storage' && p[1] === x && p[3] === z) : []
+        const positions = new Map<string, { position: { x: number; y: number; z: number }; block?: string }>()
+        for (const [, px, y, pz, block] of pois) positions.set(`${px}:${y}:${pz}`, { position: { x: px, y, z: pz }, block })
+        for (const record of records) for (const p of record.blocks) if (p.x === x && p.z === z && !positions.has(blockKey(p))) positions.set(blockKey(p), { position: p })
+        const seen = new Set<unknown>()
+        const entries = [...positions.values()].sort((a, b) => a.position.y - b.position.y).flatMap(({ position, block }) => {
+          const record = records.find(r => r.blocks.some(p => blockKey(p) === blockKey(position))) ?? null
+          if (record && !record.invalid && seen.has(record)) return []
+          if (record && !record.invalid) seen.add(record)
+          const live = dimension === dimensionId(bot.state.dimension) ? bot.state.blockNameAt(position.x, position.y, position.z) : null
+          const kind = storageKind(live ?? block ?? record?.kind) ?? 'storage'
+          return [{ position, kind, supported: kind === 'storage' || inspectable(kind), record }]
+        })
+        reply(200, { dimension, x, z, revision: storage.revision, entries, error: storage.error })
+      })().catch(() => reply(500, { error: 'Lagerinhalt konnte nicht geladen werden.' }))
+    } else if (request.method === 'POST' && request.url === '/api/storage/inspect') {
+      if (request.headers.origin && request.headers.origin !== `http://${request.headers.host}` && request.headers.origin !== `https://${request.headers.host}`) return reply(403, { error: 'Foreign origin rejected' })
+      if (request.headers['content-type'] !== 'application/json') return reply(415, { error: 'Use application/json' })
+      const limit = 32768
+      if (Number(request.headers['content-length'] || 0) > limit) { request.resume(); return reply(413, { error: 'Body exceeds limit' }) }
+      const chunks: Buffer[] = []; let bytes = 0; let rejected = false
+      request.on('data', (chunk: Buffer) => {
+        bytes += chunk.length
+        if (bytes > limit) { rejected = true; chunks.length = 0; reply(413, { error: 'Body exceeds limit' }) }
+        else if (!rejected) chunks.push(chunk)
+      })
+      request.on('end', () => {
+        if (rejected) return
+        let body: Record<string, unknown>
+        try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { return reply(400, { error: 'Invalid JSON' }) }
+        if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).sort().join(',') !== 'dimension,positions') return reply(400, { error: 'Provide dimension and positions only' })
+        try {
+          void bot.inspection.start(body.dimension, body.positions).catch(error => console.error('Inspection:', error))
+          reply(202, bot.inspection.status()); broadcast()
+        } catch (error) { reply(error instanceof WorldError ? error.status : 500, { error: error instanceof WorldError ? error.message : 'Inspection failed' }) }
+      })
+      request.on('error', () => reply(400, { error: 'Incomplete request' }))
     } else if (request.method === 'GET' && request.url === '/api/item-ids') {
       reply(200, { itemIds: bot.state.inventory.itemIds() })
     } else if (request.method === 'POST' && request.url === '/api/inventory') {

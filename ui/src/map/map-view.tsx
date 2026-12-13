@@ -1,7 +1,8 @@
+import { selectedStorage, StoragePanel } from './storage-panel'
 import { effect, useSignal } from '@preact/signals'
 import { useEffect, useRef } from 'preact/hooks'
 import type { Snapshot } from '../api'
-import { POI_ICONS, places, preview, selectTarget, shownDimension, target } from '../navigation'
+import { POI_ICONS, clearTarget, places, preview, selectTarget, shownDimension, target } from '../navigation'
 import { searchResult, searchTab, setShowWorldPois, showWorldPois, visibleItems } from '../search'
 import { features, selectTab, snapshot } from '../store'
 import { dimensionNumber } from './colors'
@@ -104,6 +105,7 @@ export function MapView () {
   const legend = useSignal(false)
   const sheet = useSignal(false)
   const chosen = target.value
+  const storage = selectedStorage.value
   const available = features.value
   const navAvailable = available?.nav === true
 
@@ -115,7 +117,8 @@ export function MapView () {
         status: text => { status.value = text },
         info: text => { info.value = text },
         follow: value => { following.value = value },
-        dimension: value => { dimension.value = value; shownDimension.value = value },
+        dimension: value => { if (shownDimension.peek() !== value) selectedStorage.value = null; dimension.value = value; shownDimension.value = value },
+        storage: (pois, dimension) => { clearTarget(); selectedStorage.value = { dimension, pois }; selectTab('map') },
         // On a laptop the target card sits in the sidebar's "Karte" tab.
         select: (x, z, label) => { selectTarget(x, z, label ?? null); selectTab('map') },
         place: poi => { selectTarget(poi.x, poi.z, poi.name); selectTab('map') }
@@ -192,6 +195,7 @@ export function MapView () {
                 const value = Number(event.currentTarget.value)
                 dimension.value = value
                 shownDimension.value = value
+                selectedStorage.value = null
                 controller.current?.setDimension(value)
               }}>
                 {DIMENSIONS.map((name, index) => <option key={name} value={String(index)}>{name}</option>)}
@@ -233,14 +237,14 @@ export function MapView () {
           </div>
         )}
         {/* Phone only: the chosen target as a bottom sheet, or the whole "Ziel und Orte" panel via 📍. */}
-        {(sheet.value || chosen) && (
+        {(sheet.value || chosen || storage) && (
           <div class="lg:hidden pointer-events-auto w-full max-h-[60dvh] overflow-y-auto rounded-box bg-base-100 shadow-lg" role="dialog" aria-label="Ziel und Orte">
             {sheet.value
               ? <>
                 <div class="flex justify-end px-2 pt-2"><button type="button" class="btn btn-ghost btn-sm" onClick={() => { sheet.value = false }}>Schließen</button></div>
                 <MapTab />
               </>
-              : <div class="p-3"><TargetCard /></div>}
+              : <div class="p-3">{storage ? <StoragePanel key={`${storage.dimension}:${storage.pois[0].x}:${storage.pois[0].z}`} /> : <TargetCard />}</div>}
           </div>
         )}
       </div>

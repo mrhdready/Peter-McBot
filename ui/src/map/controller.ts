@@ -22,7 +22,7 @@ export interface PlacePin { id: string, name: string, icon: string, x: number, z
 export interface BlockHit { x: number, y: number, z: number }
 export interface Drop { id: string | number, name: string, count: number, x: number, y: number, z: number }
 /** Places the bot detected by itself (`GET /api/world/pois`). */
-export interface WorldPoi { kind: string, x: number, y: number, z: number }
+export interface WorldPoi { block?: string, kind: string, x: number, y: number, z: number }
 export const WORLD_POI_KINDS: Record<string, { icon: string, name: string }> = {
   storage: { icon: '📦', name: 'Lager' }, bed: { icon: '🛏️', name: 'Bett' }, crafting: { icon: '🛠️', name: 'Werkbank' },
   cooking: { icon: '🔥', name: 'Kochstelle' }, magic: { icon: '✨', name: 'Verzauberung/Brauen' }
@@ -42,6 +42,7 @@ export interface MapMarks {
 
 export interface MapElements { canvas: HTMLCanvasElement, ground: HTMLCanvasElement, pins: HTMLElement, overlay: HTMLElement }
 export interface MapCallbacks {
+  storage?: (pois: WorldPoi[], dimension: number) => void
   status: (text: string) => void
   info: (text: string) => void
   follow: (following: boolean) => void
@@ -216,6 +217,10 @@ export class MapController {
       return
     }
     const spec = pin.spec
+    if (spec.world?.kind === 'storage' && this.callbacks.storage) {
+      this.callbacks.storage(this.worldPois.pois.filter(p => p.kind === 'storage' && p.x === spec.world!.x && p.z === spec.world!.z), this.mapDimension)
+      return
+    }
     const label = spec.kind === 'world' ? WORLD_POI_KINDS[spec.world!.kind]?.name ?? spec.world!.kind
       : spec.kind === 'hit' ? this.marks.hits?.blockId.replace(/^minecraft:/, '')
         : spec.kind === 'item' ? spec.item!.name.replace(/^minecraft:/, '') : undefined
@@ -541,7 +546,13 @@ export class MapController {
       for (const poi of places.pois) specs.push({ key: 'poi:' + poi.id, kind: 'poi', x: poi.x + 0.5, z: poi.z + 0.5, poi })
     }
     if (this.marks.showWorld && this.worldPois.dimension === this.mapDimension) {
-      for (const world of this.worldPois.pois) specs.push({ key: 'world:' + world.x + ':' + world.y + ':' + world.z, kind: 'world', x: world.x + 0.5, z: world.z + 0.5, world })
+      const columns = new Set<string>()
+      for (const world of this.worldPois.pois) {
+        const column = world.x + ':' + world.z
+        if (world.kind === 'storage' && columns.has(column)) continue
+        if (world.kind === 'storage') columns.add(column)
+        specs.push({ key: 'world:' + world.x + ':' + world.y + ':' + world.z, kind: 'world', x: world.x + 0.5, z: world.z + 0.5, world })
+      }
     }
     // One hit pin per X/Z column; the overlay lists the heights.
     const hits = this.marks.hits

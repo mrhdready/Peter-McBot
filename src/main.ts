@@ -1,3 +1,4 @@
+import { StorageStore } from './storage.js'
 import { createClient, type ClientOptions } from 'bedrock-protocol'
 import { createHash } from 'node:crypto'
 import { SERVER_KEY_PATH, readServerKey } from './server-key.js'
@@ -38,8 +39,16 @@ bot.breeder.loadSettings('./data/breeders/' + createHash('sha256').update(JSON.s
 const archive = new MapArchive('./data/maps', mapServer, config.mapWorldId)
 const places = new PlaceStore('./data/places', mapServer, config.mapWorldId)
 bot.state.onSurfaceTile = tile => archive.observe(tile)
+const storage = new StorageStore('./data/storage', mapServer, config.mapWorldId)
+bot.storage = storage
+bot.state.onStorageInvalidated = (dimension, position) => { void storage.invalidate(dimension, position).catch(error => console.error('Storage:', error)) }
+void storage.list(0).catch(error => console.error('Storage:', error))
+storage.onChanged = record => bot.events.emit({ type: 'storage_changed', dimension: record.dimension, blocks: record.blocks, observedAt: record.observedAt, invalid: record.invalid })
 const nav = new NavArchive('./data/maps', mapServer, config.mapWorldId)
-bot.state.onNavTile = tile => nav.observe(tile, (x, y, z) => bot.state.standableAt(x, y, z))
+bot.state.onNavTile = tile => {
+  nav.observe(tile, (x, y, z) => bot.state.standableAt(x, y, z))
+  void storage.reconcile(tile, bot.state).catch(error => console.error('Storage:', error))
+}
 bot.onTrail = (dimension, from, to) => nav.link(dimension, from, to)
 bot.coarseSource = nav
 // "In reach" means within the loaded chunk radius, the only area navigation can plan in.

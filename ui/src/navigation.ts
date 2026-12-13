@@ -1,3 +1,4 @@
+import type { WorldPoi } from './map/controller'
 // Navigation target, route preview and saved places, shared by the map and the "Karte" tab.
 // Taken over from src/ui/app.js, where the target lived in the #target-x/#target-z inputs.
 import { effect, signal } from '@preact/signals'
@@ -20,6 +21,7 @@ const COORDINATE_MAX = 30000000
 
 /** The chosen target; always in the bot's dimension. */
 export const target = signal<Target | null>(null)
+export const selectedStorage = signal<{ dimension: number; pois: WorldPoi[] } | null>(null)
 export const preview = signal<Preview | null>(null)
 export const previewStatus = signal('')
 /** Dimension the map shows (it may differ from the bot's). */
@@ -101,6 +103,7 @@ export function schedulePreview (delay = 250, retry = false) {
 
 export function selectTarget (x: number, z: number, label: string | null = null) {
   if (!validCoordinate(x) || !validCoordinate(z)) return
+  selectedStorage.value = null
   target.value = { x, z, label }
   schedulePreview()
 }
@@ -189,6 +192,7 @@ export function syncNavigation () {
 
 /** Test hook: forgets the module state between tests. */
 export function resetNavigation () {
+  selectedStorage.value = null
   clearTarget()
   lastSession = undefined
   lastNavigation = null

@@ -347,6 +347,48 @@ test('GET /api/features reports the optional stores the server was started with'
   t.after(() => { bot.stop(); plain.close(); full.close() })
   for (const web of [plain, full]) { web.server.listen(0, '127.0.0.1'); await once(web.server, 'listening') }
   const features = web => fetch(`http://127.0.0.1:${web.server.address().port}/api/features`).then(r => r.json())
-  assert.deepEqual(await features(plain), { archive: false, nav: false, places: false, skin: false })
-  assert.deepEqual(await features(full), { archive: true, nav: true, places: true, skin: true })
+  assert.deepEqual(await features(plain), { archive: false, nav: false, places: false, skin: false, storage: false })
+  assert.deepEqual(await features(full), { archive: true, nav: true, places: true, skin: true, storage: false })
+})
+
+test('storage HTTP exposes all heights and saved slots offline; inspect validates origin, coordinates and dimension', async t => {
+  const { StorageStore } = require('../dist/storage.js')
+  const { mkdtemp, rm } = require('node:fs/promises')
+  const path = require('node:path')
+  const os = require('node:os')
+  const root = await mkdtemp(path.join(os.tmpdir(), 'mc-storage-web-'))
+  const bot = new BotController(readConfig({ BEDROCK_HOST: 'localhost' }), () => { throw new Error('test factory') })
+  bot.storage = new StorageStore(root, 'server', 'world')
+  const lower = { x: 1, y: 64, z: 2 }; const upper = { ...lower, y: 66 }
+  await bot.storage.observe(0, [lower], 'chest', Array(27).fill(null), 1000)
+  const nav = { pois: async () => ({ pois: [['storage', 1, 64, 2, 'minecraft:chest'], ['storage', 1, 66, 2, 'minecraft:barrel'], ['storage', 1, 68, 2, 'minecraft:ender_chest']], hash: 'test' }) }
+  const web = createWebServer(bot, undefined, undefined, undefined, undefined, nav)
+  t.after(async () => { bot.stop(); web.close(); await rm(root, { recursive: true, force: true }) })
+  web.server.listen(0, '127.0.0.1'); await once(web.server, 'listening')
+  const base = `http://127.0.0.1:${web.server.address().port}`
+  const contents = await fetch(base + '/api/storage?dimension=0&x=1&z=2').then(r => r.json())
+  assert.deepEqual(contents.entries.map(e => [e.position.y, e.kind, e.supported]), [[64, 'chest', true], [66, 'barrel', true], [68, 'ender_chest', false]])
+  assert.equal(contents.entries[0].record.observedAt, 1000)
+  assert.deepEqual(contents.entries[0].record.slots, Array(27).fill(null))
+  assert.equal(contents.entries[1].record, null)
+  for (const query of ['dimension=0', 'dimension=3&x=1&z=2', 'dimension=0&x=1.5&z=2']) assert.equal((await fetch(base + '/api/storage?' + query)).status, 400)
+  const post = (body, headers = { 'Content-Type': 'application/json' }) => fetch(base + '/api/storage/inspect', { method: 'POST', headers, body: JSON.stringify(body) })
+  const body = { dimension: 0, positions: [lower, upper] }
+  assert.equal((await post(body, {})).status, 415)
+  assert.equal((await post(body, { 'Content-Type': 'application/json', Origin: 'https://foreign.invalid' })).status, 403)
+  assert.equal((await post({ ...body, positions: [] })).status, 400)
+  assert.equal((await post({ ...body, positions: [{ ...lower, y: 64.5 }] })).status, 400)
+  assert.equal((await post({ ...body, extra: 1 })).status, 400)
+  assert.equal((await post(body)).status, 409)
+  bot.state.status = 'spawned'; bot.state.dimension = 0; bot.state.position = { x: 1.5, y: 65.62, z: 2.5 }
+  bot.state.blockNameAt = () => 'minecraft:chest'
+  let release
+  bot.useChest = () => new Promise(resolve => { release = resolve })
+  assert.equal((await post({ dimension: 1, positions: [lower] })).status, 409)
+  assert.equal((await post({ dimension: 0, positions: [lower] })).status, 202)
+  assert.equal((await post(body)).status, 409)
+  assert.equal((await fetch(base + '/api/status').then(r => r.json())).jobs.active, 'inspect')
+  release({ opened: true, size: 27, moved: 0, stop: 'done' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(bot.inspection.status().result.status, 'done')
 })

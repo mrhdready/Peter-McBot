@@ -1,3 +1,6 @@
+import { StorageInspection } from './storage-inspection.js'
+import type { StorageStore } from './storage.js'
+import { blockKey, inspectable, storageKind } from './storage-blocks.js'
 import { randomUUID } from 'node:crypto'
 import { SERVER_KEY_PATH, isServerKeyError, saveServerKey } from './server-key.js'
 import { EventEmitter } from 'node:events'
@@ -8,7 +11,7 @@ import { RoutePlanner, EYE_HEIGHT, type PreviewRoute, type Target } from './path
 import { WorldError, dimensionId } from './world.js'
 import { TrailRecorder, type TrailNode } from './nav-archive.js'
 import type { CoarseSource } from './coarse-planner.js'
-import type { ContainerWindow, Inventory, TransferStep } from './inventory.js'
+import { slotView, type ContainerWindow, type Inventory, type TransferStep } from './inventory.js'
 import { InventoryActions } from './inventory-actions.js'
 import { Cook } from './cooking.js'
 import { Shepherd } from './shepherd.js'
@@ -72,11 +75,11 @@ type DropJob = { name: string; count: number; toward?: Position; resolve: (dropp
 type DropWindow = { job: DropJob; phase: 'opening' | 'ready' | 'waiting' | 'closing'; since: number; windowId: string | number | null; windowType: unknown }
 /** Why a chest visit ended: the transfer is complete, the source ran out, the target is full, or something interrupted it. */
 export type ChestStop = 'done' | 'source_empty' | 'target_full' | 'not_opened' | 'rejected' | 'timeout' | 'closed' | 'cancelled'
-export type ChestResult = { opened: boolean; size: number; moved: number; stop: ChestStop }
+export type ChestResult = { opened: boolean; size: number; moved: number; stop: ChestStop; blocks?: Position[]; storageError?: string }
 /** Decides the next move while the chest is open; called again after every confirmed move. */
 export type ChestPlanner = (inventory: Inventory, window: ContainerWindow, moved: number) => TransferStep
 type ChestJob = {
-  chest: Position; next: ChestPlanner; phase: 'click' | 'opening' | 'content' | 'move' | 'waiting' | 'closing' | 'closed'
+  dimension: number | null; session: number; kind: string | null; chest: Position; next: ChestPlanner; phase: 'click' | 'opening' | 'content' | 'move' | 'waiting' | 'closing' | 'closed'
   since: number; windowId: number | string | null; windowType: unknown; size: number; moved: number; stop: ChestStop | null; cancelled: boolean
   resolve: (result: ChestResult) => void; reject: (error: Error) => void
 }
@@ -148,6 +151,9 @@ export class BotController {
   /** Arm swings the bot has sent so far (break, click, entity use, drop); the 3D viewer animates each increase. */
   swings = 0
 
+  storage: StorageStore | null = null
+  readonly inspection: StorageInspection
+
   get username () { return this.config.username }
 
   constructor (
@@ -160,6 +166,7 @@ export class BotController {
     this.state = new WorldState(config.radius, config.version); this.state.openDoors = config.openDoors !== false
     this.navigator = new Navigator(this.state, () => this.coarseSource)
     this.inventoryActions = new InventoryActions(this, config.radius * 16)
+    this.inspection = new StorageInspection(this)
     // Getters, because tests replace state and navigator after construction.
     const bot = this
     // Every mode shares these hooks; `id` names the mode in the scheduler and in its navigations.
@@ -222,6 +229,7 @@ export class BotController {
   }
 
   private acceptsNavigation (job: NavigationJob) {
+    if (job.id === 'inspect') return this.inspection.acceptsNavigation(job.token)
     return job.id === 'chest' || job.id === 'give' || this.jobs.modes[job.id as ModeId].acceptsNavigation(job.token)
   }
 
@@ -237,7 +245,7 @@ export class BotController {
     }
     if (this.commands.length >= 32) return false
     const owner = typeof command === 'object' ? command.origin?.job?.id : undefined
-    if (typeof command === 'object' && (owner === undefined || owner === 'chest' || owner === 'give')) this.sleep.manualWork()
+    if (typeof command === 'object' && (owner === undefined || owner === 'chest' || owner === 'give' || owner === 'inspect')) this.sleep.manualWork()
     this.commands.push(command)
     return true
   }
@@ -264,6 +272,7 @@ export class BotController {
         // A target from the web UI ends the running mode; a mode's own targets keep it running.
         if (!command.origin) this.jobs.offModes('UI-Navigation', 'ui_navigation')
         if (job?.id !== 'chest') this.inventoryActions.cancel()
+        if (job?.id !== 'inspect') this.inspection.cancel()
         this.cancelChest()
         // A new target replaces the running one; report that run as stopped first.
         if (this.runActive) { this.runActive = false; this.endRun(this.runOrigin, this.runCommand, 'stopped', 'Neues Ziel gesetzt.') }
@@ -276,6 +285,7 @@ export class BotController {
       } else if (command === 'stop_navigation') {
         // The scheduler ends command and mode first, so the cancellations below start no hold time.
         this.jobs.stop()
+        this.inspection.cancel()
         this.inventoryActions.cancel()
         this.cancelChest()
         this.sleep.stop()
@@ -613,7 +623,7 @@ export class BotController {
         if (active() && job?.phase === 'content' && packet.window_id === job.windowId) {
           job.size = this.state.inventory.openWindow(job.windowId, job.windowType, packet.input).slots.length
           job.phase = 'move'; job.since = this.now()
-        }
+        } else if (active()) this.state.inventory.updateWindow(packet.window_id, packet.input)
       })
       client.on('container_open', (packet: { window_id?: string | number; window_type?: unknown; coordinates?: Position }) => {
         if (active() && packet.window_id !== undefined) {
@@ -650,6 +660,7 @@ export class BotController {
         this.finishChest(true)
       })
       client.on('inventory_slot', (packet: { window_id?: string | number; slot?: number; item?: unknown }) => {
+        if (active()) this.state.inventory.updateWindowSlot(packet.window_id, packet.slot, packet.item)
         if (active() && isInventoryWindow(packet.window_id)) { this.state.inventory.setSlot(packet.slot, packet.item); this.publishAt = 0 }
         if (active() && (packet.window_id === 'armor' || packet.window_id === 120)) this.state.inventory.setArmorSlot(packet.slot, packet.item)
       })
@@ -868,7 +879,7 @@ export class BotController {
     }
     if (this.chestJob) return Promise.reject(new Error('Es ist schon eine Kiste offen.'))
     return new Promise((resolve, reject) => {
-      this.chestJob = { chest: { ...chest }, next, phase: 'click', since: this.now(), windowId: null, windowType: null, size: 0, moved: 0, stop: null, cancelled: false, resolve, reject }
+      this.chestJob = { dimension: dimensionId(this.state.dimension), session: this.state.worldSession, kind: storageKind(this.state.blockNameAt(chest.x, chest.y, chest.z)), chest: { ...chest }, next, phase: 'click', since: this.now(), windowId: null, windowType: null, size: 0, moved: 0, stop: null, cancelled: false, resolve, reject }
     })
   }
 
@@ -933,10 +944,22 @@ export class BotController {
     const job = this.chestJob
     if (!job) return
     this.chestJob = null
+    const window = this.state.inventory.window
     this.state.inventory.window = null
-    const result = { opened, size: job.size, moved: job.moved, stop: job.stop ?? 'done' }
+    const result: ChestResult = { opened, size: job.size, moved: job.moved, stop: job.stop ?? 'done' }
     chestLog(`Kiste fertig: ${JSON.stringify(result)}.`)
-    job.resolve(result)
+    if (!this.storage || job.dimension === null || job.session !== this.state.worldSession || !inspectable(job.kind)) { job.resolve(result); return }
+    const pair = job.size === 54 ? this.state.storagePairAt(job.chest) : null
+    const blocks = pair ? [job.chest, pair].sort((a, b) => blockKey(a).localeCompare(blockKey(b))) : [job.chest]
+    result.blocks = blocks
+    const safe = opened && window && [27, 54].includes(window.slots.length) && !['timeout', 'not_opened', 'closed'].includes(result.stop)
+    const saved = safe
+      ? this.storage.observe(job.dimension, blocks, job.kind!, window.slots.map(slot => slot && slotView(slot, this.config.version)), this.now())
+      : this.storage.failed(job.dimension, job.chest, 'Lagerzugriff fehlgeschlagen: ' + result.stop)
+    void saved.then(() => job.resolve(result), () => {
+      result.storageError = 'Lagerinhalt konnte nicht gespeichert werden. Bereits ausgeführte Transfers bleiben bestehen.'
+      job.resolve(result)
+    })
   }
 
   /** Revision of the chat log; it changes with every new line. */
@@ -970,6 +993,7 @@ export class BotController {
   private endRun (origin: NavigationOrigin | null, command: number | null, status: string, message: string | null) {
     const job = origin?.job
     if (job?.id === 'chest') return this.inventoryActions.navigationEnded(job.token, status)
+    if (job?.id === 'inspect') return this.inspection.navigationEnded(job.token, status)
     if (job?.id === 'give') return this.inventoryActions.giveNavigationEnded(job.token, status, message)
     if (job) return this.jobs.modes[job.id as ModeId].navigationEnded(job.token, status)
     this.jobs.finishCommand(command, navigationResult(origin, status, message))
@@ -1039,6 +1063,7 @@ export class BotController {
   private closeClient (reason: string) {
     // First, so the cancellations below end no command a second time and start no hold time.
     this.jobs.disconnected()
+    this.inspection.cancel()
     this.inventoryActions.cancel()
     this.sleep.reset(); this.conditions.reset()
     this.jobs.resumeModes('sleep')

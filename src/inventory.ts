@@ -55,10 +55,36 @@ export function itemDamage (raw: unknown, depth = 0): number | null {
 }
 
 /** One slot for the web UI: name, count and, for items that wear, damage and maximum durability. */
-export type SlotView = { name: string; count: number; damage?: number; maxDurability?: number }
+export type SlotView = { name: string; count: number; damage?: number; maxDurability?: number; customName?: string; details?: string[] }
 export function slotView (slot: Slot, version = '1.26.70'): SlotView {
   const max = itemData(slot.name, version)?.maxDurability
-  return { name: slot.name, count: slot.count, ...(max ? { damage: itemDamage(slot.raw) ?? 0, maxDurability: max } : {}) }
+  return { name: slot.name, count: slot.count, ...itemDetails(slot.raw), ...(max ? { damage: itemDamage(slot.raw) ?? 0, maxDurability: max } : {}) }
+}
+
+/** Display metadata only: never persist stack IDs or protocol packet objects. */
+export function itemDetails (raw: unknown): { customName?: string; details?: string[] } {
+  let customName: string | undefined
+  const details: string[] = []
+  const unwrap = (v: any): any => v && typeof v === 'object' && 'value' in v ? unwrap(v.value) : v
+  const visit = (v: unknown, depth: number) => {
+    if (!v || typeof v !== 'object' || depth > 12) return
+    for (const [key, tag] of Object.entries(v)) {
+      const value = unwrap(tag)
+      if (key === 'display' && value && typeof value === 'object') {
+        const name = unwrap(value.Name)
+        if (typeof name === 'string') customName = name.slice(0, 256)
+        const lore = unwrap(value.Lore)
+        if (Array.isArray(lore)) for (const line of lore) if (typeof unwrap(line) === 'string') details.push(unwrap(line).slice(0, 256))
+      }
+      if ((key === 'ench' || key === 'Enchantments') && Array.isArray(value)) for (const entry of value) {
+        const enchantment = unwrap(entry)
+        if (enchantment && typeof enchantment === 'object') details.push(`Verzauberung ${String(unwrap(enchantment.id))}, Stufe ${String(unwrap(enchantment.lvl))}`)
+      }
+      visit(tag, depth + 1)
+    }
+  }
+  visit(raw, 0)
+  return { ...(customName ? { customName } : {}), ...(details.length ? { details: details.slice(0, 30) } : {}) }
 }
 
 /**
@@ -128,6 +154,17 @@ export class Inventory {
     this.window = new ContainerWindow(windowId, type, Array.isArray(items) ? items.map(item => this.toSlot(item)) : [])
     log(`Kiste geöffnet: Fenster ${windowId}, ${this.window.slots.length} Slots, ${this.window.slots.filter(Boolean).length} belegt.`)
     return this.window
+  }
+
+  /** Server updates for the currently open container; unrelated windows cannot change it. */
+  updateWindow (windowId: number | string | undefined, items: unknown) {
+    if (!this.window || this.window.windowId !== windowId || !Array.isArray(items) || items.length !== this.window.slots.length) return
+    this.window.slots = items.map(item => this.toSlot(item))
+  }
+
+  updateWindowSlot (windowId: number | string | undefined, index: unknown, item: unknown) {
+    if (!this.window || this.window.windowId !== windowId || !Number.isInteger(index) || (index as number) < 0 || (index as number) >= this.window.slots.length) return
+    this.window.slots[index as number] = this.toSlot(item)
   }
 
   /** The registry name of a network item ID, "#<id>" when unknown. */

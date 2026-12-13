@@ -73,6 +73,7 @@ export class InventoryActions {
   }
 
   private begin (action: 'put' | 'get' | 'drop' | 'give', item: string, count: number | null, report = (_text: string) => {}, player = 'Web-UI') {
+    if (this.bot.inspection?.status().busy) throw new WorldError('Es läuft bereits eine Lagerinspektion.', 409)
     if (this.busy) throw new WorldError('Es läuft bereits eine Inventaraktion.', 409)
     if (this.bot.state.status !== 'spawned' || !this.bot.state.position) throw new WorldError('Bot ist nicht verbunden.', 409)
     if (!this.bot.state.inventory.known) throw new WorldError('Mein Inventar ist noch unbekannt.', 409)
@@ -112,6 +113,7 @@ export class InventoryActions {
   execute (action: unknown, item: unknown, count: unknown) {
     if (!['put', 'get', 'drop'].includes(action as string) || typeof item !== 'string' || !/^(?:[a-z0-9_.-]+:)?[a-z0-9_./-]+$/.test(item) || item.length > 110 || item === 'all' ||
       (count !== null && (!Number.isInteger(count) || (count as number) < 1 || (count as number) > 2304))) throw new WorldError('Aktion, Item-ID und Anzahl (1–2304 oder Alles) angeben.')
+    if (this.bot.inspection?.status().busy) throw new WorldError('Es läuft bereits eine Lagerinspektion.', 409)
     if (this.busy) throw new WorldError('Es läuft bereits eine Inventaraktion.', 409)
     if (this.bot.state.status !== 'spawned' || !this.bot.state.position || !this.bot.state.inventory.known) throw new WorldError('Bot oder Inventar ist noch nicht bereit.', 409)
     const mode = action as 'put' | 'get' | 'drop'
@@ -233,6 +235,10 @@ export class InventoryActions {
 
   private chestDone (run: ChestRun, chest: Position, result: ChestResult): void {
     if (this.chestRun !== run) return
+    if (result.storageError) {
+      run.moved += result.moved; this.moved = run.moved
+      this.chestRun = null; this.say(result.storageError); this.complete('storage_error'); return
+    }
     run.lastStop = result.stop
     if (!result.opened) {
       if (result.stop === 'cancelled') return this.finishChestRun(run, 'Abgebrochen.')

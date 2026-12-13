@@ -1,3 +1,4 @@
+import { blockKey, inspectable, storageEntity } from './storage-blocks.js'
 import path from 'node:path'
 import { campfireOccupancy } from './campfire.js'
 import { Worker } from 'node:worker_threads'
@@ -8,7 +9,7 @@ import { estimateLight } from './light.js'
 type Position = { x: number; y: number; z: number }
 type Section = { data: Uint32Array | null }
 type CampfireData = { occupied: number | null; revision: number }
-type Request = { id: number; at: number; phase: 'requested' | 'decoding' | 'retry'; updates: Map<number, number>; campfires?: Map<string, CampfireData> }
+type Request = { id: number; at: number; phase: 'requested' | 'decoding' | 'retry'; updates: Map<number, number>; campfires?: Map<string, CampfireData>; chestPairs?: Map<string, Position | null> }
 export type WorldColumn = {
   x: number; z: number; announced: boolean; sections: Map<number, Section>;
   attempts: Map<number, number>; requests: Map<number, Request>; campfires?: Map<string, CampfireData>
@@ -21,9 +22,9 @@ export type SurfaceTile = { x: number; z: number; dimension: number; cells: Arra
 export type NavCell = [number, number] | null
 // pois and resources are null while any section of the column is unknown.
 export type NavTile = { x: number; z: number; dimension: number; cells: NavCell[]; pois: Poi[] | null; resources: Resources | null }
-// Automatically detected function block: kind, block x, y, z. Neighbouring blocks of one kind (bed halves, double chests) are one entry.
+// Automatically detected function block: kind, block x, y, z. Storage retains every block; bed halves share one entry.
 export type PoiKind = 'storage' | 'bed' | 'crafting' | 'cooking' | 'magic'
-export type Poi = [PoiKind, number, number, number]
+export type Poi = [PoiKind, number, number, number, string?]
 export const POI_KINDS: Array<[PoiKind, RegExp]> = [
   ['storage', /^(?:chest|trapped_chest|barrel|ender_chest|(?:.+_)?copper_chest)$/],
   ['bed', /^bed$/],
@@ -81,6 +82,8 @@ export class ChunkWorld {
   onSurfaceTile: ((tile: SurfaceTile) => void) | null = null
   // Receives the navigation raster of a changed column together with its surface tile.
   onNavTile: ((tile: NavTile) => void) | null = null
+  onStorageInvalidated: ((dimension: number, position: Position) => void) | null = null
+  private chestPairs = new Map<string, Position | null>()
   private dirtySurface = new Set<WorldColumn>()
   private featureCache: { names: string[]; codes: Uint8Array } | null = null
   private surfaceCache = new WeakMap<object, { names: string[]; sections: Array<[number, Section]>; cells: Array<SurfaceCell | null> }>()
@@ -141,6 +144,7 @@ export class ChunkWorld {
     this.worker = null
     if (worker) void worker.terminate().catch(() => {})
     this.chunks.clear()
+    this.chestPairs.clear()
     this.runtime.clear()
     this.jobs.clear()
     this.blocks = null
@@ -221,6 +225,15 @@ export class ChunkWorld {
                 (column.campfires ??= new Map()).set(doorKey(p), { occupied: fire.occupied, revision: ++this.campfireRevision })
               }
             }
+            for (const key of this.chestPairs.keys()) {
+              const [x, py, z] = key.split(':').map(Number)
+              if (Math.floor(x / 16) === column.x && Math.floor(z / 16) === column.z && Math.floor(py / 16) === y) this.chestPairs.delete(key)
+            }
+            for (const entry of message.chestPairs ?? []) {
+              const p = entry.position
+              if (Math.floor(p.x / 16) === column.x && Math.floor(p.z / 16) === column.z && Math.floor(p.y / 16) === y) this.chestPairs.set(blockKey(p), entry.pair)
+            }
+            for (const [key, pair] of request.chestPairs ?? []) this.chestPairs.set(key, pair)
             for (const [key, occupied] of request.campfires ?? []) (column.campfires ??= new Map()).set(key, occupied)
             this.dirtySurface.add(column)
             this.revision++
@@ -257,6 +270,10 @@ export class ChunkWorld {
     for (const [key, column] of this.chunks) if (!this.inRange(column.x, column.z)) {
       this.flushSurfaceColumn(column)
       this.chunks.delete(key)
+      for (const pairKey of this.chestPairs.keys()) {
+        const [x, , z] = pairKey.split(':').map(Number)
+        if (Math.floor(x / 16) === column.x && Math.floor(z / 16) === column.z) this.chestPairs.delete(pairKey)
+      }
       this.revision++
     }
   }
@@ -361,6 +378,12 @@ export class ChunkWorld {
     }
     if (layer === 0) {
       const previous = this.stateAt(position.x, position.y, position.z)
+      if (previous !== null && this.stateNames[previous] !== this.stateNames[stateId]) {
+        if (this.worldDimension !== null && inspectable(this.stateNames[previous])) this.onStorageInvalidated?.(this.worldDimension, { ...position })
+        this.chestPairs.delete(blockKey(position))
+        const pending = column.requests.get(y)
+        if (pending) (pending.chestPairs ??= new Map()).set(blockKey(position), null)
+      }
       if (!this.campfireStates[stateId] || previous === null || !this.campfireStates[previous]) {
         column.campfires?.delete(doorKey(position))
         const pending = column.requests.get(y)
@@ -389,6 +412,17 @@ export class ChunkWorld {
     if (!p || ![p.x, p.y, p.z].every(n => Number.isSafeInteger(n) && Math.abs(n) <= 30000000)) return
     const column = this.chunks.get(Math.floor(p.x / 16) + ':' + Math.floor(p.z / 16))
     if (!column) return
+    const entity = storageEntity(packet.nbt)
+    if (entity && blockKey(entity.position) === blockKey(p)) {
+      const previous = this.chestPairs.get(blockKey(p))
+      if (this.worldDimension !== null && this.chestPairs.has(blockKey(p)) &&
+        (previous ? blockKey(previous) : null) !== (entity.pair ? blockKey(entity.pair) : null)) this.onStorageInvalidated?.(this.worldDimension, { ...p })
+      this.chestPairs.set(blockKey(p), entity.pair)
+      const request = column.requests.get(Math.floor(p.y / 16))
+      if (request) (request.chestPairs ??= new Map()).set(blockKey(p), entity.pair)
+      this.dirtySurface.add(column)
+      this.revision++
+    }
     const occupied = campfireOccupancy(packet.nbt)
     // Only keep campfire data, and invalidate a campfire when another block entity replaces it.
     if (occupied === null && !column.campfires?.has(doorKey(p)) && (packet.nbt as any)?.value?.id?.value !== 'Campfire') return
@@ -397,6 +431,18 @@ export class ChunkWorld {
     const pending = column.requests.get(Math.floor(p.y / 16))
     if (pending) (pending.campfires ??= new Map()).set(doorKey(p), data)
     this.revision++
+  }
+
+  storagePairKnownAt (p: Position) {
+    const pair = this.chestPairs.get(blockKey(p))
+    return this.chestPairs.has(blockKey(p)) && (!pair || this.blockNameAt(pair.x, pair.y, pair.z) !== null)
+  }
+
+  storagePairAt (p: Position): Position | null {
+    const pair = this.chestPairs.get(blockKey(p))
+    const name = this.blockNameAt(p.x, p.y, p.z)
+    return pair && name !== null && name.includes('chest') && name !== 'minecraft:ender_chest' &&
+      this.blockNameAt(pair.x, pair.y, pair.z) === name ? { ...pair } : null
   }
 
   campfireAt (p: Position): { lit: boolean; occupied: number | null; revision: number } | null {
@@ -476,8 +522,8 @@ export class ChunkWorld {
         if (code >= RESOURCE_BASE) { counts[code - RESOURCE_BASE]++; continue }
         const kind = POI_KINDS[code - 1][0]
         const x = column.x * 16 + (i >> 8); const y = sy * 16 + ((i >> 4) & 15); const z = column.z * 16 + (i & 15)
-        if (pois.some(p => p[0] === kind && p[2] === y && Math.abs(p[1] - x) <= 1 && Math.abs(p[3] - z) <= 1)) continue
-        pois.push([kind, x, y, z])
+        if (kind !== 'storage' && pois.some(p => p[0] === kind && p[2] === y && Math.abs(p[1] - x) <= 1 && Math.abs(p[3] - z) <= 1)) continue
+        pois.push(kind === 'storage' ? [kind, x, y, z, this.stateNames[section.data[i]]] : [kind, x, y, z])
       }
     }
     pois.sort((a, b) => a[1] - b[1] || a[2] - b[2] || a[3] - b[3])

@@ -23,7 +23,7 @@ const chunkOf = (n: TrailNode) => ({ x: Math.floor(n.x / 16), z: Math.floor(n.z 
 const isFeet = (y: unknown) => typeof y === 'number' && Number.isFinite(y) && y >= -64 && y <= 321
 // A rewritten observedAt alone is persisted at most once a minute.
 const OBSERVED_PRECISION = 60000
-const isPoi = (p: unknown, x: number, z: number) => Array.isArray(p) && p.length === 4 && POI_KINDS.some(([kind]) => kind === p[0]) &&
+const isPoi = (p: unknown, x: number, z: number) => Array.isArray(p) && (p.length === 4 || (p.length === 5 && p[0] === 'storage' && typeof p[4] === 'string' && /^minecraft:[a-z0-9_]+$/.test(p[4]))) && POI_KINDS.some(([kind]) => kind === p[0]) &&
   [p[1], p[2], p[3]].every(Number.isInteger) && Math.floor(p[1] / 16) === x && Math.floor(p[3] / 16) === z
 const isResources = (r: unknown) => r === null || (typeof r === 'object' && !Array.isArray(r) &&
   RESOURCE_GROUPS.every(([group]) => Number.isInteger((r as Resources)[group]) && (r as Resources)[group] >= 0))
