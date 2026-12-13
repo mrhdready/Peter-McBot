@@ -1,6 +1,6 @@
 # Entities im 3D-Viewer – Plan
 
-Stand: 27.11.2026. Ziel: Der 3D-Viewer (`docs/viewer.md`) zeigt den Bot, andere Spieler und später Tiere/Mobs und Items. Die Phasen 2–5 sind nur grob festgehalten; ihre Details werden zu Beginn der jeweiligen Phase geklärt.
+Stand: 13.12.2026 (Codeabgleich). P1–P5 sind umgesetzt: Der 3D-Viewer zeigt Bot, Spieler, Mobs, Drops, ausgewählte Modelle und die Ego-Hand. P4b bleibt offen. Die folgenden Entscheidungen und datierten Live-Befunde dokumentieren den jeweiligen Entwicklungsstand; spätere Phasen ergänzen oder ersetzen frühere Darstellungsregeln. Aktuelle Bedienung und Grenzen: [viewer.md](viewer.md).
 
 ## Phasen
 
@@ -74,7 +74,7 @@ Stand: 27.11.2026. Ziel: Der 3D-Viewer (`docs/viewer.md`) zeigt den Bot, andere 
   - Kein Schaf in Reichweite, `color` ist daher unbelegt. Die Skin-Zusammenfassung aus `player_list` blieb leer, obwohl 3 Pakete kamen; die Feldannahmen des Smokes passen also nicht. Das ist erst für die Skins anderer Spieler (P4b) relevant.
 - **Umsetzung:**
   - `src/viewer-entity-models.ts` enthält `ENTITY_TEXTURES` (Kandidatenpfade, der erste vorhandene gewinnt), `ENTITY_MODELS` (Quelle, Layer, `hide`, `rest`, `slim`, `pose`) und `viewerEntityModelData`. Letztere schreibt `scripts/build-viewer.cjs` als `dist/ui/viewer/entity-models.json` und bricht den Build ab, wenn eine Geometrie fehlt.
-  - Der Generator (`GENERATOR_VERSION` 3) legt `entity/<key>.png` und `entities.json` (Breite/Höhe je Key) in den Cache. Routen: `/viewer/entity-models.json`, `/viewer/entities.json` (ohne Cache `{}`), `/viewer/entity/<key>.png` (nur Keys der Tabelle) und `/viewer/skin.png` (aktiver Skin, ETag).
+  - Der Generator legte mit P4 (`GENERATOR_VERSION` damals 3; seit P5 4) `entity/<key>.png` und `entities.json` (Breite/Höhe je Key) in den Cache. Routen: `/viewer/entity-models.json`, `/viewer/entities.json` (ohne Cache `{}`), `/viewer/entity/<key>.png` (nur Keys der Tabelle) und `/viewer/skin.png` (aktiver Skin, ETag).
   - Der Builder in `viewer.js` spiegelt die Bedrock-Geometrie an X (Bedrock: rechter Arm bei −X) in den rechtshändigen Viewer-Raum, Front −Z. Bone-Rotationen werden zu `[−x, −y, z]` in Reihenfolge ZYX. `bind_pose_rotation` und Würfel-Rotationen (um `pivot`, sonst die Würfelmitte) werden in die Geometrie eingebacken. Die UVs folgen dem Box-Layout und werden durch die echte Texturgröße geteilt; `mirror` tauscht Ost/West und spiegelt u.
   - Liegende Figuren liegen jetzt auf dem Rücken (vorher bäuchlings).
 - **Nicht in P4 (→ P4b):** Reiten und Leinen (`set_entity_link`), Sitzen, Schwimmen/Kriechen, Textur-Varianten, Skins anderer Spieler.

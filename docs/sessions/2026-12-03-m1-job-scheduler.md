@@ -1,5 +1,7 @@
 # 03.12.2026 – M1: Job-Scheduler und `JobResult`
 
+> Historischer Stand direkt nach M1. Seit M2 meldet der Scheduler Beginn und Ende über `started`/`ended` an den Ereignisbus; `jobs.onEnded` gibt es nicht mehr. Die Modi behalten `onEnded` als internen Ausgang. Aktuelle Typen: `src/jobs.ts`, `src/events.ts`; aktueller Überblick: [GEHIRN.md](../GEHIRN.md).
+
 Umsetzung des Abschnitts „M1 – Detailplan“ aus `docs/GEHIRN.md`.
 
 ## Was sich geändert hat

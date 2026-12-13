@@ -1,6 +1,6 @@
 # Weltwissen und Langstrecken-Navigation (Spezifikation)
 
-Stand: 03.12.2026. Ergebnis einer Design-Befragung; ersetzt die ursprüngliche Ideennotiz.
+Stand: 13.12.2026 (Codeabgleich). Die fünf Phasen sind umgesetzt. Die Spezifikation entstand am 03.12.2026; historische Entwurfsannahmen stehen nur noch im Abschnitt zur Ausgangslage. Prüfberichte sind keine neue Live-Abnahme.
 
 ## Ziel
 
@@ -16,7 +16,7 @@ Dafür wird die bisherige Regel „historische Kartendaten dienen nur der Anzeig
 
 Nicht Teil dieser Umsetzung: die LLM-Anbindung selbst, Dimensionswechsel über Portale, Truheninhalte, Tiere.
 
-## Befunde zur Ausgangslage
+## Historische Ausgangslage vor der Umsetzung
 
 - Die Kartenkacheln speichern bereits Blockname, Höhe und Bestätigung pro Spalte (`SurfaceCell`). Eine eigene Höhenkarte für die Anzeige ist überflüssig.
 - Diese Höhe ist der **oberste Nicht-Luft-Block** (Baumkronen, Dächer, Nether-Decke) und damit für Navigation ungeeignet.
@@ -50,7 +50,7 @@ Pro Blockspalte die höchste **stehbare** Fläche mit Flags.
 
 ### 3. Aktualität
 
-`observedAt` (ms) pro Chunk-Datei: letzte Live-Beobachtung. Gilt für Raster, später auch Orte und Ressourcen.
+`observedAt` (ms) pro Chunk-Datei: letzte Live-Beobachtung. Gilt für Raster, auch für Orte und Ressourcen.
 
 ### 4. Orte (Phase 4)
 
@@ -64,26 +64,26 @@ Zählwerte pro Chunk für eine feste Liste von Blockgruppen: Farmland/Feldfrüch
 
 - A* in Blockauflösung auf der Vereinigung aus Trassen-Kanten und Raster-Kanten.
 - Raster-Kanten: 4 Hauptrichtungen, |Δy| ≤ 1, Kosten nach den vorhandenen `COST_*` (+`COST_EDGE` neben Abhängen, `COST_SWIM` im Wasser, gefährliche Zellen gesperrt).
-- Trassen-Kanten erhalten einen Bonus (Faktor ≈ 0,7), weil sie bewiesen sind. Geschlossene Türen kosten wie live `COST_DOOR`.
+- Trassen-Kanten erhalten einen Bonus (Faktor 0,7), weil sie bereits begangen wurden. Der Grobplaner speichert keinen Türzustand und berechnet keinen eigenen `COST_DOOR`; Öffnen, Türzuschlag und gegebenenfalls Umplanung erfolgen im Live-Abschnitt.
 - Ausführung als zeitlich aufgeteilter Job im 50-ms-Tick, mit eigenem Knotenlimit (≈ 250 000) und Zeitlimit (≈ 10 s). Die nötigen Dateien lädt ein vorgeschalteter asynchroner Schritt. Eine hierarchische Planung pro Chunk folgt nur, wenn Messungen sie erfordern.
-- **Zwischenziel:** der am weitesten entfernte Grobpfad-Punkt in einem vollständig geladenen Chunk, mit 1 Chunk Abstand zum Rand. Kurz vor Erreichen wird bereits das nächste gesetzt, damit der Bot nicht anhält.
-- **Scheitern:** Die betroffenen Kanten werden aus dem Wissen entfernt, danach wird ab der aktuellen Position neu grob geplant. Nach 3 Grob-Umplanungen ohne Fortschritt scheitert die Navigation mit Meldung.
+- **Zwischenziel:** der am weitesten entfernte live planbare Grobpfad-Punkt in einem geladenen Chunk höchstens `radius − 1` Chunks entfernt (das Endziel braucht keinen Randabstand). Bei höchstens acht verbleibenden Wegpunkten wird der nächste Abschnitt vorausgeplant. Fehlt er bei Abschnittsende, wartet der Bot höchstens zehn Sekunden auf Chunks.
+- **Scheitern:** Die betroffenen Grobpfad-Knoten werden nur für den laufenden Navigationsauftrag gesperrt; das gespeicherte Wissen wird dadurch nicht gelöscht. Dauerhaft entfernt werden Trassenknoten erst durch widersprechende bekannte Live-Daten. Mehr als drei Grob-Neuplanungen ohne mindestens 16 Blöcke Fortschritt zum Ziel beenden die Navigation mit Meldung.
 - **Auslösen:** Ein normales `navigate`-Ziel außerhalb der geladenen Chunks nutzt automatisch die Grobplanung, statt abgelehnt zu werden. Abgelehnt wird nur, wenn das Ziel unbekannt ist oder kein Grobpfad existiert. Chat `go <place>` profitiert direkt.
 
 ## WebUI (Phase 2)
 
-- Die Ansichtsauswahl `#world-view` erhält neben „Karte“ und „3D“ die Option **„Navigation“** (kein zusätzlicher Schalter, der die Karte verdecken würde).
+- Das Ebenen-Menü der Preact-Oberfläche bietet neben „Karte“ und „3D“ die Option **„Navigation“** (kein zusätzlicher Schalter, der die Karte verdecken würde).
 - „Navigation“ verwendet dieselbe Karten-Canvas mit Ziehen, Zoom, Pins und Zielwahl, aber Navigationsfärbung statt Blockfarben: begehbar grün, Wasser blau, gefährlich rot, unbekannt grau. Höhentönung und Relief bleiben, damit das Gelände erkennbar ist. Die Trasse wird als Linie darüber gezeichnet.
 - Eigene Endpunkte pro Chunk mit ETag, analog zu den Kacheln.
 - Automatisch erkannte Orte erscheinen als eigene Pin-Art (🛏️, 📦, 🔥 …) mit Hover-Overlay auf Karte und Navigation, nicht im 3D-Viewer.
 
 ## Welt-API für ein späteres LLM (Phase 5)
 
-Nur lesend, z. B.:
+Die implementierten Parameter verwenden Dimension und Blockkoordinaten, keine `near`-/`to`-Kurzform:
 
-- `GET /api/world/pois?near=…` – automatisch erkannte Orte
-- `GET /api/world/resources?near=…&radius=…` – Ressourcen-Zählwerte mit `observedAt`
-- `GET /api/world/reach?to=…` – geschätzte Wegkosten über den Grobplaner
+- `GET /api/world/pois?dimension=0&x=0&z=0&radius=64&kind=storage&limit=10` – automatisch erkannte Orte nach Abstand; ohne Filter die vollständige Liste mit ETag.
+- `GET /api/world/resources?dimension=0&x=0&z=0&radius=64` – Ressourcen-Zählwerte mit Beobachtungszeit; Radius standardmäßig 64, höchstens 128.
+- `GET /api/world/reach?dimension=0&x=100&z=100` – geschätzte Wegkosten über den Grobplaner. Optional `y` sowie der vollständige Start `fromX`/`fromY`/`fromZ`; sonst startet die Schätzung beim gespawnten Bot in derselben Dimension. Nur eine Schätzung gleichzeitig (sonst HTTP 429).
 
 ## Umsetzungsphasen
 

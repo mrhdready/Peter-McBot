@@ -1,139 +1,88 @@
-# Testplan: Neugestaltete Weboberfläche
+# Testplan: Aktuelle Weboberfläche
 
-> Historisch: Dieser Plan gilt für die alte Oberfläche aus `src/ui/` (`index.html`, `app.js`, `style.css`), die im Dezember 2026 durch die Oberfläche aus `ui/` ersetzt wurde (siehe `UI_KONZEPT.md`).
+Stand: 13.12.2026, anhand von `ui/` und `src/web.ts` aktualisiert. Dieser Plan beschreibt manuelle Prüfungen, keine bestandene Abnahme. Er ersetzt den Testplan der früheren Inline-Oberfläche unter `src/ui/`.
 
-Manuelle Prüfung der neuen Oberfläche (`src/ui/`). Die automatisierten Tests (`pnpm test`) decken IDs, Inline-Script, Verbindungs-Umschalter und Zielwahl aus der Trefferliste ab. Dieser Plan prüft Layout und Bedienung im echten Browser.
+`pnpm test` baut Backend, Preact-UI und 3D-Viewer und führt danach `node:test` sowie Vitest mit happy-dom aus. Die UI-Tests prüfen Komponenten, Signals, Kartenlogik und Eingaben; sie ersetzen keine visuelle Prüfung oder WebGL-Abnahme im Browser.
 
-Ergebnis je Fall eintragen: ✅ ok · ❌ Fehler (mit Beobachtung) · ➖ nicht geprüft.
+Ergebnis je Fall eintragen: ✅ ok · ❌ Fehler mit Beobachtung · ➖ nicht geprüft. Verbindung, Navigation und Jobs verwenden einen echten Minecraft-Spieler; Farm, Holzfäller, Züchter und Inventaraufträge verändern die Welt oder Bestände.
 
-## 0. Vorbereitung
-
-| # | Schritt | Erwartung | Ergebnis |
-|---|---|---|---|
-| 0.1 | `pnpm install --frozen-lockfile` und `pnpm test` | Build und alle Tests grün; `dist/ui/` enthält `index.html`, `app.js`, `style.css` | |
-| 0.2 | Docker-Image bauen und starten | Container startet, Healthcheck grün, `/` liefert die neue Seite (kein 500, kein `ENOENT` für `dist/ui`) | |
-| 0.3 | Browser-Konsole öffnen | Keine JS-Fehler und keine CSP-Verletzungen beim Laden | |
-
-## 1. Ohne Verbindung (Archivkarte)
+## 0. Vorbereitung und Layout
 
 | # | Schritt | Erwartung | Ergebnis |
 |---|---|---|---|
-| 1.1 | Seite laden, Bot getrennt | Kopfleiste: Badge „Getrennt“, Button „Verbinden“ | |
-| 1.2 | Karte betrachten | Historische Karte sichtbar (vernebelt), Steuerung oben rechts, Legende unten links | |
-| 1.3 | Ziehen, Mausrad, +/−, „Zum Bot“, Dimension wechseln | Verhalten wie bisher; Overlay-Buttons bleiben bedienbar | |
-| 1.4 | Maus über die Karte | Zeile unter der Karte zeigt Block, Koordinaten, ggf. „Historische Beobachtung“ | |
-| 1.5 | „Suchen“ in der Blocksuche | Button deaktiviert, solange keine Registry geladen ist | |
+| 0.1 | Node.js 24 und pnpm 11.25.0 verwenden; `pnpm install --frozen-lockfile`, `pnpm test` | Build und beide Testrunner erfolgreich; UI in `dist/web-ui/`, 3D-Bundle in `dist/ui/viewer/` | |
+| 0.2 | App starten, `/` und `/neu` aufrufen | `/` liefert Preact-UI; `/neu` leitet auf `/` um; keine JS-/CSP-Fehler | |
+| 0.3 | Optional Docker-Image bauen und starten | Container und Healthcheck starten; UI- und Viewer-Dateien werden gefunden | |
+| 0.4 | Desktop ab 1024 CSS-Pixel Breite | Karte bleibt sichtbar, rechte Seitenleiste zeigt die Reiter Status, Karte, Jobs, Inventar, Mehr | |
+| 0.5 | Handy unter 1024 CSS-Pixel, z. B. 375 × 812 | Ein Bereich je Tab, feste Tab-Leiste unten; Inhalte bleiben erreichbar, keine überdeckten Aktionen | |
+| 0.6 | Helles/dunkles Systemfarbschema, Seite neu laden | Passendes DaisyUI-Theme; gewählter Tab bleibt pro Browser erhalten | |
 
-## 2. Verbinden
-
-| # | Schritt | Erwartung | Ergebnis |
-|---|---|---|---|
-| 2.1 | „Verbinden“ klicken | Badge wechselt über „Verbindet …“ zu „Verbunden“ (grün), Button zeigt „Trennen“ | |
-| 2.2 | Panel „Bot“ | Position, Dimension, Chunks, Herzschlag aktualisieren sich | |
-| 2.3 | „Trennen“ klicken | Badge „Getrennt“, Button „Verbinden“ | |
-
-## 3. Wegpunkt setzen und anfahren (Desktop, ≥ 900 px)
-
-Kernfall der Neugestaltung: **kein Scrollen der Seite** zwischen Zielwahl und Start.
+## 1. Status, Verbindung und Stopp
 
 | # | Schritt | Erwartung | Ergebnis |
 |---|---|---|---|
-| 3.1 | Fenster ca. 1400 × 850 | Karte links, Seitenleiste rechts, Seite selbst scrollt nicht | |
-| 3.2 | Auf die Karte klicken | X/Z im Panel „Ziel & Navigation“ gesetzt, 📌 auf der Karte, dünne gestrichelte dunkle Vorschau erscheint; Bot bewegt sich **nicht** | |
-| 3.3 | „Navigation starten“ (sichtbar ohne Scrollen) | Bot läuft los, Status „Unterwegs …“, durchgezogener dunkler Restweg mit abgerundeten Ecken | |
-| 3.4 | „Stopp“ | Bot hält an, Status „Gestoppt“ | |
-| 3.5 | X/Z manuell eintippen | Vorschau aktualisiert sich, 📌 springt mit | |
-| 3.6 | Mehrfach zoomen | Linie und Pins behalten ihre Bildschirmgröße; Pinspitze sitzt auf der Zielzelle | |
+| 1.1 | Getrennten Bot öffnen | Kein automatischer Minecraft-Login; „Status“ → „Verbindung“ bietet „Verbinden“ | |
+| 1.2 | Verbinden | Status aktualisiert sich; Vitalwerte, Weltposition, Uhrzeit und Licht erscheinen, sofern bekannt; Chunks und Herzschlag unter „Technik“ | |
+| 1.3 | „Trennen“, erst abbrechen, dann bestätigen | Dialog; Abbruch erhält Verbindung, Bestätigung trennt | |
+| 1.4 | Falls eine Pin-Challenge vorliegt | „Status“ → „Verbindung“ zeigt bisherige/neue Pins; „Neuen Pin übernehmen“ oder „Abbrechen“ entscheidet genau diese Challenge | |
+| 1.5 | Laufenden Auftrag mit „Stopp“ in der Statusleiste beenden | Keine Rückfrage; Auftrag und Beruf enden, Schlaf bleibt gesperrt bis zu neuer manueller Arbeit oder erneutem Einschalten | |
+| 1.6 | Webverbindung unterbrechen und wiederherstellen | Verbindungszustand des SSE-Streams sichtbar; automatische Wiederaufnahme ohne Seitenreload | |
 
-## 3a. Orte, Verlauf und Pins
-
-| # | Schritt | Erwartung | Ergebnis |
-|---|---|---|---|
-| 3a.1 | Name eingeben, Symbol wählen, „Ziel speichern“ | Ort erscheint in „Orte“ und als 📍 auf der Karte | |
-| 3a.2 | „Bot-Position speichern“ ohne Namen | Hinweis „Zuerst einen Namen eingeben“, nichts gespeichert | |
-| 3a.3 | Maus auf 📍, 📌 und 🤖 | Overlay mit Symbol/Name, X/Z, Entfernung bzw. Status; verschwindet beim Wegbewegen | |
-| 3a.4 | 📍 anklicken | Ort wird Ziel, Vorschau erscheint, keine Bewegung | |
-| 3a.5 | Karte über einem Pin ziehen und zoomen | Karte verschiebt/zoomt wie gewohnt, Pins wandern mit | |
-| 3a.6 | „Löschen“, dann „Wirklich löschen?“ | Erst der zweite Klick löscht; ohne zweiten Klick setzt sich der Button nach ca. 4 s zurück | |
-| 3a.7 | Navigation starten | Ziel erscheint oben unter „Zuletzt angesteuert“; gleiches Ziel erneut rückt nach oben statt doppelt | |
-| 3a.8 | Zweiter Browser offen | Neuer/gelöschter Ort erscheint dort ohne Neuladen | |
-| 3a.9 | Prozess neu starten | Orte und Verlauf bleiben erhalten | |
-| 3a.10 | Mit Tab zu einem 📍 | Fokusrahmen und Overlay; Enter übernimmt das Ziel | |
-
-## 4. Blocksuche
+## 2. Karte, Ziel und Navigation
 
 | # | Schritt | Erwartung | Ergebnis |
 |---|---|---|---|
-| 4.1 | Suche mit Limit 100 | Trefferliste scrollt innerhalb des Panels, Tabellenkopf bleibt stehen | |
-| 4.2 | In einer Zeile „Ziel“ klicken | X/Z übernommen, Treffer weiß umrandet, Vorschau erscheint, keine Bewegung | |
-| 4.3 | ⛏️-Pin auf der Karte überfahren bzw. antippen, dann anklicken | Overlay mit Block-ID, X/Z, Y-Werten und Entfernung; Klick übernimmt das Ziel, Pin wird weiß umrandet; bei mehreren Y-Treffern erscheinen Auswahl-Buttons | |
-| 4.4 | Andere Dimension in der Archivkarte, dann „Ziel“ in der Liste | Ziel wird übernommen (Treffer stammen aus der verbundenen Dimension) | |
-| 4.5 | „Zurücksetzen“ nach einer Suche und während einer laufenden Suche | Treffer, Pins und Ergebnistext verschwinden, Suche ist abgebrochen; Block-ID, Limit und Ziel bleiben | |
+| 2.1 | Bot getrennt, vorhandenes Archiv | Historische Flächen mit hellem Nebel; unbekannte Flächen bleiben unbekannt | |
+| 2.2 | Ziehen, Mausrad, +/−, Pinch und 🎯 | Ausschnitt/Zoom reagieren; Ziehen wählt kein Ziel; 🎯 aktiviert Botverfolgung; längere Ausschnittseite höchstens 448 Blöcke | |
+| 2.3 | „Ebenen“ öffnen | Karte/Navigation/3D wählbar; Weltorte und Legende schaltbar, soweit verfügbar | |
+| 2.4 | In verbundener Dimension Ziel anklicken oder Koordinaten eingeben und „Übernehmen“ | 📌 und Vorschau; keine Bewegung durch Zielwahl oder Vorschau | |
+| 2.5 | „Los“ bzw. „Hierhin gehen“ | Erst jetzt beginnt Navigation; Restweg und Status aktualisieren sich | |
+| 2.6 | Auf Handy Ziel wählen und 📍 „Ziel und Orte“ öffnen | Zielkarte bzw. ausklappbarer Bereich erreichbar; Start ohne Wechsel zu einer langen Seite möglich | |
+| 2.7 | Andere Dimension anzeigen | Archiv sichtbar, dort keine Zielwahl für den Bot | |
+| 2.8 | Karte fokussieren: Pfeile, Umschalt+Pfeile, Enter/Leertaste | Zellinfo, Verschieben bzw. Zielübernahme; keine Bewegung ohne Start | |
+| 2.9 | Pin überfahren; auf Touch zweimal antippen | Infos sichtbar; erneutes Antippen übernimmt wählbaren Ort/Treffer als Ziel | |
 
-## 5. Mobil (< 900 px, z. B. 375 × 812 oder echtes Handy)
+Dekorative Kartenpins sind nicht per Tab fokussierbar. Gespeicherte Orte und Suchtreffer über ihre Buttons in den Listen mit Tab und Enter wählen.
 
-| # | Schritt | Erwartung | Ergebnis |
-|---|---|---|---|
-| 5.1 | Seite laden | Karte oben, quadratisch, ohne große Leerflächen; Panels darunter | |
-| 5.2 | Leiste unten | X, Z, „Navigation starten“, „Stopp“ immer sichtbar, auch beim Scrollen bis zur Trefferliste | |
-| 5.3 | Karte antippen, dann Start in der Leiste | Ziel gesetzt, Start ohne Scrollen möglich | |
-| 5.3a | 📍 antippen, dann Overlay antippen | Erstes Tippen zeigt nur das Overlay; zweites Tippen übernimmt den Ort als Ziel | |
-| 5.4 | Ende der Seite | Hilfe und Trefferliste werden nicht von der Leiste verdeckt | |
-| 5.5 | Karte ziehen | Seite scrollt dabei nicht mit | |
-
-## 6. Tastatur und Barrierefreiheit
+## 3. Orte und Umgebungssuche
 
 | # | Schritt | Erwartung | Ergebnis |
 |---|---|---|---|
-| 6.1 | Mit Tab durch die Seite | Sichtbarer Fokusrahmen; Reihenfolge: Kopfleiste → Karte → Kartensteuerung → Seitenleiste | |
-| 6.2 | Karte fokussieren, Pfeiltasten | Zellinfo unter der Karte; Umschalt + Pfeile verschiebt die Karte | |
-| 6.3 | Enter / Leertaste auf der Karte | Ziel übernommen | |
-| 6.4 | Screenreader (optional) | Statusmeldungen (Vorschau, Navigation, Suche) werden angesagt | |
+| 3.1 | Ziel „Als Ort speichern“; Name und Symbol eingeben | Ort erscheint in Liste und Karte; Speichern startet keine Navigation | |
+| 3.2 | „Bot-Position speichern“ | Formular speichert Position mit Standhöhe; leerer Name wird abgewiesen | |
+| 3.3 | Ort löschen, erst abbrechen, dann bestätigen | Modal; erst Bestätigung löscht, keine zeitgesteuerte Doppelklick-Bestätigung | |
+| 3.4 | Zweiter Browser, anschließend Prozessneustart | Änderungen werden übernommen; Orte und Navigationsverlauf bleiben erhalten | |
+| 3.5 | Blocksuche unter „Karte“ → „Umgebungssuche“ | Registry-Vorschläge, Limit bis 100, Treffer mit X/Y/Z; Liste und ⛏️-Marker übernehmen Ziel ohne Bewegung | |
+| 3.6 | Laufende/abgeschlossene Suche zurücksetzen | Suche abgebrochen, Treffer und Marker entfernt; kein verspätetes Ergebnis | |
+| 3.7 | „Items“ wählen, Filter ohne/mit `minecraft:` vergleichen | Live-Drops mit Name, Menge und Entfernung; Liste und 📦 folgen Bewegung/Verschwinden | |
+| 3.8 | „Weltorte“ ausschalten und Seite neu laden | Automatische Orte ausgeblendet; Browser merkt sich Wahl | |
 
-## 7. Hilfe und Messseite
+## 4. Jobs und Schlaf
+
+1. Unter „Jobs“ jeden der fünf Berufe öffnen: Einstellungen, Ankerwahl, Start/Ende und Status prüfen. Start eines Berufs beendet den vorherigen. UI-Navigation und Stopp beenden den Beruf.
+2. Einen Chat- oder Inventarauftrag während eines Berufs ausführen. Beruf bleibt während des Auftrags pausiert und setzt 30 Sekunden nach dessen Ende fort. Ein neuer Auftrag verlängert die Pause bis zu seinem Ende plus 30 Sekunden.
+3. Unter „Status“ → „Schlafen“ beide Schalter prüfen, auch mit zweitem Browser und nach Neustart. Zweiter Schalter nur bei aktiver Automatik bedienbar. Schlaf startet nicht während manueller Arbeit oder deren Haltezeit; ein neuer Auftrag unterbricht Schlaf und wartet bei Navigation auf bestätigtes Aufwachen.
+4. Farm: Standard nur Feldfrüchte; alle fünf Erntegruppen schalten. Reife/unreife Feldfrüchte, Melonen/Kürbisse mit/ohne reifen Stängel, Zuckerrohr, Kakao und Beeren prüfen. Zuckerrohrbasis und Beerenstrauch bleiben, Kakao wird an derselben Seite nachgepflanzt. Unerreichbare Ziele bleiben erhalten.
+5. Farm auf mehreren erreichbaren Höhen: Rückkehr zur Ankerhöhe nach Ernte/Kistenbesuch und auch bei leerer Runde. Blockierter Rückweg bleibt sichtbar und wird nach 30 Sekunden erneut versucht. Gruppenwechsel beendet begonnene Ernte samt Nachpflanzen, bevor die neue Auswahl gilt.
+6. Holzfäller: unabhängige Schalter Bambus/Birke/Fichte, Persistenz und sichere Unterbrechung beim Erdturm prüfen. Collector: Bot-Position/Ort und Itemfilter, Rückkehr zum Anker, erneuter Versuch unerreichbarer Drops nach 30 Sekunden; bei vollem Inventar warten, keine automatische Ablage.
+7. Züchter: Gehege prüfen und Vorschau bestätigen; Arten und Mindestbestände getrennt einstellen. Schutz benannter/angebundener Tiere, Gehegeänderung und Abbruch prüfen. Koch: vorhandenes brennendes Feuer, Fortschritt, bestätigte Sammelbilanz und Ende nach abgearbeiteten Zutaten prüfen.
+8. Reconnect: Farmer, Holzfäller, Collector und Koch bleiben aktiv; alte Welt-/Dropdaten verschwinden. Züchter bleibt aus. Prozessneustart startet alle Berufe ausgeschaltet; gespeicherte Einstellungen bleiben.
+
+## 5. Inventar und Mehr
 
 | # | Schritt | Erwartung | Ergebnis |
 |---|---|---|---|
-| 7.1 | „Hilfe“ aufklappen | Erklärungen zu Karte, Navigation, Blocksuche | |
-| 7.2 | `/?measure=1` öffnen | Panel „Kartenperformance messen“ am Ende der Seitenleiste; Messung läuft durch | |
+| 5.1 | Inventar öffnen | Hauptinventar und Hotbar als Raster; Mengen, gewählter Slot und Haltbarkeit soweit bekannt | |
+| 5.2 | Item wählen, Weglegen/Holen/Abwerfen | Holen und Weglegen ohne Dialog; Abwerfen mit Bestätigung; Fortschritt und bestätigte Mengen sichtbar, Stopp bricht ab | |
+| 5.3 | Ohne Mojang-Cache prüfen | Kürzel/Farben statt Item-Icons; übrige Inventarfunktionen nutzbar | |
+| 5.4 | „Mehr“ öffnen | Chat, Spieler, Skin, Hilfe und Version; Chat ist lesend, entfernte Spieler ohne erfundene Position | |
+| 5.5 | Skin 64×64 oder 64×32, Classic/Slim hochladen | Vorschau; bei Verbindung Hinweis auf nächsten Login und „Jetzt neu verbinden“; 64×32 wird erweitert | |
+| 5.6 | Ungültige Skin-Datei; danach eigenen Skin löschen | Fehler erhält gespeicherten Skin; Löschen fragt nach und wirkt beim nächsten Login | |
+| 5.7 | 3D über „Ebenen“ wählen, Frei/Bot-Sicht/Inversion/🎯 prüfen | Lazy geladen; keine Minecraft-Bewegung durch Kamera; Inversion bleibt pro Browser erhalten | |
+| 5.8 | 3D verlassen; Browser ohne WebGL | Ressourcen beim Verlassen freigegeben; bei Lade-/Renderfehler Rückfall auf Karte mit Meldung | |
 
-## 8. Skin
-
-| # | Schritt | Erwartung | Ergebnis |
-|---|---|---|---|
-| 8.1 | „Skin“ aufklappen, 64×64-PNG und „Slim“ wählen, „Hochladen“ | Vorschau der Textur; Status „Eigener Skin (Slim)“ | |
-| 8.2 | Wie 8.1 bei verbundenem Bot | Status „gespeichert – beim nächsten Verbinden aktiv“, Button „Jetzt neu verbinden“ sichtbar | |
-| 8.3 | „Jetzt neu verbinden“ | Bot trennt und verbindet; danach Status „aktiv“, Button verschwindet | |
-| 8.4 | Mit eigenem Minecraft-Client ansehen | Bot trägt den hochgeladenen Skin mit passenden Armen (abhängig von „Nur vertrauenswürdige Skins“) | |
-| 8.5 | 64×32-PNG hochladen | Vorschau zeigt 64×64 mit gespiegeltem linken Arm und Bein | |
-| 8.6 | 128×128-PNG oder andere Datei hochladen | Fehlermeldung, gespeicherter Skin bleibt unverändert | |
-| 8.7 | „Standard wiederherstellen“ | Vorschau verschwindet; nach dem nächsten Verbinden Standard-Skin | |
+3D-Details und Live-Grenzen: [viewer.md](viewer.md). Der frühere Messmodus `/?measure=1` und `GET /api/map-performance` sind entfernt und gehören nicht zur aktuellen Abnahme.
 
 ## Rückmeldung
 
-Bitte Fälle mit ❌ samt Browser, Fenstergröße und Beobachtung (Screenshot hilft) zurückmelden.
-
-
-## Collector und Item-Tab
-
-1. Im Tab „Items“ gedroppte Items mit Name, Anzahl, Koordinaten und Entfernung prüfen. Leerer Filter zeigt alle; `wheat` und `minecraft:wheat` zeigen dieselben Drops. Karte zeigt 📦. Bewegung und Verschwinden aktualisieren Liste und Marker ohne erneute Suche.
-2. Mit Tastatur zwischen „Blöcke“ und „Items“ wechseln (Pfeile, Home/End). Drop per „Ziel“ oder Kartenmarker wählen: Ziel und Vorschau ändern sich, Bot bleibt stehen.
-3. Collector an der Bot-Position und an einem Wegpunkt starten. Alle Drops bzw. nur die gewählte Item-ID im horizontalen Radius verfolgen; auf einem sicheren Hang auch mehr als drei Blöcke Höhenunterschied testen. Andere Etage derselben Spalte darf nicht als Ankunft gelten.
-4. Nach der Runde Ankerrückkehr und Warten auf neue Drops prüfen. Unerreichbares Item und fehlgeschlagene Aufnahme: andere Drops weiter verfolgen, nach 30 Sekunden erneut versuchen.
-5. Mit vollem Inventar am Anker warten; Slot freimachen und Fortsetzung prüfen. Keine automatische Kistennutzung.
-6. Farm starten beendet Collector und umgekehrt. `collect`, `collect wheat`, `collect off`, manuelle Chat-Pause (60 Sekunden), UI-Navigation und Stopp prüfen. Stopp auch direkt nach Start testen: kein verspäteter Navigationsauftrag.
-7. Reconnect: Anker und Filter bleiben aktiv, alte Drops verschwinden. Prozessneustart: Collector aus.
-
-Diese Schritte sind manuelle Live-Prüfungen und bewegen bei aktivem Collector einen echten Spieler.
-
-
-## Farm-Erntegruppen und Rückkehr
-
-Diese Prüfung bewegt einen echten Spieler und verändert die vorbereitete Testfarm.
-
-1. Ohne gespeicherte Farmeinstellungen sind nur Feldfrüchte eingeschaltet. Alle fünf Schalter lassen sich per Maus und Tastatur bedienen. Zweiten Browser öffnen: Änderungen erscheinen dort ebenfalls. Prozess neu starten: Auswahl bleibt, Farm-Mode ist aus.
-2. Je eine reife und unreife Feldfrucht, Kakao und Süßbeeren vorbereiten. Zuckerrohr mit einem, zwei und drei Blöcken Höhe sowie Melonen/Kürbisse mit und ohne ausgewachsenen passenden Stängel vorbereiten. Nur aktivierte Gruppen werden geerntet. Zuckerrohrbasis, Stängel, unreife Pflanzen und Blockfrüchte ohne passenden Stängel bleiben stehen. Beeren werden gepflückt, Sträucher nicht abgebaut.
-3. Kakao an allen vier Dschungelholzseiten auf unterschiedlichen Höhen anbauen. Der Bot nutzt sichere Standplätze davor und pflanzt an derselben Seite nach. Vom Boden aus unerreichbare Schoten bleiben erhalten. Auch Boden aus Halbstufen oder Farmland prüfen.
-4. Während einer Ernte die betroffene Gruppe ausschalten: begonnene Ernte samt Nachpflanzen endet, weitere Ziele bleiben stehen. Bei fehlenden Bohnen Nachschub aus einer erreichbaren Kiste prüfen. 64 Bohnen bleiben bei der Ablage im Inventar; überschüssige neue Erträge werden eingelagert.
-5. Anker durch „Bot-Position speichern“ auf einer bestimmten Etage speichern. Suchziele auf mehreren erreichbaren Etagen innerhalb des horizontalen Radius vorbereiten. Nach allen Ernten und Kistenbesuchen kehrt der Bot zur Ankeretage zurück. Auch eine leere Runde endet dort. Ziele außerhalb des horizontalen Radius bleiben stehen.
-6. Rückweg während einer Runde sperren: „Anker nicht erreichbar; wartet“ bleibt sichtbar, nach 30 Sekunden folgt ein neuer Versuch. Während der Rückkehr Stop oder eine UI-Navigation auslösen: keine spätere Farm-Navigation darf den manuellen Auftrag überschreiben.
+Fehler mit Fallnummer, Browser, Fenstergröße und konkreter Beobachtung dokumentieren. Neue Test- oder Live-Ergebnisse getrennt von den Erwartungen dieses Plans festhalten.

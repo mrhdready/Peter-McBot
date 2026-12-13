@@ -2,7 +2,7 @@
 
 Aktuelle Kombination: Bedrock Dedicated Server 1.26.70.3, Netzwerkprotokoll 2259, Datenversion 1.26.70. Am 09.12.2026 wurden Login, Spawn und zehn Sekunden Betrieb der vollständigen App live geprüft: alle 49 Chunks und 1.176 Subchunks waren vollständig geladen, ohne fehlgeschlagene Subchunks; anschließend funktionierte das kontrollierte Trennen. Ein separater Login-Probe empfing 121 Chunk-Ankündigungen und erfasste einen gehashten Subchunk für die Regressionstests.
 
-Die zuvor geprüfte Kombination 1.26.65 / Protokoll 2225 / Datenversion 1.26.60 bleibt explizit auswählbar. Abweichende Protokollnummern werden weiterhin abgelehnt; weitere Releases oder Add-ons sind nicht allgemein abgenommen.
+Die zuvor geprüfte Kombination 1.26.65 / Protokoll 2225 / Datenversion 1.26.60 bleibt explizit auswählbar. HTTP-NetherNet lehnt Protokollnummern ab, die nicht zur konfigurierten Datenversion passen; weitere Releases oder Add-ons sind nicht allgemein abgenommen.
 
 ## Festgelegte Pakete
 
@@ -12,6 +12,7 @@ Die zuvor geprüfte Kombination 1.26.65 / Protokoll 2225 / Datenversion 1.26.60 
 | minecraft-data | 3.119.0 |
 | prismarine-chunk | 1.41.0 |
 | prismarine-registry | 1.12.0 |
+| prismarine-viewer | 1.33.0 |
 
 `pnpm-workspace.yaml` bindet versionierte Patches ein. Zusammen mit dem Lockfile erhalten:
 
@@ -30,7 +31,7 @@ Der geprüfte NetherNet-Pfad verwendet reines JavaScript; Installationsskripte b
 
 Wenn der Server eine Docker-private ICE-Adresse nennt, kann `BEDROCK_ICE_HOST` nur die Kandidatenadresse ersetzen. Port und geprüfte DTLS-Fingerprints bleiben erhalten. Der angekündigte UDP-Port muss erreichbar sein. Beispielwerte stehen ausschließlich in den Konfigurationsvorlagen; eigene Adressen gehören in die ignorierten Dateien.
 
-Ein geprüfter Betreiber-Schlüssel wird unter `data/server-key.sha256` gepinnt. Beim Erstkontakt und bei geändertem Schlüssel pausiert die Verbindung, bis die Web-Oberfläche den bisherigen und neuen SHA-256-Fingerabdruck zur Bestätigung anzeigt. „Übernehmen und verbinden“ speichert genau den angezeigten Pin und verbindet erneut; „Abbrechen“ oder Escape beendet den Versuch ohne Änderung der Pin-Datei. Das gilt auch bei automatischer Wiederverbindung. Den Fingerabdruck unabhängig prüfen; die Anzeige allein bestätigt die Serveridentität nicht. Die Oberfläche bleibt ohne Anmeldung und gehört in ein vertrauenswürdiges Netzwerk. Direkte Transport-/Smoke-Skripte benötigen einen bereits geprüften Pin. `BOT_NAME` bestimmt die stabile Offline-Spieleridentität und damit die gespeicherte Spielerposition.
+Ein geprüfter Betreiber-Schlüssel wird unter `data/server-key.sha256` gepinnt. Beim Erstkontakt und bei geändertem Schlüssel pausiert die Verbindung, bis die Web-Oberfläche den bisherigen und neuen SHA-256-Fingerabdruck zur Bestätigung anzeigt. Im Tab „Status“ zeigt die Karte „Verbindung“ die Entscheidung. „Neuen Pin übernehmen“ speichert genau den angezeigten Pin und verbindet erneut; „Abbrechen“ beendet den Versuch ohne Änderung der Pin-Datei. Das gilt auch bei automatischer Wiederverbindung. Den Fingerabdruck unabhängig prüfen; die Anzeige allein bestätigt die Serveridentität nicht. Die Oberfläche bleibt ohne Anmeldung und gehört in ein vertrauenswürdiges Netzwerk. Direkte Transport-/Smoke-Skripte benötigen einen bereits geprüften Pin. `BOT_NAME` bestimmt die stabile Offline-Spieleridentität und damit die gespeicherte Spielerposition.
 
 ## Prüfungsumfang
 

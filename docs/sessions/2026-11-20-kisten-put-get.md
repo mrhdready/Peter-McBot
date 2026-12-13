@@ -1,5 +1,7 @@
 # 2026-11-20: Kisten – Chatbefehle `put` und `get`
 
+> Historischer Sitzungsbericht vom 20.11.2026. Heute bündelt `src/inventory-actions.ts` die Abläufe für Chat und Web (`POST /api/inventory`); „nur Chat“ und die damaligen offenen Prüfungen unten beschreiben den Sitzungsstand, keine aktuellen Grenzen. Aktuelle Schnittstellen: [ARCHITEKTUR.md](../ARCHITEKTUR.md).
+
 **Anlass:** Seit der Bot sein Inventar kennt, soll er Dinge in Kisten ablegen und aus Kisten holen.
 
 **Protokoll (live mit `scripts/smoke-chest.cjs` geprüft)**

@@ -1,5 +1,7 @@
 # 2026-11-20: Neugestaltung der Weboberfläche
 
+> Historischer Sitzungsbericht vom 20.11.2026 zur früheren Inline-Oberfläche. Heute liegt die Preact-UI in `ui/`, die Build-Ausgabe in `dist/web-ui/`; Messmodus und das alte Layout sind entfallen. Der verlinkte [Testplan](../TESTPLAN-WEBUI.md) gilt inzwischen für die aktuelle UI.
+
 **Anlass:** Die einspaltige Seite war unübersichtlich. Nach einer Zielwahl auf der Karte musste man weit scrollen, um die Navigation zu starten.
 
 **Änderungen**

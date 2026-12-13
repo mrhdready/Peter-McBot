@@ -1,8 +1,8 @@
 # Uhrzeit, Licht und Schlafautomatik
 
-Die Topbar zeigt die Ingame-Zeit als `HH:MM` und das geschätzte lokale Licht am Blickpunkt des Bots als `Licht ≈ 0–15`. Fehlende Werte erscheinen ausdrücklich als unbekannt. Weltzeit kommt bevorzugt aus `sync_world_clocks`, über die Registry der Uhr `minecraft:overworld` zugeordnet. `set_time` bleibt ein Fallback. Laufende Uhren werden zwischen Serverpaketen mit 20 Ticks pro Sekunde fortgeschrieben; pausierte bleiben stehen. Beim Trennen werden Live-Werte gelöscht.
+Im Tab „Status“ zeigt die Karte „Welt“ die Ingame-Zeit als `HH:MM` und das geschätzte lokale Licht am Blickpunkt des Bots als Näherungswert mit Maximum 15 (z. B. `≈ 12/15`). Fehlende Werte erscheinen ausdrücklich als unbekannt. Weltzeit kommt bevorzugt aus `sync_world_clocks`, über die Registry der Uhr `minecraft:overworld` zugeordnet. `set_time` bleibt ein Fallback. Laufende Uhren werden zwischen Serverpaketen mit 20 Ticks pro Sekunde fortgeschrieben; pausierte bleiben stehen. Beim Trennen werden Live-Werte gelöscht.
 
-## Einstellungen unter „Bot“
+## Einstellungen unter „Status“ → „Schlafen“
 
 - **Automatisch schlafen** ist standardmäßig ausgeschaltet.
 - **Nur wenn andere Spieler schlafen wollen** ist nur bei aktiver Automatik bedienbar. Seine Auswahl bleibt beim Ausschalten erhalten.
@@ -13,17 +13,17 @@ Beide Schalter werden atomar unter `data/sleep/` gespeichert, getrennt nach Serv
 
 Die Automatik arbeitet ausschließlich in der Oberwelt. Nacht oder Gewitter lösen sie aus; gewöhnlicher Regen reicht nicht. Ob der konkrete Bettklick erlaubt ist, entscheidet der Server.
 
-1. Navigation, Farmer und Collector werden pausiert. Ein bereits begonnener Kistenzugriff mit bestätigten Transfers wird abgeschlossen, bevor sich der Bot entfernt. Neue Navigations-, Kisten- und Drop-Aufträge warten.
+1. Schlaf startet nur, wenn kein manueller Auftrag läuft und dessen Haltezeit von 30 Sekunden abgelaufen ist. Alle fünf Berufsmodi werden über den Scheduler pausiert. Die Automatik wartet auf einen sicheren Unterbrechungspunkt (etwa bestätigte Inventartransfers oder den Abstieg vom Erdturm), höchstens fünf Sekunden; eine laufende Sprung-/Fallbewegung muss sich zusätzlich setzen. Ein neuer manueller Auftrag unterbricht den Bettanlauf oder fordert Aufstehen an und wartet bei Navigation auf die Wachbestätigung.
 2. Die Automatik prüft bekannte freie Bett-Kopfteile innerhalb von 32 Blöcken nach Entfernung und Erreichbarkeit. Sie baut kein Bett und erkundet keine unbekannten Gebiete. Standplätze und Wege verwenden denselben Planner und dasselbe Terrainmodell wie reguläre Navigation.
 3. Am Bett werden freie Belegung, Sicht und Klickreichweite geprüft. Der Bot benutzt eine leere Hand. Bei voller Hotbar wird ein vollständiger Stack in einen freien Hauptinventarplatz verschoben; Öffnen, Transfer und Schließen brauchen Serverbestätigungen. Ohne freien Hauptinventarplatz schlägt der Versuch fehl. Es werden keine Items abgeworfen.
 4. Erst korrigierte eigene Schlafmetadaten bestätigen das Hinlegen. Danach sendet der Bot keine Arbeits- oder Bewegungspakete und wartet auf serverseitiges Aufwachen. Eine Meldung über weitere benötigte Schläfer ist kein Fehlschlag.
-5. Nach bestätigtem Aufwachen wird das vorherige Navigationsziel vom aktuellen Standort neu geplant. Farmer und Collector behalten Modus und Anker und planen ihre nächsten Schritte vom Bett aus neu. Bereits geerntete Stellen werden als offene Pflanzziele erhalten; veraltete Standplätze und Handbelegungen werden nicht weiterverwendet. Bestätigte Inventarbewegungen werden nicht wiederholt. Eine bereits geerntete Feldstelle wird nach der Pause weiter nachgepflanzt.
+5. Nach bestätigtem Aufwachen wird der pausierte Beruf fortgesetzt und plant seine nächsten Schritte vom Bett aus neu. Eine manuelle Navigation wird nicht für Schlaf pausiert: Sie hat Vorrang vor der Automatik. Bereits geerntete Stellen werden als offene Pflanzziele erhalten; veraltete Standplätze und Handbelegungen werden nicht weiterverwendet. Bestätigte Inventarbewegungen werden nicht wiederholt. Eine bereits geerntete Feldstelle wird nach der Pause weiter nachgepflanzt.
 
-Der gesamte Bettanlauf einschließlich Vorbereitung dauert höchstens 60 Sekunden. Entfällt der Anlass vorher, wird abgebrochen. Bei Fehlschlag wird weitergearbeitet; der nächste Versuch erfolgt frühestens nach weiteren 60 Sekunden. Sobald der Bot tatsächlich schläft, gilt das Anlauflimit nicht mehr. Ablehnungen und fehlende Betten erscheinen als Statusmeldung unter „Bot“.
+Der gesamte Bettanlauf einschließlich Vorbereitung dauert höchstens 60 Sekunden. Entfällt der Anlass vorher, wird abgebrochen. Bei Fehlschlag wird weitergearbeitet; der nächste Versuch erfolgt frühestens nach weiteren 60 Sekunden. Eine Unterbrechung durch einen manuellen Auftrag verwendet stattdessen dessen Haltezeit von 30 Sekunden nach Auftragsende. Sobald der Bot tatsächlich schläft, gilt das Anlauflimit nicht mehr. Ablehnungen und fehlende Betten erscheinen als Statusmeldung unter „Status“ → „Schlafen“.
 
-**Stopp** verwirft das pausierte Ziel und wartende Aufträge, beendet Farmer/Collector und sperrt weitere Schlafversuche. Ein neuer manueller Arbeitsauftrag oder Aus- und Einschalten der Automatik gibt die Sperre frei. Ausschalten während eines Schlafablaufs fordert Aufstehen an und setzt die pausierte Arbeit nach bestätigtem Aufwachen fort. Bei fehlender Wachbestätigung bleibt die Arbeit pausiert und die Oberfläche zeigt den Grund.
+**Stopp** verwirft das pausierte Ziel und wartende Aufträge, beendet alle fünf Berufsmodi und sperrt weitere Schlafversuche. Ein neuer manueller Arbeitsauftrag oder Aus- und Einschalten der Automatik gibt die Sperre frei. Ausschalten während eines Schlafablaufs fordert Aufstehen an und setzt die pausierte Arbeit nach bestätigtem Aufwachen fort. Bei fehlender Wachbestätigung bleibt die Arbeit pausiert und die Oberfläche zeigt den Grund.
 
-Reconnects verwerfen alte Schlafsignale, Suchergebnisse und Bettkoordinaten. Navigation wird nicht aus einem früheren Weltzustand übernommen. Die bestehenden Reconnect-Regeln von Farmer und Collector bleiben erhalten. Bettbenutzung kann den Respawnpunkt des Bots ändern.
+Reconnects verwerfen alte Schlafsignale, Suchergebnisse und Bettkoordinaten. Navigation wird nicht aus einem früheren Weltzustand übernommen. Farmer, Holzfäller, Collector und Koch bleiben für Reconnect aktiv; der Züchter schaltet sich bei Verbindungsverlust aus. Bettbenutzung kann den Respawnpunkt des Bots ändern.
 
 ## Andere Spieler
 

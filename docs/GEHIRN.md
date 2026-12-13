@@ -1,6 +1,6 @@
 # Gehirn: LLM- und Utility-AI-Anbindung (Plan und Regelwerk)
 
-Stand: 03.12.2026. Ergebnis einer Design-Befragung. Noch nichts davon ist umgesetzt.
+Stand: 13.12.2026 (Codeabgleich). M1 (Scheduler) und M2 (Ereignisbus) sind umgesetzt. M3–M9 bleiben geplant; die LLM-Anbindung und die Rollen-/Regelprüfung existieren noch nicht. Die Detailentwürfe und datierten Abnahmen dokumentieren die Entwicklung, keine neue Test- oder Live-Abnahme.
 
 ## Ziel
 
@@ -16,7 +16,7 @@ Vorab werden nur Umbauten gemacht, die schon ohne LLM nützen (M1–M6). Spekula
 - **Der Bot setzt die Regeln durch.** Der Prompt erklärt die Regeln nur. Was das Regelwerk verbietet, lehnt der Bot unabhängig vom Gehirn ab.
 - **Gedächtnis im Gehirn.** Gesprächsverlauf, Wissen über Spieler und Absprachen liegen im Gehirn-Prozess. Der Bot hält nur Welt- und Regelwissen (Karte, Navigationswissen, Orte, Rollen, Regeln).
 
-## Befunde zur Ausgangslage
+## Historische Ausgangslage vor M1/M2 (03.12.2026)
 
 - Es gibt keine gemeinsame Job-Abstraktion. `Farmer` (Farm und Holzfäller), `Collector`, `Cook`, `Breeder`, `AutoSleeper` und `InventoryActions` haben je eigene Token zum Abbrechen, eigenes Pausieren und eigenes Warten.
 - Gegenseitiger Ausschluss läuft über Einzelfälle: Jeder Start schaltet die anderen Jobs ab (`activate` in `bot.ts`). Chat-Befehle pausieren pauschal 60 s (`PAUSE_MS`, im Züchter eigene Konstante). Dazu kommen `busy()` und `suspendForSleep`.
@@ -42,6 +42,10 @@ Bot-Prozess
 
 ### Job-Scheduler
 
+Aktuell implementiert `ModeJob` die gemeinsame Schnittstelle für die fünf Berufsmodi; Ergebnisse kommen über `onEnded(result)` zum Scheduler und als `job_ended` auf den Bus. Endliche Aufträge werden über `beginCommand`/`finishCommand` mit Token verwaltet. Es gibt keine allgemeine `start → Promise<JobResult>`-Schnittstelle. Priorität im Code: `command > sleep > routine`; Reflex- und Zielstufe sind noch unbelegt. Aufträge pausieren Berufe während ihrer Laufzeit und für `HOLD_MS = 30000` nach Ende. Eine UI-Navigation beendet den Beruf.
+
+Der ursprüngliche Entwurf sah Folgendes vor (Abweichungen siehe oben):
+
 - Gemeinsame Schnittstelle `Job`: `start(params) → Promise<JobResult>`, `cancel(reason)`, optional `suspend()`/`resume()`, `status()`.
 - Genau ein „Körper-Job“ läuft. Feste Prioritäten: **Reflex** (Gefahr, Essen, Respawn) > **direkter Spielerbefehl** > **Gehirn-Ziel** > **Routine** (Farm-Dauerbetrieb, Schlafautomatik).
 - Höhere Priorität verdrängt. Kann der verdrängte Job pausieren, setzt er danach fort. Sonst endet er mit `preempted`.
@@ -49,6 +53,8 @@ Bot-Prozess
 - Chat-Befehle verdrängen die Routine, die danach von selbst fortsetzt (ersetzt das 60-s-Fenster). UI-Navigation schaltet Routinen weiterhin ab, **Stop** beendet wie heute alles.
 
 ### Ergebnis
+
+Die tatsächlichen Typen `JobResult`, `JobStatus` und `JobReason` stehen in `src/jobs.ts`. Das folgende Schema zeigt das Zielbild; Beispielcodes wie `no_seed`, `chest_full` und `forbidden` gehören noch nicht zur aktuellen `JobReason`-Union.
 
 ```ts
 type JobResult = {
@@ -63,9 +69,9 @@ Chat-Texte werden aus dem Ergebnis abgeleitet, nicht in den Jobs gebaut.
 
 ### Ereignisse
 
-- Typisierter interner Bus, z. B. `job_ended`, `chat`, `damage`, `health_changed`, `died`, `respawned`, `player_joined`, `player_left`, `player_near`, `hostile_near`, `item_picked`, `time_phase`.
+- Implementiert ist der typisierte `EventBus` in `src/events.ts`; die vollständigen Typen stehen in der M2-Tabelle unten. `damage`, `respawned` und `hostile_near` sind weiterhin geplant.
 - Ringpuffer (ca. 500 Ereignisse, nur im Speicher) mit fortlaufender Nummer, `GET /api/events?since=N`. Polling mit Cursor funktioniert auch für LLM-Clients ohne Push.
-- `onNavigationEnd`, `onChat` usw. hängen intern daran. Der SSE-Snapshot bleibt unverändert.
+- `ChatCommands` abonniert den Bus; die früheren Properties `onNavigationEnd` und `onChat` sind entfernt. Der SSE-Snapshot liegt unter `/api/stream`, der Ereigniscursor unter `/api/events`.
 
 ### Aktionskatalog
 
@@ -84,7 +90,7 @@ Zielbild: Considerations mit Antwortkurven, Gewichte in einer Konfiguration. Das
 | **M2** | **Ereignisbus + `/api/events?since=`** (umgesetzt 04.12.2026, Tests grün, live geprüft; siehe Detailplan) | Tests für Ringpuffer und Cursor; `job_ended` mit `reason` |
 | **M3** | **Aktionskatalog.** Chat und Web laufen über den Katalog, `GET /api/actions` liefert die Schemas. | Chat-Befehle verhalten sich wie bisher; Katalogtest |
 | **M4** | **Rollen und Regeln** in `data/rules.json`, geprüft beim Aufruf über den Katalog | Gast wird bei `give` abgelehnt (`forbidden`); Test |
-| **M5** | **Überlebenswahrnehmung:** Hunger und Sättigung, Schadensereignisse, feindliche Mobs in der Nähe, automatischer Respawn | Tests mit Fixtures; Smoke-Test |
+| **M5** | **Überlebenswahrnehmung:** Sättigung, Schadensereignisse, feindliche Mobs in der Nähe, automatischer Respawn weiterhin geplant; Hunger und weitere Vitalwerte sind bereits im Snapshot und als `vitals_changed` vorhanden | Tests mit Fixtures; Smoke-Test |
 | **M6** | **Erste Utility-Reflexe:** essen bei Hunger, vor Feinden fliehen | Smoke-Test |
 | **M7** | **MCP-Adapter** unter `brain/`: Tools aus `/api/actions`, `events_since`, Welt-API | Claude Code steuert den Bot über MCP |
 | **M8** | **Gehirn v1, Gesprächspartner:** freier Chat → Katalog-Aufrufe | Live-Test |
@@ -94,9 +100,20 @@ M1–M6 nützen auch ohne LLM. M1 kommt zuerst, weil `job_ended` (M2) und die Ka
 
 ## M1 – Detailplan
 
-Ergebnis einer zweiten Befragung (03.12.2026). Umgesetzt am 03.12.2026 in `src/jobs.ts` (Zusammenfassung: `docs/sessions/2026-12-03-m1-job-scheduler.md`). Abweichung: Die Modi liefern ihr Ergebnis nicht als `Promise<JobResult>` aus `start`, sondern über den Callback `onEnded(result)`, den der Scheduler an `jobs.onEnded(id, result, player)` weiterreicht. Mit M2 wird daraus ein Ereignis. Tests grün, live geprüft (die Farm läuft 30 s nach `come` weiter).
+Historischer Entwurf vom 03.12.2026, am selben Tag umgesetzt (Zusammenfassung: [M1-Sitzung](sessions/2026-12-03-m1-job-scheduler.md)). Die damalige Abnahme dokumentiert grüne Tests und die Fortsetzung der Farm 30 s nach `come`.
 
-### Ausgangslage im Code
+Aktuelle Abweichungen vom Entwurf unten:
+
+- Modi implementieren `ModeJob` und melden das Ende über `onEnded(result)`. Seit M2 reichen die Scheduler-Hooks `started`/`ended` es als Ereignis weiter; `jobs.onEnded` gibt es nicht mehr.
+- Der Snapshot ist `jobs: {active, command, suspended, holdUntil}`.
+- `AutoSleeper` bleibt eine eigene, mit dem Scheduler verdrahtete Klasse. Sichere Punkte werden über `jobs.settling()` geprüft (höchstens 5 s); Inventaranfragen werden vor dem Schließen abgewickelt.
+- Eine zweite Inventaraktion wird abgelehnt, statt die erste zu ersetzen. `find` sucht nur und startet keine Navigation. Navigationsgrenzen heißen `origin.restrict`, nicht `restrictTo`.
+- Nach Verbindungsverlust bleiben Farmer, Holzfäller, Collector und Koch aktiv; der Züchter schaltet sich aus.
+- Die Host-Callbacks `activate` bestehen als dünne Aufrufe von `jobs.activate(id)` fort; die frühere fünffache Abstimmung ist zentralisiert.
+
+Die folgenden Unterabschnitte bewahren den ursprünglichen M1-Plan und sind keine Beschreibung der aktuellen Schnittstellen.
+
+### Historische Ausgangslage im Code
 
 - Die fünf Modi `farm`, `lumberjack` (beide `Farmer`), `collector`, `cook` und `breeder` haben fast dieselbe Schnittstelle: `start`, `off`, `pause`, `suspendForSleep`, `acceptsNavigation`, `navigationEnded`, `status`, `step`, `disconnected`.
 - Die Abstimmung steht fünffach kopiert in `bot.ts`:
@@ -105,7 +122,7 @@ Ergebnis einer zweiten Befragung (03.12.2026). Umgesetzt am 03.12.2026 in `src/j
   - Stopp, die Schlaf-Pause (`suspendedRun`) und die `busy`-Gates (`inventoryBusy`, `chestBusy`, `dropWindow`).
 - Chat `go`/`come`/`give`/`put`/`get` pausieren alle Modi für `PAUSE_MS` (60 s). Der Züchter hat dafür eine eigene Konstante.
 
-### Neues Modul `src/jobs.ts`
+### Ursprünglich geplantes Modul `src/jobs.ts`
 
 - `Job`-Schnittstelle: `start` liefert `Promise<JobResult>`, dazu `cancel(reason)`, `suspend(reason)`/`resume(reason)`, `interruptible()`, `status()`, `step(send)`, `disconnected()`.
 - `JobResult` wie oben. Die `reason`-Codes stehen zentral als String-Union, z. B. `replaced`, `stopped`, `ui_navigation`, `disconnected`, `preempted`, `unreachable`, `no_seed`, `chest_full`.
@@ -147,7 +164,7 @@ Ergebnis einer zweiten Befragung (03.12.2026). Umgesetzt am 03.12.2026 in `src/j
 
 ## M2 – Detailplan
 
-Ergebnis einer dritten Befragung (04.12.2026).
+Umgesetzt am 04.12.2026 auf Grundlage der dritten Befragung. Die folgenden Bus- und API-Angaben entsprechen dem aktuellen Code; der Abschnitt „Umbau“ beschreibt die damalige Migration.
 
 ### Bus und API
 
@@ -155,7 +172,7 @@ Ergebnis einer dritten Befragung (04.12.2026).
 - Der Bus bietet `emit`, `subscribe(fn) → unsubscribe` und einen Ring mit 500 Einträgen, der nur im Speicher liegt. Dazu kommen `read(since, limit)` und `wait(since, ms)` für den Long-Poll. `seq` zählt über Verbindungsabbrüche hinweg weiter und beginnt nur bei einem Prozessneustart von vorn. Jeder Prozessstart bekommt eine zufällige `bootId`.
 - Ein Ereignis ist flach aufgebaut: `{ seq, time, type, …Felder }`. In TypeScript ist es eine diskriminierte Union (`BotEvent`).
 - `GET /api/events?since=N&limit=&wait=&bootId=` antwortet mit `{ events, next, dropped, bootId, reset? }`:
-  - Ohne `since` kommt nur `next`, also der aktuelle Stand.
+  - Ohne `since` kommt der aktuelle Cursor mit `events: []`, `dropped: 0` und `bootId`.
   - `dropped` zählt die Ereignisse, die zwischen `since` und dem ältesten noch gehaltenen fehlen.
   - Eine fremde `bootId` liefert alles ab dem Anfang und `reset: true`.
   - `limit` ist standardmäßig 100, höchstens 500.
@@ -172,6 +189,8 @@ Ergebnis einer dritten Befragung (04.12.2026).
 | `chat` | `kind` (`chat`/`whisper`/`bot`), `name`, `text` | Chat-Log, §-Codes entfernt |
 | `spawned` | `dimension`, `position`, `roster` | Spawn; die Roster-Einträge vor dem Spawn erzeugen kein `player_joined` |
 | `disconnected` | `reason` | Ende einer gespawnten Verbindung |
+| `server_key_approval` | `challenge` | notwendige Entscheidung über einen Betreiber-Pin |
+| `server_key_decided` | `id`, `accepted` | Abschluss der Pin-Entscheidung |
 | `health_changed` | `health`, `previous` | jede Änderung des gerundeten Werts |
 | `vitals_changed` | `vitals` | Statuswerte einschließlich Maxima, Rüstung, Level und Inventarslots; erster Zustand und Änderungen, pro Herzschlag zusammengefasst, einschließlich Reset auf `null` |
 | `died` | – | einmal pro Tod (`halt('dead')`); `respawned` kommt mit M5 |
@@ -211,14 +230,16 @@ Ergebnis einer dritten Befragung (04.12.2026).
 3. Nur was der Parser nicht versteht, geht ans Gehirn.
 4. Ohne verbundenes Gehirn kommt wie bisher der Hilfetext.
 
-## Rollen und Grenzen
+## Rollen und Grenzen (geplant ab M4)
 
 - Rollen **owner**, **friend**, **guest** pro Server und Welt in `data/rules.json` (geschlüsselt wie `data/places/`), zunächst nur als Datei. Jede Katalog-Aktion verlangt eine Mindestrolle. Gäste dürfen z. B. `hallo`, `come`, `inventory`, aber nicht `give`, `get`, `farming off`.
 - Das Gehirn handelt im Auftrag des Spielers, der es angesprochen hat, und erbt dessen Rolle. Eigene Ziele des Gehirns laufen unter der Rolle **self** mit festen Grenzen.
 - **Der Bot begrenzt Aktionen** (in `rules.json`): Aufrufe pro Minute je Auftraggeber, Chat-Zeilen pro Minute, Mengenlimits (z. B. höchstens 64 Items pro `give` an Gäste).
 - **Das Gehirn begrenzt Kosten** (in seiner Konfiguration): LLM-Aufrufe pro Minute bzw. Spieler, Token-Tagesbudget.
 
-## Regelwerk (Verhalten des Bots)
+## Regelwerk (Zielbild ab M4)
+
+Diese Regeln sind noch keine allgemeine technische Zugriffskontrolle. Die aktuelle Oberfläche ist unauthentifiziert; bei eingeschalteten Chatbefehlen können alle Spieler die vorhandenen Befehle auslösen. Jobinterne Schutzprüfungen, etwa im Züchter, gelten bereits.
 
 1. **Gewalt:** Nie Spieler, zahme Tiere oder Dorfbewohner angreifen. Angriffe nur auf Nutztiere im Zuchtjob und, ab M6, zur Selbstverteidigung gegen feindliche Mobs.
 2. **Eigentum:** Kisten nur auf Befehl eines Spielers mit passender Rolle oder im eigenen Job (z. B. Farm-Überschuss) öffnen. Kein freies Durchsuchen für Gäste.

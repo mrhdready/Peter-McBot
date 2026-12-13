@@ -17,11 +17,13 @@ Das Container-Limit blieb bei 0,5 CPU und 256 MiB. CPU-Prozente beziehen sich au
 
 Die Optimierung verwendet einen Pixelpuffer je Kachel statt einzelner Canvas-Aufrufe pro Block, wiederverwendbare RGB-Werte, getrennte Gelände-/Overlay-Ebenen und gebündelte Mausereignisse. Unveränderte Archivzellen benötigen keine vollständigen JSON-/Hash-Vergleiche; vollständig geladene Chunkbereiche überspringen die erneute Anfragesuche. Der regelmäßige Healthcheck verwendet `node:http` statt des allgemeinen `fetch`-Clients, bei unverändertem Prüftakt.
 
-## Selbst messen
+## Früherer Messablauf (nicht mehr verfügbar)
 
-Die normale Webadresse mit `/?measure=1` öffnen. Bei geladener Karte und ohne aktive Navigation „Kartenmessung starten“ wählen; den Tab während der Messung sichtbar lassen. Der Modus sendet keine Navigationsbefehle. Das Ergebnis erscheint als JSON mit Einzelmessungen und Laufzeitsnapshots.
+Die folgenden Schritte dokumentieren die damalige Messung; sie funktionieren mit der aktuellen Oberfläche nicht mehr. Es gibt keinen Ersatz-Endpunkt. Aktuelle Renderzeiten lassen sich über die Performance-Werkzeuge des Browsers untersuchen.
 
-`GET /api/map-performance` liefert `process.cpuUsage()`, `process.memoryUsage()` sowie verfügbare cgroup-v2-Zähler für CPU-Zeit, Throttling, Speicher und Limits. CPU-Raten ergeben sich aus Zählerdifferenzen und monotoner Zeit. Identische Zeitstempel aus dem kurzzeitigen Metrikcache werden bei Spitzenwerten verworfen.
+Damals wurde die Webadresse mit `/?measure=1` geöffnet und bei geladener Karte ohne aktive Navigation „Kartenmessung starten“ gewählt. Der Tab blieb während der Messung sichtbar. Der Modus sendete keine Navigationsbefehle; das Ergebnis erschien als JSON mit Einzelmessungen und Laufzeitsnapshots.
+
+Der frühere Endpunkt `GET /api/map-performance` lieferte `process.cpuUsage()`, `process.memoryUsage()` sowie verfügbare cgroup-v2-Zähler für CPU-Zeit, Throttling, Speicher und Limits. CPU-Raten ergeben sich aus Zählerdifferenzen und monotoner Zeit. Identische Zeitstempel aus dem kurzzeitigen Metrikcache werden bei Spitzenwerten verworfen.
 
 ## Grenzen
 

@@ -1,17 +1,17 @@
 # UI-Konzept: Neuaufbau der Weboberfläche
 
-Stand: 11.12.2026. Ergebnis einer Konzeptrunde; Umsetzung schrittweise nach dem Plan unten.
+Stand: 13.12.2026 (Codeabgleich). Die Migration ist abgeschlossen: Preact-UI unter `/`, Build-Ausgabe `dist/web-ui/`, `/neu` leitet auf `/` um. Der Schrittplan dokumentiert die Umsetzung; offene Live-/Docker-Prüfungen werden dadurch nicht als bestanden gewertet.
 
-## Ausgangslage
+## Historische Ausgangslage vor dem Neuaufbau
 
-Die Oberfläche (`src/ui/`: `app.js`, `index.html`, `style.css`, `viewer.js`) ist mit jeder Funktion gewachsen. Die Seitenleiste hat 15 Bereiche (Navigation, Orte, Bot, Umgebungssuche, Spieler, Inventar, Farm, Holzfäller, Züchter, Koch, Collector, Chat, Skin, Hilfe, Server-Pin).
+Die damalige Oberfläche (`src/ui/`: `app.js`, `index.html`, `style.css`, `viewer.js`) ist mit jeder Funktion gewachsen. Ihre Seitenleiste hatte 15 Bereiche (Navigation, Orte, Bot, Umgebungssuche, Spieler, Inventar, Farm, Holzfäller, Züchter, Koch, Collector, Chat, Skin, Hilfe, Server-Pin).
 
 Probleme:
 
 - **Zu viele Bereiche:** Zwischen Berufen und Navigation muss man weit scrollen.
 - **Handy:** Karte und Seitenleiste konkurrieren, die Bedienung ist mühsam.
 
-Ziel ist ein schlüssiges Gesamtkonzept, das sich professionell anfühlt. Die Bedienung darf sich deutlich ändern, Funktionen fallen nicht weg.
+Ziel ist ein schlüssiges Gesamtkonzept, das sich professionell anfühlt. Die Bedienung wurde neu aufgebaut. Messmodus und die alten Endpunkte `/api/map-performance` und `/api/map` sind entfallen.
 
 ## Nutzung
 
@@ -26,7 +26,7 @@ Ziel ist ein schlüssiges Gesamtkonzept, das sich professionell anfühlt. Die Be
 - **Statusleiste (immer sichtbar):** Verbindung, Leben, Hunger, aktiver Job, **Stopp**.
 - **Handy:** feste Tab-Leiste unten (DaisyUI `dock`) mit fünf Zielen, jedes eine Vollbildansicht:
   **Status · Karte · Jobs · Inventar · Mehr**
-- **Laptop:** Karte in der Mitte, rechts eine Seitenleiste mit denselben Tabs als Reiter (immer nur einer offen). Ab 1400px steht der Chat dauerhaft links.
+- **Laptop:** Karte in der Mitte, rechts eine Seitenleiste mit denselben Tabs als Reiter (immer nur einer offen). Das Desktop-Layout gilt ab Tailwinds `lg`-Grenze (1024 CSS-Pixel). Chat bleibt im Tab „Mehr“; eine zusätzliche linke Chatspalte ist nicht umgesetzt.
 
 ### Tabs
 
@@ -36,7 +36,7 @@ Ziel ist ein schlüssiges Gesamtkonzept, das sich professionell anfühlt. Die Be
 | Karte | Kartenansicht (Karte/Navigation/3D), Ziel setzen, Orte, Suchtreffer |
 | Jobs | Karte „Aktiver Job“ (Status, Pause bis …, Bericht, Aus); darunter Liste aller Berufe (eine Zeile je Beruf mit Kurzinfo und Start). Ein Tippen auf die Zeile öffnet die Einstellungen des Berufs (Liste → Detail, für alle Berufe gleich) |
 | Inventar | Raster wie im Spiel: Hotbar, Hauptinventar, Mengen, Haltbarkeitsbalken, Item-Icons; Holen, Weglegen und Abwerfen wie bisher |
-| Mehr | Chat, Spieler, Umgebungssuche, Skin, Server-Pin, Hilfe |
+| Mehr | Chat, Spieler, Skin, Hilfe, Version; Umgebungssuche liegt unter „Karte“, Server-Pin unter „Status“ → „Verbindung“ |
 
 ### Karte
 
@@ -45,7 +45,7 @@ Ziel ist ein schlüssiges Gesamtkonzept, das sich professionell anfühlt. Die Be
 - **Knöpfe schweben auf der Karte:** Rechts Zoom +/− und „Bot folgen“. Oben links ein Ebenen-Menü mit 2D/3D, Karte/Navigation, Weltorte ein/aus, Dimension und Legende. Unten links eine Zeile mit dem Feld unter dem Zeiger (nur Laptop) und dem Ladestatus.
 - **3D-Viewer:** Er ist ein Modus der Karte (Umschalter im Ebenen-Menü) und wird erst geladen, wenn man ihn wählt.
 - **Nur Archiv-Modus:** `main.ts` erzeugt Kartenarchiv, Navigationswissen, Orte und Skin-Speicher immer. Die neue UI fragt `GET /api/features` (`{archive, nav, places, skin}`) und zeigt einen Hinweis, wenn etwas fehlt. Den Legacy-Pfad `/api/map` unterstützt sie nicht.
-- **Messseite `/?measure=1`:** Sie bleibt bei der alten UI. Beim Umschalten (Schritt 8) wird entschieden, ob sie über eine Mess-Schnittstelle wiederkommt oder entfällt.
+- **Messseite `/?measure=1`:** Entfallen, ebenso `GET /api/map-performance`; keine Messoberfläche in der aktuellen UI.
 
 ### Inventar-Icons
 
@@ -62,7 +62,7 @@ Die Icons kommen aus dem Item-Atlas (`/viewer/items.png`/`items.json`), der nur 
 - Hell/dunkel nach Systemeinstellung (DaisyUI-Themes).
 - Sprache bleibt Deutsch.
 - UI-Einstellungen (Zoom, Tab, POI-Sichtbarkeit) gelten pro Browser (`localStorage`).
-- PWA-Manifest mit Icon für den Startbildschirm, kein Service-Worker.
+- Ein PWA-Manifest und ein Service-Worker sind nicht umgesetzt.
 
 ## Technik
 
@@ -81,39 +81,39 @@ Alle Pakete werden als Entwicklungsabhängigkeiten exakt gepinnt, weil sie ins B
 
 ### Struktur
 
-- `ui/` (neu): `index.html`, `src/**/*.tsx`, `vite.config.mts`, `tsconfig.json` (strict). Snapshot- und API-Typen stehen vorerst handgeschrieben in `ui/src/api.ts` (nur die Felder, die die UI liest). Ein direkter `import type` aus `src/` würde das Backend mit DOM- und Bundler-Einstellungen typprüfen; ob sich das sauber lösen lässt (etwa über `.d.ts` aus dem Backend-Build), ist offen.
-- Build: `pnpm build` = bump → `tsc` → `vite build` → `build-viewer`. Die Ausgabe liegt in `dist/ui-neu/`, nach dem Umschalten in `dist/ui/`.
-- `web.ts` liefert die Vite-Ausgabe statisch aus: gehashte Assets mit `Cache-Control: immutable`, `index.html` mit `no-cache`. Die Platzhalter-Ersetzung (`<!-- ui:style -->`/`<!-- ui:script -->`) bleibt nur für die alte UI.
+- `ui/`: `index.html`, `src/**/*.tsx`, `vite.config.mts`, `tsconfig.json` (strict). Snapshot- und API-Typen stehen vorerst handgeschrieben in `ui/src/api.ts` (nur die Felder, die die UI liest). Ein direkter `import type` aus `src/` würde das Backend mit DOM- und Bundler-Einstellungen typprüfen; ob sich das sauber lösen lässt (etwa über `.d.ts` aus dem Backend-Build), ist offen.
+- Build: `pnpm build` = `bump-build.cjs` → `tsc` → `tsc -p ui` → `vite build --config ui/vite.config.mts` → `build-viewer.cjs`. Die Weboberfläche liegt in `dist/web-ui/`, der getrennte 3D-Viewer in `dist/ui/viewer/`. Vite bettet die Versionsnummer aus `src/ui/version.txt` ins Bundle ein.
+- `web.ts` liefert die Vite-Ausgabe statisch aus: gehashte Assets mit `Cache-Control: immutable`, `index.html` mit `no-cache`. Die frühere Platzhalter-Ersetzung für Inline-Stile und -Skripte ist entfernt.
 - Entwicklung: `pnpm dev:ui` startet den Vite-Dev-Server mit Hot-Reload und Proxy für `/api` und SSE zum laufenden Bot. Der Proxy schreibt den `Origin`-Header um, damit die Origin-Prüfung POSTs nicht ablehnt.
 - Karten-Canvas (Kacheln, Relief, Navigationsraster, Pins, Hit-Test, Zoom, Ziehen) und `viewer.js` werden fast unverändert in je eine Komponente eingebettet. Die Komponente stellt den Canvas bereit und reicht Daten und Klicks durch. Der Viewer wird lazy geladen.
 
 ### API
 
-Die Web-UI ist der einzige Konsument der API. Erweiterungen sind erlaubt, möglichst additiv. Geplant:
+Web-UI und Skripte verwenden die HTTP-API; ein Gehirn-Client ist geplant. Die Inventarerweiterung ist umgesetzt:
 
-- `GET /api/inventory` bekommt `slots` (36 Einträge, `null` oder `{name, count, damage?, maxDamage?}`) und `selected` (gewählter Hotbar-Slot). `items` bleibt.
-- Haltbarkeit: `Damage` aus dem Item-NBT (wird heute nicht dekodiert), die maximale Haltbarkeit aus minecraft-data.
+- `GET /api/inventory` liefert `slots` (36 Einträge, `null` oder `{name, count, damage?, maxDurability?}`) und `selected` (gewählter Hotbar-Slot). `items` enthält weiterhin die Summen je Item.
+- Haltbarkeit: `Damage` wird aus dem Item-NBT gelesen; `maxDurability` kommt aus minecraft-data.
 
 ### Tests
 
-- UI: Vitest mit happy-dom unter `ui/**/*.test.tsx`. Sie verwenden die `vite.config.mts` mit und testen echte Klicks und Eingaben.
+- UI: Vitest mit happy-dom unter `ui/**/*.test.ts` und `ui/**/*.test.tsx`. Sie verwenden die `vite.config.mts` mit und testen echte Klicks und Eingaben.
 - Backend: `node --test test/*.test.cjs` wie bisher. `pnpm test` startet beide Runner.
-- Vitest- und Vite-Major werden immer gemeinsam angehoben.
-- Die alten UI-Tests (Inline-Script gegen nachgebautes DOM) werden zusammen mit der alten UI gelöscht.
+- Vite und Vitest sind getrennt gepinnt (`package.json`); bei Updates muss ihre Kompatibilität geprüft werden.
+- Die früheren Tests der Inline-Oberfläche sind entfernt; Backend-HTTP-Tests und die Preact-Tests bleiben getrennt.
 
 ### Docker und CI
 
 - Arcane (dev) und GitHub Actions (main) bauen beide über das `Dockerfile`.
-- Das Dockerfile bekommt ein zusätzliches `COPY` für `ui/` (mit `vite.config.mts`) sowie nach `pnpm build` ein `pnpm prune --prod`, damit keine Entwicklungsabhängigkeiten im Laufzeit-Image landen.
+- Das Dockerfile kopiert `ui/` einschließlich `vite.config.mts` und führt nach `pnpm build` ein `CI=true pnpm prune --prod` aus, damit keine Entwicklungsabhängigkeiten im Laufzeit-Image landen.
 - Test-Build auf der Debian-VM unverändert: `pnpm install --frozen-lockfile && pnpm test`.
 
 ## Migration
 
-Die neue UI entsteht parallel unter `/neu`, die alte bleibt erreichbar, bis alle Funktionen da sind. Beim Umschalten wandert die neue UI auf `/` und die alte wird gelöscht.
+Die parallele Migration unter `/neu` ist abgeschlossen. `/` liefert die neue Vite-Ausgabe; `/neu` leitet auf `/` um. Dateien der früheren Oberfläche unter `src/ui/` werden vom regulären Webserver nicht mehr ausgeliefert; `src/ui/viewer.js` bleibt die Quelle des getrennten 3D-Bundles.
 
 ## Schrittplan
 
-Jeder Schritt ist für sich unter `/neu` nutzbar.
+Die Schritte wurden während der Migration unter `/neu` aufgebaut; heute gilt ausschließlich `/`.
 
 - [x] 1. Machbarkeitstest: Abhängigkeiten installieren (ohne Install-Scripts), Vite-Build, Docker-Build, leerer Preact-Bildschirm unter `/neu`, `pnpm prune --prod` (Tests und /neu auf der VM bestätigt; Docker-Build mit prune noch offen)
 - [x] 2. Grundgerüst: SSE → Signals, Statusleiste mit Stopp, Tab-Leiste (Handy) und Seitenleiste (Laptop)
