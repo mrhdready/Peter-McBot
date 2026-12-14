@@ -348,6 +348,11 @@ function chestSetup (t, chests, ownItems) {
     return { hits: chests.map(({ x, y, z }) => ({ x, y, z, distance: Math.hypot(x - origin.x, y - origin.y, z - origin.z) })), outcome: 'found' }
   }
   bot.state.blockRuntimeIdAt = () => 77
+  bot.state.storagePairAt = p => {
+    const chest = chests.find(c => c.x === p.x && c.y === p.y && c.z === p.z)
+    const pair = chest?.slots.length === 54 && chests.find(c => c !== chest && c.slots.length === 54 && c.y === p.y && Math.abs(c.x - p.x) + Math.abs(c.z - p.z) === 1)
+    return pair ? { x: pair.x, y: pair.y, z: pair.z } : null
+  }
   const clicks = []; const requests = []
   let seen = 0; let open = null; let nextStack = 1000
   const respond = request => {
@@ -421,7 +426,7 @@ test('put clicks the nearest chest, sends an input tick after the click, fills p
   assert.deepEqual(bot.state.inventory.items(), [{ name: 'minecraft:torch', count: 3 }])
   assert.deepEqual(chest.slots.slice(0, 4).map(slot => slot && slot.count), [64, 1, 64, 6])
   const ids = searched().ids
-  assert.ok(ids.includes('chest') && ids.includes('trapped_chest') && ids.includes('waxed_oxidized_copper_chest') && !ids.includes('ender_chest') && !ids.includes('barrel'))
+  assert.ok(ids.includes('chest') && ids.includes('trapped_chest') && ids.includes('waxed_oxidized_copper_chest') && !ids.includes('ender_chest') && ids.includes('barrel'))
 })
 
 test('put moves on to the next chest when one is full and moves only what the bot has; put all empties the inventory', async t => {
@@ -845,10 +850,10 @@ test('inspect reads stacked chests without transfers; put/get persist confirmed 
   assert.equal(bot.state.inventory.items()[0].count, 10)
   bot.inventoryActions.execute('put', 'dirt', 4)
   await ticks(200, () => !bot.inventoryActions.status().busy)
-  assert.equal((await bot.storage.list(0)).find(r => r.blocks[0].y === 71).slots[0].count, 9)
+  assert.equal((await bot.storage.list(0)).find(r => r.blocks[0].y === 73).slots[1].count, 12)
   bot.inventoryActions.execute('get', 'dirt', 2)
   await ticks(200, () => !bot.inventoryActions.status().busy)
-  assert.equal((await bot.storage.list(0)).find(r => r.blocks[0].y === 71).slots[0].count, 7)
+  assert.equal((await bot.storage.list(0)).find(r => r.blocks[0].y === 73).slots[1].count, 10)
 })
 
 test('inspection skips unavailable chests, deduplicates true double chests and preserves memory on cancellation', async t => {
@@ -881,7 +886,7 @@ test('a storage write failure after put reports storage_error without undoing co
   const chest = chestAt(1, 0, 27)
   const { bot, ticks } = chestSetup(t, [chest], { 0: slotItem(3, 10, 1) })
   bot.state.blockNameAt = () => 'minecraft:chest'
-  bot.storage = { observe: async () => { throw new Error('disk full') }, failed: async () => {} }
+  bot.storage = { list: async () => [], observe: async () => { throw new Error('disk full') }, failed: async () => {} }
   const ended = []
   bot.events.subscribe(event => { if (event.type === 'job_ended' && event.job === 'put') ended.push(event) })
   bot.inventoryActions.execute('put', 'dirt', 4)
@@ -892,4 +897,121 @@ test('a storage write failure after put reports storage_error without undoing co
   assert.match(ended[0].message, /Bereits ausgeführte Transfers bleiben bestehen/)
   assert.equal(bot.state.inventory.items()[0].count, 6)
   assert.equal(chest.slots[0].count, 4)
+})
+
+async function rememberContainers (t, env, chests) {
+  const { StorageStore } = require('../dist/storage.js')
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-routing-window-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  env.bot.storage = new StorageStore(root, 'server', 'world')
+  env.bot.state.blockNameAt = (x, y, z) => {
+    const chest = chests.find(c => c.x === x && c.y === y && c.z === z)
+    return chest ? 'minecraft:' + (chest.kind ?? 'chest') : null
+  }
+  for (const chest of chests.filter(c => !c.unknown)) {
+    await env.bot.storage.observe(0, [{ x: chest.x, y: chest.y, z: chest.z }], chest.kind ?? 'chest',
+      chest.slots.map(slot => slot && ({ name: registry.find(r => r.runtime_id === slot.id).name, count: slot.count })), 1)
+  }
+}
+
+test('put all splits item types between matching chests and barrels instead of using a nearer empty chest', async t => {
+  const empty = chestAt(1, 0, 27)
+  const dirt = chestAt(2, 0, 27, { 0: slotItem(3, 10, 40) })
+  const torch = chestAt(-2, 0, 27, { 0: slotItem(50, 10, 41) }, { kind: 'barrel' })
+  const chests = [empty, dirt, torch]
+  const env = chestSetup(t, chests, { 0: slotItem(3, 5, 1), 1: slotItem(50, 3, 2) })
+  await rememberContainers(t, env, chests)
+  await env.command('Peter Bot put all')
+  await env.ticks(200, () => !env.bot.inventoryActions.status().busy)
+  assert.deepEqual(env.clicks.map(p => p.x), [2, -2])
+  assert.equal(dirt.slots[0].count, 15)
+  assert.equal(torch.slots[0].count, 13)
+  assert.ok(dirt.slots.slice(1).every(s => s === null))
+  assert.ok(empty.slots.every(s => s === null))
+  assert.deepEqual(env.bot.state.inventory.items(), [])
+  assert.equal(env.last(), '8 Gegenstände in 2 Kisten abgelegt.')
+})
+
+test('get routes directly to known barrel stock even when it is absent from the nearest block-search hits', async t => {
+  const empty = chestAt(1, 0, 27, {}, { unknown: true })
+  const barrel = chestAt(3, 0, 27, { 0: slotItem(3, 10, 40) }, { kind: 'barrel' })
+  const env = chestSetup(t, [empty, barrel], {})
+  await rememberContainers(t, env, [empty, barrel])
+  env.bot.state.searchBlocks = async () => ({ hits: [{ x: 1, y: 71, z: 0 }], outcome: 'found' })
+  env.bot.inventoryActions.execute('get', 'dirt', 4)
+  await env.ticks(200, () => !env.bot.inventoryActions.status().busy)
+  assert.deepEqual(env.clicks.map(p => p.x), [3])
+  assert.equal(barrel.slots[0].count, 6)
+  assert.equal(env.bot.state.inventory.items()[0].count, 4)
+})
+
+test('get corrects stale stock on opening and falls back without taking a different item', async t => {
+  const stale = chestAt(1, 0, 27, { 0: slotItem(3, 10, 40) })
+  const unknown = chestAt(-1, 0, 27, { 0: slotItem(3, 4, 41) }, { unknown: true })
+  const env = chestSetup(t, [stale, unknown], {})
+  await rememberContainers(t, env, [stale, unknown])
+  stale.slots[0] = slotItem(50, 20, 42)
+  await env.command('Peter Bot get dirt 4')
+  await env.ticks(200, () => !env.bot.inventoryActions.status().busy)
+  assert.deepEqual(env.clicks.map(p => p.x), [1, -1])
+  assert.equal(stale.slots[0].count, 20)
+  assert.equal((await env.bot.storage.list(0, 1, 0))[0].slots[0].name, 'minecraft:torch')
+  assert.deepEqual(env.bot.state.inventory.items(), [{ name: 'minecraft:dirt', count: 4 }])
+})
+
+test('ambiguous get prefixes fail before opening or transferring across distinct known containers', async t => {
+  const log = chestAt(1, 0, 27, { 0: slotItem(17, 10, 40) })
+  const planks = chestAt(-1, 0, 27, { 0: slotItem(5, 10, 41) })
+  const env = chestSetup(t, [log, planks], {})
+  await rememberContainers(t, env, [log, planks])
+  await env.command('Peter Bot get oak')
+  assert.equal(env.last(), 'Mehrdeutig: oak_log, oak_planks')
+  assert.deepEqual(env.clicks, [])
+  assert.deepEqual(env.requests, [])
+})
+
+test('partial put keeps the remainder and emits moved and remaining counts without claiming completion', async t => {
+  const full = Object.fromEntries(Array.from({ length: 27 }, (_, i) => [i, slotItem(4, 64, 100 + i)]))
+  full[0] = slotItem(3, 62, 99)
+  const chest = chestAt(1, 0, 27, full)
+  const env = chestSetup(t, [chest], { 0: slotItem(3, 10, 1) })
+  const ended = []
+  env.bot.events.subscribe(e => { if (e.type === 'job_ended' && e.job === 'put') ended.push(e) })
+  await env.command('Peter Bot put dirt 10')
+  await env.ticks(100, () => !env.bot.inventoryActions.status().busy)
+  assert.equal(env.last(), 'Nur 2 von 10 dirt abgelegt (1 Kiste).')
+  assert.equal(ended[0].reason, 'partial')
+  assert.deepEqual(ended[0].data, { moved: 2, remaining: 8 })
+  assert.deepEqual(env.bot.state.inventory.items(), [{ name: 'minecraft:dirt', count: 8 }])
+})
+
+test('cancelling while storage knowledge loads cannot start a stale transfer or finish its replacement', async t => {
+  const env = chestSetup(t, [chestAt(1, 0, 27)], { 0: slotItem(3, 10, 1) })
+  let rejectLoad
+  env.bot.storage = { list: () => new Promise((_resolve, reject) => { rejectLoad = reject }) }
+  const first = env.bot.inventoryActions.transfer({ player: 'Alex', mode: 'put', all: false, query: 'dirt', name: 'minecraft:dirt', requested: 2 })
+  await settle()
+  env.bot.inventoryActions.cancel()
+  env.bot.storage = null
+  env.bot.inventoryActions.execute('put', 'dirt', 3)
+  rejectLoad(new Error('old read failed'))
+  await first
+  await env.ticks(100, () => !env.bot.inventoryActions.status().busy)
+  assert.equal(env.bot.inventoryActions.status().lastSummary, '3 dirt in 1 Kiste abgelegt.')
+  assert.equal(env.clicks.length, 1)
+})
+
+test('get without a count reports a full inventory after a partial transfer without inventing a remaining count', async t => {
+  const chest = chestAt(1, 0, 27, { 0: slotItem(3, 10, 40) })
+  const own = Object.fromEntries(Array.from({ length: 36 }, (_, i) => [i, slotItem(12, 64, 100 + i)]))
+  own[0] = slotItem(3, 63, 1)
+  const env = chestSetup(t, [chest], own)
+  const ended = []
+  env.bot.events.subscribe(e => { if (e.type === 'job_ended' && e.job === 'get') ended.push(e) })
+  await env.command('Peter Bot get dirt')
+  await env.ticks(100, () => !env.bot.inventoryActions.status().busy)
+  assert.equal(env.last(), '1 dirt aus 1 Kiste geholt. Mein Inventar ist voll; ich konnte nicht alles holen.')
+  assert.equal(ended[0].reason, 'inventory_full')
+  assert.deepEqual(ended[0].data, { moved: 1 })
+  assert.equal(chest.slots[0].count, 9)
 })

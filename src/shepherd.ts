@@ -1,8 +1,10 @@
 import type { ChestPlanner, ChestResult, Command } from './bot.js'
 import type { Entity } from './entities.js'
 import { FARM_RADIUS, type FarmAnchor } from './farming.js'
-import { CHEST_IDS, chestStandSpot } from './inventory-actions.js'
-import { CHEST_CONTAINER, nextTransfer, playerContainer, shortName } from './inventory.js'
+import { chestStandSpot } from './inventory-actions.js'
+import { STORAGE_IDS } from './storage-blocks.js'
+import { StorageRouting, type StorageHost } from './storage-routing.js'
+import { playerContainer, shortName } from './inventory.js'
 import { nearestDrop, PICKUP_MS, WOOL } from './item-collection.js'
 import { jobResult, type JobReason, type JobResult, type ModeJob, type SuspendReason } from './jobs.js'
 import type { Navigator } from './navigation.js'
@@ -10,7 +12,7 @@ import { EYE_HEIGHT } from './pathfinder.js'
 import type { Position, WorldState } from './state.js'
 
 type Send = (name: string, params: unknown) => void
-type Host = {
+type Host = StorageHost & {
   readonly state: WorldState; readonly reach: number
   readonly navigator: Pick<Navigator, 'lookAt' | 'interactEntity'>
   now (): number; entityId (): unknown; enqueue (command: Command): boolean
@@ -251,20 +253,21 @@ export class Shepherd implements ModeJob {
     if (!hasWool()) return
     this.setActivity('Lagert Wolle ein')
     const token = this.token
-    const result = await this.external(state.searchBlocks(CHEST_IDS, 20, state.position!))
-    const planner: ChestPlanner = (inventory, window) => {
-      if (token !== this.token || !this.safe()) return { stop: 'done' }
-      const own = inventory.slotList()
-      for (const slot of own) {
-        if (!slot || !WOOL_ITEMS.has(shortName(slot.name))) continue
-        const step = nextTransfer(own, playerContainer, window.slots, () => CHEST_CONTAINER, slot.name, Infinity)
-        if ('move' in step) return step
-      }
-      return { stop: hasWool() ? 'target_full' : 'done' }
+    const result = await this.external(state.searchBlocks(STORAGE_IDS, 20, state.position!))
+    const routing = await this.external(StorageRouting.load(this.host, result.hits, c => this.inRange({ x: c.x + .5, z: c.z + .5 }, 2)))
+    const chests = routing.candidates
+    const amounts = () => {
+      const result = new Map<string, number>()
+      for (const slot of state.inventory.slotList()) if (slot && WOOL_ITEMS.has(shortName(slot.name))) result.set(slot.name, (result.get(slot.name) ?? 0) + slot.count)
+      return result
     }
-    let opened = 0
-    for (const chest of result.hits.filter(c => this.inRange({ x: c.x + .5, z: c.z + .5 }, 2)).slice(0, 6)) {
-      if (opened >= 3 || !hasWool()) break
+    let opened = 0; let tried = 0
+    while (chests.length && opened < 3 && tried++ < 6 && hasWool()) {
+      const chest = routing.take(chests, [...amounts().keys()], 'put', state.position!)!
+      const planner: ChestPlanner = (inventory, window) => {
+        if (token !== this.token || !this.safe()) return { stop: 'done' }
+        return routing.depositStep(chest, inventory.slotList(), window.slots, amounts(), chests, state.position!)
+      }
       if (distance(state.position!, { x: chest.x + .5, y: chest.y + .5, z: chest.z + .5 }) > 4.5) {
         const spot = chestStandSpot(state, chest, state.position!)
         if (!spot || !await this.walk(spot)) continue
@@ -272,9 +275,13 @@ export class Shepherd implements ModeJob {
       this.chestOpen = true
       try {
         const visit = await this.external(this.host.useChest(chest, planner))
-        if (visit.opened) opened++
+        if (visit.opened) { opened++; routing.opened(chests, chest, visit) }
+        if (visit.storageError) throw new Error(visit.storageError)
+        if (['cancelled', 'closed', 'rejected', 'timeout'].includes(visit.stop)) break
       } finally { if (token === this.token) this.chestOpen = false }
     }
+    const left = [...amounts().values()].reduce((a, b) => a + b, 0)
+    if (left) { this.lastSummary = `${left} Wolle konnte nicht eingelagert werden und bleibt im Inventar.`; this.onReport(this.lastSummary) }
   }
   private async round () {
     for (const [id, until] of this.skipped) if (until <= this.host.now()) this.skipped.delete(id)

@@ -171,7 +171,7 @@ export class BotController {
     const bot = this
     // Every mode shares these hooks; `id` names the mode in the scheduler and in its navigations.
     const modeHost = (id: ModeId, cancelChest = true) => ({
-      get state () { return bot.state }, get navigator () { return bot.navigator }, reach: config.radius * 16,
+      get state () { return bot.state }, get storage () { return bot.storage }, get navigator () { return bot.navigator }, reach: config.radius * 16,
       now: () => this.now(), entityId: () => this.client?.entityId, enqueue: (command: Command) => this.enqueue(command),
       activate: () => { this.sleep?.manualWork(); this.jobs.activate(id); if (cancelChest) this.cancelChest() },
       holdUntil: () => this.jobs.holdDeadline(),

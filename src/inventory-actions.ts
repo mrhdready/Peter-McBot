@@ -3,17 +3,18 @@ import type { Position } from './state.js'
 import { WorldError } from './world.js'
 import { CHEST_CONTAINER, nextTransfer, playerContainer, shortName, type Slot, type TransferStep } from './inventory.js'
 import { jobResult, type JobReason } from './jobs.js'
+import { STORAGE_IDS } from './storage-blocks.js'
+import { StorageRouting } from './storage-routing.js'
 
 // A put/get run over up to MAX_CHESTS chests. `name` is the full item name; get resolves exact IDs from the registry before chest prefixes,
 // and null for "put all". `query` is what the player typed.
 type ChestRun = {
   token: number; player: string; mode: 'put' | 'get'; all: boolean; query: string; name: string | null; requested: number | null
-  moved: number; opened: number; tried: number; candidates: Position[]; lastStop: ChestStop | null; problem: string | null
+  moved: number; opened: number; tried: number; candidates: Position[]; routing: StorageRouting; lastStop: ChestStop | null; problem: string | null
 }
 
 // Every chest kind counts; ender chests, barrels and shulker boxes do not.
-export const CHEST_IDS = ['chest', 'trapped_chest', 'copper_chest', 'exposed_copper_chest', 'weathered_copper_chest', 'oxidized_copper_chest',
-  'waxed_copper_chest', 'waxed_exposed_copper_chest', 'waxed_weathered_copper_chest', 'waxed_oxidized_copper_chest']
+export const CHEST_IDS = STORAGE_IDS.filter(id => id !== 'barrel')
 // Interaction reach from the bot's eyes to the chest centre, with some margin below the vanilla 6 blocks.
 const CHEST_REACH = 4.5
 const MAX_CHESTS = 5
@@ -65,11 +66,11 @@ export class InventoryActions {
   }
 
   // Ends the command with the last summary; `reason` says why it ended early.
-  private complete (reason: JobReason = 'finished', message = this.lastSummary || this.activity) {
+  private complete (reason: JobReason = 'finished', message = this.lastSummary || this.activity, remaining?: number) {
     if (!this.busy) return
     this.busy = false
     const command = this.command; this.command = null
-    this.bot.jobs.finishCommand(command, jobResult(reason, message, { moved: this.moved }))
+    this.bot.jobs.finishCommand(command, jobResult(reason, message, { moved: this.moved, ...(remaining === undefined ? {} : { remaining }) }))
   }
 
   private begin (action: 'put' | 'get' | 'drop' | 'give', item: string, count: number | null, report = (_text: string) => {}, player = 'Web-UI') {
@@ -141,9 +142,13 @@ export class InventoryActions {
 
   async transfer (base: Pick<ChestRun, 'player' | 'mode' | 'all' | 'query' | 'name' | 'requested'>, report?: (text: string) => void) {
     this.begin(base.mode, base.query, base.requested, report, base.player)
-    this.search = new AbortController()
+    const search = new AbortController()
+    this.search = search
     try { await this.startChestRun(base) }
-    catch (error) { this.search = null; this.complete('error'); throw error }
+    catch (error) {
+      if (search.signal.aborted || (this.search && this.search !== search)) return
+      this.search = null; this.complete('storage_error', error instanceof Error ? error.message : String(error)); throw error
+    }
   }
 
   /** Stops a search immediately; an open chest settles its pending transfer before reporting. */
@@ -160,23 +165,37 @@ export class InventoryActions {
     if (!p) { this.say('Meine Position ist gerade unbekannt.'); this.complete(); return }
     const session = this.bot.state.worldSession
     const search = this.search
-    const result = await this.bot.state.searchBlocks(CHEST_IDS, 20, p, search?.signal).catch((error: unknown) => {
+    // An exact item ID must not fall back to a different item when a chest lacks it (wheat → wheat_seeds).
+    let name = base.name
+    if (base.mode === 'get') {
+      const ids = this.bot.state.inventory.itemIds()
+      name = ids.find(id => id === base.query || shortName(id) === base.query) ?? null
+      if (!name) {
+        const matches = ids.filter(id => shortName(id).startsWith(base.query))
+        if (matches.length > 1) {
+          this.search = null
+          this.say('Mehrdeutig: ' + matches.slice(0, 5).map(shortName).join(', ') + (matches.length > 5 ? ', …' : ''))
+          this.complete('error'); return
+        }
+        name = matches[0] ?? null
+      }
+    }
+    const result = await this.bot.state.searchBlocks(STORAGE_IDS, 20, p, search?.signal).catch((error: unknown) => {
       if (this.search !== search) return null
       this.say(error instanceof WorldError && error.status === 429 ? 'Suche läuft schon, versuch es gleich nochmal.' : 'Kistensuche nicht möglich: ' + (error instanceof Error ? error.message : String(error)))
       return null
     })
+    const routing = result ? await StorageRouting.load(this.bot, result.hits, hit => Math.hypot(hit.x + .5 - p.x, hit.z + .5 - p.z) <= this.reach) : null
     if (this.search !== search) return
     if (session !== this.bot.state.worldSession) { this.search = null; this.say('Welt gewechselt; Auftrag abgebrochen.'); this.complete(); return }
     this.search = null
-    if (!result) { this.complete(); return }
-    const candidates = result.hits.filter(hit => Math.hypot(hit.x + .5 - p.x, hit.z + .5 - p.z) <= this.reach).map(({ x, y, z }) => ({ x, y, z }))
+    if (!result || !routing) { this.complete(); return }
+    const candidates = routing.candidates
     if (!candidates.length) {
       this.say(result.outcome === 'unknown' ? 'Keine Kiste gefunden; die Umgebung ist noch nicht vollständig geladen.' : 'Keine Kiste in der Nähe.')
       this.complete(); return
     }
-    // An exact item ID must not fall back to a different item when a chest lacks it (wheat → wheat_seeds).
-    const name = base.mode === 'get' ? this.bot.state.inventory.itemIds().find(name => shortName(name) === base.query) ?? base.name : base.name
-    const run: ChestRun = { ...base, name, token: ++this.chestToken, moved: 0, opened: 0, tried: 0, candidates, lastStop: null, problem: null }
+    const run: ChestRun = { ...base, name, token: ++this.chestToken, moved: 0, opened: 0, tried: 0, candidates, routing, lastStop: null, problem: null }
     this.chestRun = run
     log(`[chest] ${run.mode} ${run.query} (${run.requested ?? 'alles'}): ${candidates.length} Kiste(n) in Reichweite.`)
     this.activity = 'Kistensuche abgeschlossen; starte Umlagern.'
@@ -187,11 +206,13 @@ export class InventoryActions {
   private nextChest (run: ChestRun): void {
     if (this.chestRun !== run) return
     if (run.opened >= MAX_CHESTS || run.tried >= MAX_CANDIDATES || !run.candidates.length) return this.finishChestRun(run)
-    const chest = run.candidates.shift()!
-    run.tried++
-    this.activity = `Kiste ${run.tried}: ${chest.x} ${chest.y} ${chest.z}`
     const p = this.bot.state.position
     if (!p) return this.finishChestRun(run, 'Meine Position ist gerade unbekannt.')
+    const names = run.mode === 'put' ? [...this.putAmounts(run, this.bot.state.inventory.slotList(), 0).keys()] : [run.name ?? run.query]
+    if (!names.length) return this.finishChestRun(run)
+    const chest = run.routing.take(run.candidates, names, run.mode, p)!
+    run.tried++
+    this.activity = `Kiste ${run.tried}: ${chest.x} ${chest.y} ${chest.z}`
     if (Math.hypot(chest.x + .5 - p.x, chest.y + .5 - p.y, chest.z + .5 - p.z) <= CHEST_REACH) return this.openChest(run, chest)
     const best = chestStandSpot(this.bot.state, chest, p)
     if (!best) { log(`[chest] Kein Standplatz an (${chest.x}, ${chest.y}, ${chest.z}); nächste Kiste.`); return this.nextChest(run) }
@@ -211,17 +232,20 @@ export class InventoryActions {
   }
 
   private openChest (run: ChestRun, chest: Position): void {
-    this.bot.useChest(chest, (inventory, window, moved) => this.chestStep(run, inventory.slotList(), window.slots, moved)).then(
+    this.bot.useChest(chest, (inventory, window, moved) => this.chestStep(run, chest, inventory.slotList(), window.slots, moved)).then(
       result => this.chestDone(run, chest, result),
       (error: unknown) => this.finishChestRun(run, 'Abgebrochen: ' + (error instanceof Error ? error.message : String(error))))
   }
 
   // The next move inside an open chest. For get, the item name is resolved against this chest's content first.
-  private chestStep (run: ChestRun, own: (Slot | null)[], chest: (Slot | null)[], moved: number): TransferStep {
+  private chestStep (run: ChestRun, position: Position, own: (Slot | null)[], chest: (Slot | null)[], moved: number): TransferStep {
     if (this.chestRun !== run) return { stop: 'done' }
     this.moved = run.moved + moved
     const left = run.requested === null ? Infinity : run.requested - run.moved - moved
-    if (run.mode === 'put') return nextTransfer(own, playerContainer, chest, () => CHEST_CONTAINER, run.all ? null : run.name, left)
+    if (run.mode === 'put') {
+      if (left <= 0) return { stop: 'done' }
+      return run.routing.depositStep(position, own, chest, this.putAmounts(run, own, moved), run.candidates, this.bot.state.position!)
+    }
     if (run.name === null) {
       const names = [...new Set(chest.filter((slot): slot is Slot => slot !== null).map(slot => slot.name))]
       let found = names.filter(name => shortName(name) === run.query)
@@ -231,6 +255,15 @@ export class InventoryActions {
       run.name = found[0]
     }
     return nextTransfer(chest, () => CHEST_CONTAINER, own, playerContainer, run.name, left)
+  }
+
+  private putAmounts (run: ChestRun, own: (Slot | null)[], moved: number) {
+    const amounts = new Map<string, number>()
+    for (const slot of own) if (slot && (run.all || slot.name === run.name)) {
+      amounts.set(slot.name, (amounts.get(slot.name) ?? 0) + slot.count)
+    }
+    if (run.requested !== null) for (const [name, count] of amounts) amounts.set(name, Math.min(count, Math.max(0, run.requested - run.moved - moved)))
+    return amounts
   }
 
   private chestDone (run: ChestRun, chest: Position, result: ChestResult): void {
@@ -249,7 +282,7 @@ export class InventoryActions {
     run.moved += result.moved
     this.moved = run.moved
     // A double chest opens both halves; the other half is no longer a candidate of its own.
-    if (result.size > 27) run.candidates = run.candidates.filter(other => other.y !== chest.y || Math.abs(other.x - chest.x) + Math.abs(other.z - chest.z) !== 1)
+    run.routing.opened(run.candidates, chest, result)
     if (run.problem) return this.finishChestRun(run, run.problem, false)
     const more = run.candidates.length > 0 && run.opened < MAX_CHESTS && run.tried < MAX_CANDIDATES
     const item = run.name ? shortName(run.name) : run.query
@@ -275,7 +308,9 @@ export class InventoryActions {
   private finishChestRun (run: ChestRun, reason?: string, summarize = true) {
     if (this.chestRun !== run) return
     this.chestRun = null
-    const code: JobReason = reason?.startsWith('Abgebrochen') ? 'stopped' : !run.opened ? 'unreachable' : reason ? 'error' : 'finished'
+    const remaining = run.requested !== null ? Math.max(0, run.requested - run.moved) : run.mode === 'put'
+      ? [...this.putAmounts(run, this.bot.state.inventory.slotList(), 0).values()].reduce((a, b) => a + b, 0) : 0
+    const code: JobReason = reason?.startsWith('Abgebrochen') ? 'stopped' : !run.opened ? 'unreachable' : reason ? 'error' : run.mode === 'get' && run.lastStop === 'target_full' ? 'inventory_full' : remaining ? 'partial' : 'finished'
     if (!summarize) { log(`[chest] Ende: ${reason}`); this.complete(code, reason ?? ''); return this.say(reason ?? '') }
     const item = run.name ? shortName(run.name) : run.query
     const chests = chestLabel(run.opened)
@@ -290,9 +325,10 @@ export class InventoryActions {
     else if (!run.moved) summary = run.lastStop === 'target_full' ? 'Nichts geholt.' : `Kein ${item} gefunden (${chests} durchsucht).`
     else if (run.requested !== null && run.moved < run.requested) summary = `Nur ${run.moved} von ${run.requested} ${item} geholt (${chests} durchsucht).`
     else summary = `${run.moved} ${item} aus ${chests} geholt.`
+    if (run.mode === 'get' && run.requested === null && run.moved > 0 && run.lastStop === 'target_full') summary += ' Mein Inventar ist voll; ich konnte nicht alles holen.'
     log(`[chest] Ende: ${summary}${reason ? ' (' + reason + ')' : ''}`)
     const text = reason ? `${reason} ${summary}` : summary
-    this.complete(code, text)
+    this.complete(code, text, run.mode === 'get' && run.requested === null ? undefined : remaining)
     this.say(text)
   }
 

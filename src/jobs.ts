@@ -15,7 +15,7 @@ export type JobStatus = 'done' | 'failed' | 'cancelled' | 'preempted'
 export type JobReason =
   | 'finished' | 'manual' | 'replaced' | 'stopped' | 'ui_navigation' | 'disconnected' | 'preempted'
   | 'unreachable' | 'world_changed' | 'inventory_full' | 'inventory_error' | 'no_fire' | 'fire_out' | 'no_progress'
-  | 'no_shears' | 'data_missing' | 'pickup_failed' | 'navigation_failed' | 'storage_error' | 'error'
+  | 'no_shears' | 'data_missing' | 'pickup_failed' | 'navigation_failed' | 'storage_error' | 'partial' | 'error'
 /** How a job ended: status, reason code, a German message for chat and UI, and optional numbers. */
 export type JobResult = { status: JobStatus; reason?: JobReason; message: string; data?: Record<string, unknown> }
 export type ModeId = 'farm' | 'lumberjack' | 'collect' | 'cook' | 'breed' | 'shepherd'

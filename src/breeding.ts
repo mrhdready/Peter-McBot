@@ -4,7 +4,8 @@ import { createHash, randomUUID } from 'node:crypto'
 import type { ChestPlanner, ChestResult, Command } from './bot.js'
 import type { Entity } from './entities.js'
 import { EnclosureArea, EnclosureScan, type EnclosureAnchor } from './enclosure.js'
-import { CHEST_IDS } from './inventory-actions.js'
+import { STORAGE_IDS, storageKind } from './storage-blocks.js'
+import { StorageRouting, type StorageHost } from './storage-routing.js'
 import { CHEST_CONTAINER, nextTransfer, playerContainer, shortName, stackSize, type Slot } from './inventory.js'
 import { nearestDrop, PICKUP_MS, WOOL } from './item-collection.js'
 import type { Navigator } from './navigation.js'
@@ -14,7 +15,7 @@ import { dimensionId, WorldError } from './world.js'
 import { jobResult, type JobReason, type JobResult, type ModeJob, type SuspendReason } from './jobs.js'
 
 type Send = (name: string, params: unknown) => void
-type Host = {
+type Host = StorageHost & {
   readonly state: WorldState; readonly reach: number
   readonly navigator: Pick<Navigator, 'lookAt' | 'interactEntity'>
   busy? (): boolean
@@ -377,11 +378,23 @@ export class Breeder implements ModeJob {
     const drops = this.drops
     if (!get && !state.inventory.slotList().some(s => s && drops.includes(shortName(s.name)))) return
     const token = this.token
-    const result = await this.external(state.searchBlocks(CHEST_IDS, 100, state.position!))
+    const result = await this.external(state.searchBlocks(STORAGE_IDS, 100, state.position!))
     const inside = (c: Position) => this.area!.contains({ x: c.x + .5, y: c.y + .875, z: c.z + .5 }, .25)
-    const candidates = result.hits.filter(c => inside(c) && !result.hits.some(other => other.y === c.y && Math.abs(other.x - c.x) + Math.abs(other.z - c.z) === 1 && !inside(other)))
-      .sort((a, b) => distance(a, state.position!) - distance(b, state.position!))
-    for (const chest of candidates) {
+    const eligible = (c: Position) => inside(c) && (storageKind(state.blockNameAt(c.x, c.y, c.z)) === 'barrel' || state.storagePairKnownAt(c) ||
+      !result.hits.some(other => other.y === c.y && Math.abs(other.x - c.x) + Math.abs(other.z - c.z) === 1 &&
+        storageKind(state.blockNameAt(other.x, other.y, other.z)) !== 'barrel' && !inside(other)))
+    const routing = await this.external(StorageRouting.load(this.host, result.hits, eligible))
+    const candidates = routing.candidates
+    const amounts = () => {
+      const result = new Map<string, number>()
+      for (const slot of state.inventory.slotList()) if (slot && drops.includes(shortName(slot.name))) result.set(slot.name, (result.get(slot.name) ?? 0) + slot.count)
+      return result
+    }
+    let tried = 0
+    while (candidates.length && tried++ < 100) {
+      const names = get ? ANIMALS[species].food.map(name => 'minecraft:' + name) : [...amounts().keys()]
+      if (!names.length) break
+      const chest = routing.take(candidates, names, get ? 'get' : 'put', state.position!)!
       const stands = this.area!.points.filter(p => isColumnCentre(p) && distance({ ...p, y: p.y + EYE_HEIGHT }, { x: chest.x + .5, y: chest.y + .5, z: chest.z + .5 }) <= 4 && state.canStandAt(p.x, p.z, p.y))
         .sort((a, b) => distance(a, state.position!) - distance(b, state.position!))
       if (!stands.length || !await this.walk(stands[0])) continue
@@ -394,18 +407,19 @@ export class Breeder implements ModeJob {
           const name = window.slots.find(slot => slot && ANIMALS[species].food.includes(shortName(slot.name)))?.name
           return name ? nextTransfer(window.slots, () => CHEST_CONTAINER, own, playerContainer, name, left) : { stop: 'source_empty' }
         }
-        for (const name of drops) {
-          const full = own.find(slot => slot && shortName(slot.name) === name)?.name
-          if (!full) continue
-          const step = nextTransfer(own, playerContainer, window.slots, () => CHEST_CONTAINER, full, Infinity)
-          if ('move' in step) return step
-        }
-        return { stop: 'done' }
+        return routing.depositStep(chest, own, window.slots, amounts(), candidates, state.position!)
       }
       this.chestOpen = true
-      try { await this.external(this.host.useChest(chest, planner)) } finally { this.chestOpen = false }
+      try {
+        const visit = await this.external(this.host.useChest(chest, planner))
+        if (visit.opened) routing.opened(candidates, chest, visit)
+        if (visit.storageError) throw new Error(visit.storageError)
+        if (['cancelled', 'closed', 'rejected', 'timeout'].includes(visit.stop)) break
+      } finally { this.chestOpen = false }
       if (get ? this.foodCount(species) >= needed : !state.inventory.slotList().some(s => s && drops.includes(shortName(s.name)))) break
     }
+    const left = get ? Math.max(0, needed - this.foodCount(species)) : [...amounts().values()].reduce((a, b) => a + b, 0)
+    if (left) this.onReport(get ? `${left} Futter fehlt noch.` : `${left} Gegenstände konnten nicht eingelagert werden und bleiben im Inventar.`)
   }
 
   private async collect () {

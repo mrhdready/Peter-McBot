@@ -90,7 +90,7 @@ function setup (t, options = {}) {
       if(options.breakSword)state.inventory.setSlot(data.hotbar_slot,{network_id:0})
     }
   }
-  breeder=new Breeder({state,reach:64,navigator,now:()=>now,entityId:()=>10n,publish:()=>{},activate:()=>{},
+  breeder=new Breeder({state,get storage(){return options.storage},reach:64,navigator,now:()=>now,entityId:()=>10n,publish:()=>{},activate:()=>{},
     enqueue:command=>{walks.push(command);pending.push(()=>{options.onWalk?.(command,state,walks.length);state.position={x:command.x+.5,y:command.y+1.62,z:command.z+.5};breeder.navigationEnded(command.origin.job.token,options.walkStatus?.(command)??'arrived')});return true},
     stopNavigation:()=>{},cancelChest:()=>{},
     useChest:async(chest,planner)=>{chestVisits.push(chest);return options.useChest?options.useChest(state,planner):{opened:true,moved:0,stop:'source_empty',size:27}}
@@ -584,4 +584,25 @@ test('turning off a species cancels its pending attacks and preserves the other 
   f.breeder.configure(undefined,animalSettings(['sheep']))
   for(let i=0;i<300;i++)await f.tick()
   assert.equal(f.attacks.length,1);assert.equal(f.breeder.status().enabled,true)
+})
+
+test('a barrel beside storage outside the enclosure accepts drops; an actual double chest across the boundary does not', async t => {
+  for (const paired of [false, true]) {
+    const inside = { x: 2, y: 0, z: 1 }; const outside = { x: 3, y: 0, z: 1 }
+    const content = [raw(itemId('leather'), 8), ...Array(35).fill({ network_id: 0 })]
+    const f = setup(t, { content, chests: [inside, outside], useChest: async (state, planner) => {
+      const slots = Array(27).fill(null)
+      const step = planner(state.inventory, { slots }, 0)
+      assert.equal(step.move.name, 'minecraft:leather')
+      state.inventory.setSlot(step.move.from.slot, { network_id: 0 })
+      return { opened: true, moved: step.move.count, stop: 'source_empty', size: 27 }
+    } })
+    f.state.blockNameAt = (x, y, z) => y === 0 && z === 1 && (x === 2 || x === 3) ? (paired ? 'minecraft:chest' : 'minecraft:barrel') : null
+    f.state.storagePairAt = p => paired && p.x === 2 ? outside : paired && p.x === 3 ? inside : null
+    f.state.storagePairKnownAt = () => true
+    await f.select(); f.breeder.start()
+    await f.run(() => !f.breeder.running && f.breeder.status().activity.includes('erwachsene'))
+    assert.deepEqual(f.chestVisits, paired ? [] : [inside])
+    assert.equal(f.state.inventory.items().find(i => i.name === 'minecraft:leather')?.count ?? 0, paired ? 8 : 0)
+  }
 })

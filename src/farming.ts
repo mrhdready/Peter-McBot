@@ -18,7 +18,9 @@ import type { Navigator } from './navigation.js'
 import { FARM_CROPS, WorldError, type CropKind } from './world.js'
 import { isDeepStrictEqual } from 'node:util'
 import { CHEST_CONTAINER, nextTransfer, playerContainer, shortName, stackSize, type Move, type Inventory, type Slot, type StackResponse, type TransferStep } from './inventory.js'
-import { CHEST_IDS, chestStandSpot } from './chat-commands.js'
+import { chestStandSpot } from './inventory-actions.js'
+import { STORAGE_IDS } from './storage-blocks.js'
+import { StorageRouting, type StorageHost } from './storage-routing.js'
 import { jobResult, type JobReason, type JobResult, type ModeJob, type SuspendReason } from './jobs.js'
 
 import { WoodSettings, type WoodTypes } from './wood-settings.js'
@@ -74,7 +76,7 @@ const dropKey = (id: string, item: ItemEntity) => `${id}@${Math.floor(item.posit
 class Cancelled extends Error {}
 
 /** What the farmer needs from the bot; `BotController` supplies it. */
-export interface FarmHost {
+export interface FarmHost extends StorageHost {
   readonly state: WorldState
   /** Loaded radius in blocks. */
   readonly reach: number
@@ -1089,7 +1091,7 @@ export class Farmer implements ModeJob {
       if (this.count(own, name) >= count || !full) return { stop: moved ? 'done' : 'source_empty' } as TransferStep
       return nextTransfer(window.slots, () => CHEST_CONTAINER, own, playerContainer, full, count - this.count(own, name))
     }
-    const result = await this.visitChests(planner, true)
+    const result = await this.visitChests(planner, true, ['minecraft:' + name])
     log(`${name} aus Kiste: ${result ?? 'keine Kiste'}.`)
   }
 
@@ -1322,20 +1324,24 @@ export class Farmer implements ModeJob {
   private async deposit () {
     if (this.surplus() === 0) return
     this.setActivity('Lagert ein')
-    const planner: ChestPlanner = (inventory: Inventory, window) => {
-      const own = inventory.slotList()
-      for (const name of this.depositItems) {
-        const excess = this.count(own, name) - (RESERVE[name] ?? 0)
-        if (excess <= 0) continue
-        const full = own.find(slot => slot && shortName(slot.name) === name)!.name
-        return nextTransfer(own, playerContainer, window.slots, () => CHEST_CONTAINER, full, excess)
-      }
-      return { stop: 'done' } as TransferStep
-    }
-    const result = await this.visitChests(planner)
-    if (result === null) return this.problem('nochest', `Keine erreichbare Kiste im ${this.label}-Bereich zum Einlagern.`)
+    const result = await this.visitChests()
+    if (result === null) return this.problem('nochest', `Keine erreichbare Kiste im ${this.label}-Bereich zum Einlagern; ${this.surplus()} Gegenstände bleiben im Inventar.`)
     log(`${result} Gegenstände eingelagert.`)
     this.reported.delete('nochest')
+    const left = this.surplus()
+    if (left) this.problem('storage_remaining', `${left} Gegenstände konnten nicht eingelagert werden und bleiben im Inventar.`)
+    else this.reported.delete('storage_remaining')
+  }
+
+  private depositAmounts () {
+    const own = this.host.state.inventory.slotList()
+    const amounts = new Map<string, number>()
+    for (const name of this.depositItems) {
+      const excess = this.count(own, name) - (RESERVE[name] ?? 0)
+      const full = own.find(slot => slot && shortName(slot.name) === name)?.name
+      if (full && excess > 0) amounts.set(full, excess)
+    }
+    return amounts
   }
 
   // Fetches seeds for spots left without one, once per round, and plants them.
@@ -1358,7 +1364,7 @@ export class Farmer implements ModeJob {
       }
       return { stop: moved ? 'done' : 'source_empty' } as TransferStep
     }
-    const result = await this.visitChests(planner, true)
+    const result = await this.visitChests(planner, true, [...needed.keys()].map(seed => 'minecraft:' + seed))
     log(`Saatgut aus Kiste: ${result ?? 'keine Kiste'}.`)
     const waiting = this.unplanted.splice(0)
     this.unplanted.push(...waiting.filter(spot => !this.selected(spot.kind)))
@@ -1370,30 +1376,36 @@ export class Farmer implements ModeJob {
   }
 
   // Opens the nearest chests in the farm area one after another; returns the moved total, or null when none could be opened.
-  private async visitChests (planner: ChestPlanner, untilMoved = false): Promise<number | null> {
+  private async visitChests (planner?: ChestPlanner, untilMoved = false, getNames: string[] = []): Promise<number | null> {
     const state = this.host.state
     const anchor = this.anchor!
     const p = state.position!
-    const result = await this.external(state.searchBlocks(CHEST_IDS, 20, p)).catch((error: unknown) => {
+    const result = await this.external(state.searchBlocks(STORAGE_IDS, 20, p)).catch((error: unknown) => {
       if (error instanceof WorldError) { log('Kistensuche nicht möglich: ' + error.message); return null }
       throw error
     })
     if (!result) return null
-    const chests = result.hits.filter(hit => Math.hypot(hit.x + .5 - anchor.x, hit.z + .5 - anchor.z) <= this.radius + 2)
-    let opened = 0; let moved = 0
-    for (const chest of chests.slice(0, MAX_CHESTS * 2)) {
-      if (opened >= MAX_CHESTS) break
+    const routing = await this.external(StorageRouting.load(this.host, result.hits, hit => Math.hypot(hit.x + .5 - anchor.x, hit.z + .5 - anchor.z) <= this.radius + 2))
+    const chests = routing.candidates
+    let opened = 0; let moved = 0; let tried = 0
+    while (chests.length && opened < MAX_CHESTS && tried++ < MAX_CHESTS * 2) {
+      const names = planner ? getNames : [...this.depositAmounts().keys()]
+      if (!names.length) break
+      const chest = routing.take(chests, names, planner ? 'get' : 'put', state.position!)!
       const eye = state.position!
       if (Math.hypot(chest.x + .5 - eye.x, chest.y + .5 - eye.y, chest.z + .5 - eye.z) > REACH) {
         const spot = chestStandSpot(state, chest, eye)
         if (!spot || (await this.walk(spot.x, spot.z, 'Kiste')) !== 'arrived') continue
       }
       this.chestOpen = true
-      const visit = await this.external(this.host.useChest(chest, planner)).finally(() => { this.chestOpen = false })
+      const visit = await this.external(this.host.useChest(chest, planner ?? ((inventory, window) => routing.depositStep(chest, inventory.slotList(), window.slots, this.depositAmounts(), chests, state.position!)))).finally(() => { this.chestOpen = false })
+      if (visit.storageError) throw new Error(visit.storageError)
       if (!visit.opened) continue
       opened++
       moved += visit.moved
-      if (visit.stop !== 'target_full' && (visit.stop !== 'source_empty' || !untilMoved)) break
+      routing.opened(chests, chest, visit)
+      if (planner ? visit.stop !== 'target_full' && (visit.stop !== 'source_empty' || !untilMoved) : this.surplus() === 0) break
+      if (['cancelled', 'closed', 'rejected', 'timeout'].includes(visit.stop)) break
     }
     return opened ? moved : null
   }

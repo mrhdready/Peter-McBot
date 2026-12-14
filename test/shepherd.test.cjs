@@ -54,7 +54,7 @@ function setup (t, options = {}) {
       state.items.delete(id); pickups.push(id)
     }
   }
-  shepherd = new Shepherd({ state, reach: 64, navigator, now: () => now, entityId: () => 10n, publish () {}, activate () {},
+  shepherd = new Shepherd({ state, get storage () { return options.storage }, reach: 64, navigator, now: () => now, entityId: () => 10n, publish () {}, activate () {},
     stopNavigation () { stopped++ }, cancelChest () { cancelledChests++ },
     enqueue (command) {
       walks.push(command)
@@ -295,4 +295,25 @@ test('fence pickups use the actual farmland height and follow moving wool', asyn
   f.drop('wool', 4.9); f.state.items.get('wool').position.y = 1.0625
   f.start(); await f.run(() => f.pickups.includes('wool'), 300)
   assert.deepEqual(f.walks.slice(0, 2).map(command => [command.x, command.y, command.origin.exactY]), [[4, .9375, true], [7, .9375, true]])
+})
+
+test('wool is routed by colour to matching barrels and chests without storing the shears', async t => {
+  const chests = [{ x: 1, y: 1, z: 0 }, { x: 2, y: 1, z: 0 }]
+  const wool = name => [{ name: 'minecraft:' + name, count: 1, stackId: 50 }, ...Array(26).fill(null)]
+  const contents = [wool('white_wool'), wool('black_wool')]
+  const records = chests.map((p, i) => ({ blocks: [p], slots: contents[i], kind: i ? 'barrel' : 'chest', invalid: false }))
+  const f = setup(t, { chests, storage: { list: async () => records }, useChest: (state, planner, visit) => {
+    const slots = contents[visit - 1]
+    const step = planner(state.inventory, { slots }, 0)
+    assert.equal(step.move.name, visit === 1 ? 'minecraft:white_wool' : 'minecraft:black_wool')
+    state.inventory.setSlot(step.move.from.slot, EMPTY_ITEM)
+    assert.deepEqual(planner(state.inventory, { slots }, step.move.count), { stop: visit === 1 ? 'target_full' : 'source_empty' })
+    return { opened: true, moved: step.move.count, stop: visit === 1 ? 'target_full' : 'source_empty', size: 27 }
+  } })
+  f.state.blockNameAt = x => x === 1 ? 'minecraft:chest' : x === 2 ? 'minecraft:barrel' : null
+  f.state.inventory.setSlot(1, raw('white_wool', 20)); f.state.inventory.setSlot(2, raw('black_wool', 10))
+  f.start()
+  await f.run(() => f.visits.length === 2 && f.shepherd.status().activity.startsWith('Wartet auf scherbare'))
+  assert.equal(f.state.inventory.slotList()[0].name, 'minecraft:shears')
+  assert.ok(!f.state.inventory.items().some(i => i.name.endsWith('_wool')))
 })

@@ -607,9 +607,10 @@ test('full inventory without chest space pauses bamboo harvest without dropping 
 test('lumberjack chest planner deposits only bamboo, including existing inventory stock', async t => {
   const {bot,run} = setup(t,{inventory:[item(306,65,11),item(301,12,12)]})
   let transfer
-  bot.lumberjack.visitChests = async planner => {
-    transfer = planner(bot.state.inventory,{slots:Array(27).fill(null)},0)
-    return 0
+  bot.state.searchBlocks = async () => ({ hits: [{ x: 1, y: 71, z: 0 }] })
+  bot.useChest = async (_chest, planner) => {
+    transfer = planner(bot.state.inventory, { slots: Array(27).fill(null) }, 0)
+    return { opened: true, moved: 0, stop: 'done', size: 27 }
   }
   bot.lumberjack.start({x:.5,z:.5,label:'Basis'})
   assert.ok(await run(() => !!transfer))
@@ -1053,9 +1054,12 @@ test('interrupting a finished spruce before planting preserves its replant for r
 test('spruce logs and surplus saplings are deposited while sixteen saplings and pillar dirt stay reserved', async t => {
   const { bot, client } = treeSetup(t, [item(310, 64, 11), item(309, 20, 12), item(302, 32, 13)], { species: 'spruce' })
   let transfer
-  bot.lumberjack.visitChests = async planner => {
+  bot.state.searchBlocks = async () => ({ hits: [{ x: 1, y: 71, z: 0 }] })
+  bot.lumberjack.anchor = { x: .5, z: .5, label: 'Wald' }
+  bot.lumberjack.external = promise => promise
+  bot.useChest = async (_chest, planner) => {
     transfer = planner(bot.state.inventory, { slots: Array(27).fill(null) }, 0)
-    return 0
+    return { opened: true, moved: 0, stop: 'done', size: 27 }
   }
   assert.equal(bot.lumberjack.surplus(), 68)
   await bot.lumberjack.deposit()
@@ -1067,4 +1071,67 @@ test('spruce logs and surplus saplings are deposited while sixteen saplings and 
   assert.equal(transfer.move.count, 4)
   client.emit('inventory_content', { window_id: 'inventory', input: [item(309, 16, 12), item(302, 32, 13)] })
   assert.equal(bot.lumberjack.surplus(), 0)
+})
+
+test('farmer splits surplus between matching chest and barrel, keeps reserves and excludes targets outside the work area', async t => {
+  const { bot } = setup(t, { inventory: [item(301, 12, 1), item(307, 20, 2), item(300, 64, 3)] })
+  bot.state.inventory.setRegistry([{ name: 'minecraft:potato', runtime_id: 307 }])
+  // Refresh after the potato registry entry is known.
+  bot.state.inventory.setContent([item(301, 12, 1), item(307, 20, 2), item(300, 64, 3)])
+  const p = x => ({ x, y: 71, z: 0 })
+  const slot = (name, count) => ({ name: 'minecraft:' + name, count, stackId: 50, raw: null })
+  const contents = new Map([[1, Array(27).fill(null)], [2, [slot('wheat', 10), ...Array(26).fill(null)]], [3, [slot('potato', 10), ...Array(26).fill(null)]], [30, [slot('wheat', 10), ...Array(26).fill(null)]]])
+  bot.state.blockNameAt = x => contents.has(x) ? 'minecraft:' + (x === 3 ? 'barrel' : 'chest') : null
+  bot.state.searchBlocks = async ids => { assert.ok(ids.includes('barrel')); return { hits: [p(1), p(2), p(3), p(30)] } }
+  bot.storage = { list: async () => [...contents].map(([x, slots]) => ({ blocks: [p(x)], slots, kind: x === 3 ? 'barrel' : 'chest', invalid: false })) }
+  const visits = []
+  bot.useChest = async (chest, planner) => {
+    visits.push(chest.x)
+    const slots = contents.get(chest.x)
+    let moved = 0
+    for (let i = 0; i < 10; i++) {
+      const step = planner(bot.state.inventory, { slots }, moved)
+      if (!step.move) return { opened: true, moved, stop: step.stop, size: 27 }
+      const move = step.move
+      const from = bot.state.inventory.slotList()[move.from.slot]
+      const id = from.name === 'minecraft:wheat' ? 301 : 307
+      bot.state.inventory.setSlot(move.from.slot, from.count === move.count ? { network_id: 0 } : item(id, from.count - move.count, from.stackId))
+      const to = slots[move.to.slot]
+      slots[move.to.slot] = { ...from, count: (to?.count ?? 0) + move.count, stackId: 55 }
+      moved += move.count
+    }
+    assert.fail('Planner did not finish')
+  }
+  bot.farm.anchor = { x: .5, z: .5, label: 'Farm' }
+  bot.farm.external = promise => promise
+  await bot.farm.deposit()
+  assert.deepEqual(visits, [2, 3])
+  assert.equal(contents.get(2)[0].count, 22)
+  assert.equal(contents.get(3)[0].count, 14)
+  assert.ok(contents.get(2).slice(1).every(s => s === null))
+  assert.deepEqual(bot.state.inventory.items(), [{ name: 'minecraft:wheat_seeds', count: 64 }, { name: 'minecraft:potato', count: 16 }])
+})
+
+test('lumberjack material retrieval visits known barrel stock before an unknown nearby container', async t => {
+  const { bot } = setup(t, { inventory: [] })
+  const p = x => ({ x, y: 71, z: 0 })
+  const dirt = { name: 'minecraft:dirt', count: 32, stackId: 50, raw: null }
+  const slots = [dirt, ...Array(26).fill(null)]
+  bot.state.searchBlocks = async () => ({ hits: [p(1), p(3)] })
+  bot.state.blockNameAt = x => x === 3 ? 'minecraft:barrel' : x === 1 ? 'minecraft:chest' : null
+  bot.storage = { list: async () => [{ blocks: [p(3)], slots, kind: 'barrel', invalid: false }] }
+  const visits = []
+  bot.useChest = async (chest, planner) => {
+    visits.push(chest.x)
+    const step = planner(bot.state.inventory, { slots }, 0)
+    assert.equal(step.move.name, 'minecraft:dirt')
+    assert.equal(step.move.count, 32)
+    bot.state.inventory.setSlot(step.move.to.slot, item(302, 32, 60))
+    return { opened: true, moved: 32, stop: 'done', size: 27 }
+  }
+  bot.lumberjack.anchor = { x: .5, z: .5, label: 'Wald' }
+  bot.lumberjack.external = promise => promise
+  await bot.lumberjack.fetchFromChest('dirt', 32)
+  assert.deepEqual(visits, [3])
+  assert.deepEqual(bot.state.inventory.items(), [{ name: 'minecraft:dirt', count: 32 }])
 })
