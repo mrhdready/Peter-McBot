@@ -17,7 +17,7 @@ const COME_DISTANCE = 2
 // After walking up, the receiver must still be this close (horizontally) or the bot keeps the items.
 const GIVE_REACH = 4
 const INVENTORY_LINES = 8
-const HELP = 'Befehle: hallo, go <Wegpunkt>, come, find <Block>, inventory, give <Item> [Anzahl], put <Item>|all [Anzahl], get <Item> [Anzahl], farming on|once|off [Wegpunkt], collect [<Item>|off], cook on|off [Wegpunkt], shepherd on|off [Wegpunkt], stop'
+const HELP = 'Befehle: hallo, go <Wegpunkt>, come, find <Block>, inventory, give <Item> [Anzahl], put <Item>|all [Anzahl], get <Item> [Anzahl], farming on|once|off [Wegpunkt], collect [<Item>|off], cook on|off [Wegpunkt], shepherd on|off [Wegpunkt], angler on|off, stop'
 const MAX_AMOUNT = 2304
 // The player name of commands from the web UI (see BotController and InventoryActions).
 const WEB_UI = 'Web-UI'
@@ -68,6 +68,7 @@ export class ChatCommands {
         case 'collect': return this.collect(rest)
         case 'cook': case 'koch': return await this.anchoredMode(rest, 'cook')
         case 'shepherd': case 'schäfer': case 'schaefer': return await this.anchoredMode(rest, 'shepherd')
+        case 'angler': case 'fish': case 'angeln': return this.angling(rest)
         case 'stop': return this.stop()
         default: return this.say(HELP)
       }
@@ -268,6 +269,19 @@ export class ChatCommands {
       anchor = { x: place.x + .5, z: place.z + .5, label: place.name }
     }
     const error = mode.start(anchor)
+    if (error) this.say(error)
+  }
+
+  private angling (words: string[]) {
+    const action = words[0]?.toLowerCase()
+    if (words.length > 1 || (action && !['on', 'an', 'off', 'aus'].includes(action))) return this.say('angler on, angler off oder angler (Status)')
+    const mode = this.bot.angler
+    if (!action) {
+      const status = mode.status()
+      return this.say(`Angler: ${status.activity}.` + (status.lastSummary ? ' Zuletzt: ' + status.lastSummary : ''))
+    }
+    if (action === 'off' || action === 'aus') { if (!mode.off()) this.say('Angler ist schon aus.'); return }
+    const error = mode.start()
     if (error) this.say(error)
   }
 

@@ -95,7 +95,7 @@ test('the bot name prefix is case-insensitive, allows @ and a separator, and mus
   await command('ich sag Peter Bot hallo')
   await command('Peter Bot tanz')
   await command('Peter Bot')
-  assert.deepEqual(said(), ['Hallo Alex!', 'Hallo Alex!', 'Befehle: hallo, go <Wegpunkt>, come, find <Block>, inventory, give <Item> [Anzahl], put <Item>|all [Anzahl], get <Item> [Anzahl], farming on|once|off [Wegpunkt], collect [<Item>|off], cook on|off [Wegpunkt], shepherd on|off [Wegpunkt], stop', 'Befehle: hallo, go <Wegpunkt>, come, find <Block>, inventory, give <Item> [Anzahl], put <Item>|all [Anzahl], get <Item> [Anzahl], farming on|once|off [Wegpunkt], collect [<Item>|off], cook on|off [Wegpunkt], shepherd on|off [Wegpunkt], stop'])
+  assert.deepEqual(said(), ['Hallo Alex!', 'Hallo Alex!', 'Befehle: hallo, go <Wegpunkt>, come, find <Block>, inventory, give <Item> [Anzahl], put <Item>|all [Anzahl], get <Item> [Anzahl], farming on|once|off [Wegpunkt], collect [<Item>|off], cook on|off [Wegpunkt], shepherd on|off [Wegpunkt], angler on|off, stop', 'Befehle: hallo, go <Wegpunkt>, come, find <Block>, inventory, give <Item> [Anzahl], put <Item>|all [Anzahl], get <Item> [Anzahl], farming on|once|off [Wegpunkt], collect [<Item>|off], cook on|off [Wegpunkt], shepherd on|off [Wegpunkt], angler on|off, stop'])
 })
 
 test('a player gets one command per 2 s; other players are not throttled', async t => {
@@ -1046,4 +1046,22 @@ test('get without a count reports a full inventory after a partial transfer with
   assert.equal(ended[0].reason, 'inventory_full')
   assert.deepEqual(ended[0].data, { moved: 1 })
   assert.equal(chest.slots[0].count, 9)
+})
+
+test('angler aliases start at the bot, report status and stop; a waypoint is rejected', async t => {
+  const { bot, client, command, said } = setup(t)
+  await command('Peter Bot angler on')
+  assert.match(said().at(-1), /Inventardaten/)
+  client.emit('item_registry', { itemstates: [{ name: 'minecraft:fishing_rod', runtime_id: 1 }] })
+  const content = Array(36).fill({ network_id: 0 })
+  content[0] = { network_id: 1, count: 1, has_stack_id: true, stack_id: 20 }
+  client.emit('inventory_content', { window_id: 'inventory', input: content })
+  bot.state.blockNameAt = (x, y, z) => x === 2 && y === 70 && z === 0 ? 'minecraft:water' : 'minecraft:air'
+  bot.state.collisionAt = () => ({ boxes: [], support: false })
+  await command('Peter Bot fish an'); assert.equal(bot.angler.on, true)
+  assert.equal(bot.jobs.snapshot().active, 'angler')
+  await command('Peter Bot angler'); assert.match(said().at(-1), /Angler: Startet/)
+  await command('Peter Bot angler on See'); assert.match(said().at(-1), /angler on, angler off/)
+  await command('Peter Bot angeln aus'); assert.equal(bot.angler.on, false)
+  assert.ok(bot.events.read(0, 500).events.some(e => e.type === 'job_ended' && e.job === 'angler' && e.reason === 'manual'))
 })

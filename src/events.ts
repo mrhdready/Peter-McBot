@@ -3,6 +3,7 @@
  * sequence number, so HTTP clients (a later brain) can poll `GET /api/events?since=N` with a cursor or long-poll.
  * Memory only; `seq` restarts with the process, which a new `bootId` tells clients.
  */
+import type { FishingState } from './angler.js'
 import type { ServerKeyChallenge } from './server-key.js'
 import { randomUUID } from 'node:crypto'
 import type { Position, WorldState } from './state.js'
@@ -16,6 +17,7 @@ export type BotEventBody =
   | { type: 'job_ended'; job: ModeId | CommandId; player: string | null; label?: string; status: JobStatus; reason?: JobReason; message: string; data?: Record<string, unknown> }
   /** A mode's intermediate report, e.g. a round summary. */
   | { type: 'job_report'; job: ModeId; text: string }
+  | ({ type: 'fishing_state' } & FishingState)
   | { type: 'chat'; kind: 'chat' | 'whisper' | 'bot'; name: string; text: string }
   | { type: 'spawned'; dimension: number | string | null; position: Position | null; roster: string[] }
   | { type: 'disconnected'; reason: string }

@@ -1,7 +1,7 @@
 import { authFetch as fetch } from './access'
 // The part of the SSE snapshot (`GET /api/stream`) the new UI reads so far; see `snapshot` in src/web.ts and src/state.ts.
 export type BotStatus = 'disconnected' | 'connecting' | 'spawned' | 'reconnecting' | 'dead' | 'error' | 'awaiting_pin'
-export type ModeId = 'farm' | 'lumberjack' | 'collect' | 'cook' | 'breed' | 'shepherd'
+export type ModeId = 'farm' | 'lumberjack' | 'collect' | 'cook' | 'breed' | 'shepherd' | 'angler'
 export type CommandId = 'navigate' | 'give' | 'put' | 'get' | 'drop' | 'inspect'
 export type ActiveJob = ModeId | CommandId | 'sleep'
 
@@ -78,6 +78,7 @@ export interface Snapshot {
   lumberjack?: FarmStatus
   collector?: CollectorStatus
   cook?: ModeStatus
+  angler?: ModeStatus
   shepherd?: ModeStatus
   breeder?: BreederStatus
 }

@@ -456,6 +456,15 @@ export class Navigator {
     this.sendInput(send, p, { x: 0, y: -.0784, z: 0 }, 0, this.grounded, false, { pitch, ...extra })
   }
 
+  /** Uses the selected hotbar item in the air (cast/reel); a following input confirms the current look direction. */
+  useItem (send: Send, slot: number) {
+    const p = this.world.position
+    if (!p) return
+    send('inventory_transaction', { transaction: { legacy: { legacy_request_id: 0 }, transaction_type: 'item_use', actions: [],
+      transaction_data: { action_type: 'click_air', trigger_type: 'player_input', block_position: { x: 0, y: 0, z: 0 }, face: 0, hotbar_slot: slot, hand: 'main_hand',
+        held_item: this.world.inventory.packetItem(slot), player_pos: { ...p }, click_pos: { x: 0, y: 0, z: 0 }, block_runtime_id: 0, client_prediction: 'success', client_cooldown_state: 'off' } } })
+  }
+
   interactEntity (send: Send, id: string, point: Position, action: 'interact' | 'attack', slot: number) {
     const p = this.world.position
     const target = this.world.entities.get(id)

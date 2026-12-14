@@ -87,6 +87,14 @@ export function itemDetails (raw: unknown): { customName?: string; details?: str
   return { ...(customName ? { customName } : {}), ...(details.length ? { details: details.slice(0, 30) } : {}) }
 }
 
+/** Stack identity without count or network stack ID; retain all item metadata, including enchantments. */
+export function inventoryItemKey (name: string, raw: unknown): string {
+  const item = (raw ?? EMPTY_ITEM) as { metadata?: unknown; block_runtime_id?: unknown; extra?: unknown }
+  const canonical = (value: unknown): unknown => typeof value === 'bigint' ? String(value) : Array.isArray(value) ? value.map(canonical) :
+    value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)).map(([key, v]) => [key, canonical(v)])) : value
+  return JSON.stringify([name, canonical([item.metadata ?? 0, item.block_runtime_id ?? 0, item.extra ?? EMPTY_ITEM.extra])])
+}
+
 /**
  * The next move of `name` (or of the first item found when null) from `source` to `target`:
  * from source slots in slot order, onto a partial stack of the same item first, then into the first empty slot.
@@ -98,7 +106,7 @@ export function nextTransfer (source: readonly (Slot | null)[], sourceContainer:
   if (from < 0) return { stop: 'source_empty' }
   const item = source[from]!
   const max = stackSize(item.name)
-  let to = target.findIndex(slot => slot !== null && slot.name === item.name && slot.count < max)
+  let to = target.findIndex(slot => slot !== null && slot.name === item.name && slot.count < max && inventoryItemKey(slot.name, slot.raw) === inventoryItemKey(item.name, item.raw))
   if (to < 0) to = target.findIndex(slot => slot === null)
   if (to < 0) return { stop: 'target_full' }
   const there = target[to]

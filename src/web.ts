@@ -49,7 +49,7 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
   let mapClients = 0
   // One coarse reach estimate at a time; it runs in short slices between ticks.
   let reaching = false
-  const snapshot = () => JSON.stringify({ ...bot.state.snapshot(), environment: bot.environment(), sleep: bot.sleep.status(), chatRevision: bot.chatRevision, inventoryRevision: bot.state.inventory.revision, inventoryAction: bot.inventoryActions.status(), storageRevision: bot.storage?.revision, inspection: bot.inspection?.status(), jobs: bot.jobs.snapshot(), farm: bot.farm.status(), lumberjack: bot.lumberjack.status(), collector: bot.collector.status(), cook: bot.cook.status(), breeder: bot.breeder.status(), shepherd: bot.shepherd.status(), ...(places ? { placesRevision: places.revision } : {}), ...(skins ? { skin: skins.status() } : {}) })
+  const snapshot = () => JSON.stringify({ ...bot.state.snapshot(), environment: bot.environment(), sleep: bot.sleep.status(), chatRevision: bot.chatRevision, inventoryRevision: bot.state.inventory.revision, inventoryAction: bot.inventoryActions.status(), storageRevision: bot.storage?.revision, inspection: bot.inspection?.status(), jobs: bot.jobs.snapshot(), farm: bot.farm.status(), lumberjack: bot.lumberjack.status(), collector: bot.collector.status(), cook: bot.cook.status(), breeder: bot.breeder.status(), shepherd: bot.shepherd.status(), angler: bot.angler.status(), ...(places ? { placesRevision: places.revision } : {}), ...(skins ? { skin: skins.status() } : {}) })
   const broadcast = () => {
     const data = `data: ${snapshot()}\n\n`
     for (const response of streams) {
@@ -340,7 +340,7 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
       response.once('close', () => stream.destroy())
       stream.pipe(response)
     } else if (request.method === 'GET' && request.url === '/api/status') {
-      reply(200, { ...bot.state.snapshot(), environment: bot.environment(), inventoryAction: bot.inventoryActions.status(), storageRevision: bot.storage?.revision, inspection: bot.inspection?.status(), jobs: bot.jobs.snapshot(), sleep: bot.sleep.status(), farm: bot.farm.status(), lumberjack: bot.lumberjack.status(), collector: bot.collector.status(), cook: bot.cook.status(), breeder: bot.breeder.status(), shepherd: bot.shepherd.status() })
+      reply(200, { ...bot.state.snapshot(), environment: bot.environment(), inventoryAction: bot.inventoryActions.status(), storageRevision: bot.storage?.revision, inspection: bot.inspection?.status(), jobs: bot.jobs.snapshot(), sleep: bot.sleep.status(), farm: bot.farm.status(), lumberjack: bot.lumberjack.status(), collector: bot.collector.status(), cook: bot.cook.status(), breeder: bot.breeder.status(), shepherd: bot.shepherd.status(), angler: bot.angler.status() })
     } else if (request.method === 'GET' && request.url === '/api/features') {
       // Which optional stores this server was started with, so the UI shows only what works.
       reply(200, { archive: Boolean(archive), nav: Boolean(archive && nav), places: Boolean(places), skin: Boolean(skins), storage: Boolean(bot.storage) })
@@ -557,16 +557,17 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
       })
       request.on('error', () => reply(400, { error: 'Incomplete request' }))
     // Farming on (around the bot or a saved place of the current dimension) or off.
-    } else if (request.method === 'POST' && ['/api/farm', '/api/lumberjack', '/api/collector', '/api/cook', '/api/shepherd', '/api/sleep'].includes(request.url || '')) {
+    } else if (request.method === 'POST' && ['/api/farm', '/api/lumberjack', '/api/collector', '/api/cook', '/api/shepherd', '/api/angler', '/api/sleep'].includes(request.url || '')) {
       if (request.headers.origin && request.headers.origin !== `http://${request.headers.host}` && request.headers.origin !== `https://${request.headers.host}`) return reply(403, { error: 'Foreign origin rejected' })
       if (request.headers['content-type'] !== 'application/json') return reply(415, { error: 'Use application/json' })
       const lumberjacking = request.url === '/api/lumberjack'
       const collecting = request.url === '/api/collector'
       const cooking = request.url === '/api/cook'
       const shepherding = request.url === '/api/shepherd'
-      const simpleJob = collecting || cooking || shepherding
-      const job = lumberjacking ? bot.lumberjack : shepherding ? bot.shepherd : cooking ? bot.cook : collecting ? bot.collector : bot.farm
-      const key = lumberjacking ? 'lumberjack' : shepherding ? 'shepherd' : cooking ? 'cook' : collecting ? 'collector' : 'farm'
+      const angling = request.url === '/api/angler'
+      const simpleJob = collecting || cooking || shepherding || angling
+      const job = angling ? bot.angler : lumberjacking ? bot.lumberjack : shepherding ? bot.shepherd : cooking ? bot.cook : collecting ? bot.collector : bot.farm
+      const key = angling ? 'angler' : lumberjacking ? 'lumberjack' : shepherding ? 'shepherd' : cooking ? 'cook' : collecting ? 'collector' : 'farm'
       const limit = 256
       if (Number(request.headers['content-length'] || 0) > limit) { request.resume(); return reply(413, { error: `Body exceeds ${limit} bytes` }) }
       const chunks: Buffer[] = []; let bytes = 0; let rejected = false
@@ -586,6 +587,7 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
         }
         if (!body || typeof body !== 'object' || Array.isArray(body) || !(simpleJob ? ['on', 'off'] : ['on', 'off', 'settings']).includes(body.action as string) ||
           (body.place !== undefined && body.place !== null && typeof body.place !== 'string')) return reply(400, { error: simpleJob ? 'Provide action "on" or "off" and an optional place id' : 'Provide action "on", "off" or "settings" and an optional place id' })
+        if (angling && body.place != null) return reply(400, { error: 'Der Angler startet nur an der aktuellen Bot-Position.' })
         if (!simpleJob && body.action === 'settings') {
           try {
             if (lumberjacking) bot.lumberjack.configure(body.woods)
@@ -600,10 +602,10 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
         }
         if (body.action === 'off') { job.off('Web-UI'); broadcast(); return reply(202, { [key]: job.status() }) }
         const p = bot.state.position
-        if (bot.state.status !== 'spawned' || !p) return reply(409, { error: 'Bot must be spawned before ' + (shepherding ? 'shearing' : cooking ? 'cooking' : collecting ? 'collecting' : 'farming') })
+        if (bot.state.status !== 'spawned' || !p) return reply(409, { error: 'Bot must be spawned before ' + (angling ? 'fishing' : shepherding ? 'shearing' : cooking ? 'cooking' : collecting ? 'collecting' : 'farming') })
         const start = (anchor: { x: number; z: number; y?: number; label: string }) => {
           if (!lock.authorized(request)) return reply(401, { error: 'WebUI ist gesperrt.' })
-          const error = lumberjacking ? bot.lumberjack.start(anchor) : shepherding ? bot.shepherd.start(anchor) : cooking ? bot.cook.start(anchor) : collecting ? bot.collector.start(anchor, filter) : bot.farm.start(anchor, false)
+          const error = angling ? bot.angler.start() : lumberjacking ? bot.lumberjack.start(anchor) : shepherding ? bot.shepherd.start(anchor) : cooking ? bot.cook.start(anchor) : collecting ? bot.collector.start(anchor, filter) : bot.farm.start(anchor, false)
           if (error) return reply(409, { error })
           broadcast(); reply(202, { [key]: job.status() })
         }

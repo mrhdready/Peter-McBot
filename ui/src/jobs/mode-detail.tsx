@@ -24,6 +24,7 @@ const HINTS: Partial<Record<ModeId, string>> = {
   farm: 'Auswahl wird gespeichert. Nach jeder Runde kehrt der Bot zum Anker zurück.',
   lumberjack: 'Erntet Bambus ab zwei Blöcken Höhe und fällt Birken und normale Fichten im Radius von 24 Blöcken, sammelt Drops und lagert die Ernte in Kisten ein. Für hohe Bäume braucht der Bot Erde im Inventar.',
   shepherd: 'Schert erwachsene Schafe mit nachgewachsener Wolle im gleichen Radius wie die Farm. Sammelt Wolle und lagert sie in erreichbaren Kisten ein. Benötigt eine Schere; ohne Ersatzschere endet der Job. Bei Platzmangel pausiert er.',
+  angler: 'Angelt an einer freien Wasseroberfläche innerhalb von vier Blöcken und verwendet Ersatzangeln. Bei vollem Inventar lagert er eigene Fänge in nahe Kisten oder Fässer ein und kehrt zurück. Angeln und mitgebrachte Gegenstände bleiben erhalten. Ohne Lagerplatz wartet er 30 Sekunden. Bei Pause und Stopp wird eingeholt.',
   cook: 'Grillt vorhandene Lebensmittel an einem brennenden Lagerfeuer im Umkreis von bis zu 24 Blöcken und sammelt fertiges Essen ein.',
   collect: 'Sammelt Items im Umkreis des Ankers ein, auf Wunsch nur eine Item-ID.'
 }
@@ -104,7 +105,7 @@ export function ModeDetail ({ id }: { id: ModeId }) {
 
   const start = () => toggle.run(() => modeAction(id, enabled
     ? { action: 'off' }
-    : { action: 'on', place: anchor.value || null, ...(id === 'collect' ? { item: item.value.trim() } : {}) }))
+    : id === 'angler' ? { action: 'on' } : { action: 'on', place: anchor.value || null, ...(id === 'collect' ? { item: item.value.trim() } : {}) }))
   const saveGroups = (group: FarmGroup, checked: boolean) => settings.run(() => modeAction(id, { action: 'settings', groups: { ...DEFAULT_GROUPS, ...farm?.groups, [group]: checked } }), 'Speichern fehlgeschlagen: ')
   const saveWoods = (wood: WoodType, checked: boolean) => settings.run(() => modeAction(id, { action: 'settings', woods: { ...DEFAULT_WOODS, ...farm?.woods, [wood]: checked } }), 'Speichern fehlgeschlagen: ')
   const collector = id === 'collect' ? state?.collector : null
@@ -114,7 +115,7 @@ export function ModeDetail ({ id }: { id: ModeId }) {
       <Card title={`${info.icon} ${info.name}`}>
         <ModeState id={id} />
         {HINTS[id] && <p class="text-sm text-base-content/70">{HINTS[id]}</p>}
-        <AnchorSelect value={anchor.value} disabled={enabled || toggle.pending.value} onChange={value => { anchor.value = value }} />
+        {id !== 'angler' && <AnchorSelect value={anchor.value} disabled={enabled || toggle.pending.value} onChange={value => { anchor.value = value }} />}
         {id === 'collect' && (
           <label class="block">
             <span class="text-sm font-semibold">Item-ID (leer: alle)</span>

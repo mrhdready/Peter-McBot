@@ -14,6 +14,7 @@ import type { CoarseSource } from './coarse-planner.js'
 import { slotView, type ContainerWindow, type Inventory, type TransferStep } from './inventory.js'
 import { InventoryActions } from './inventory-actions.js'
 import { Cook } from './cooking.js'
+import { Angler } from './angler.js'
 import { Shepherd } from './shepherd.js'
 import { Breeder } from './breeding.js'
 import { Collector } from './collector.js'
@@ -109,6 +110,8 @@ export class BotController {
   readonly cook: Cook
   readonly breeder: Breeder
   readonly shepherd: Shepherd
+  readonly angler: Angler
+  private uniqueEntityId: unknown
   readonly conditions = new WorldConditions()
   readonly sleep: AutoSleeper
   /** Decides which job may work: command, sleep or the one routine mode (see jobs.ts). */
@@ -186,14 +189,16 @@ export class BotController {
     // Object.assign keeps the getters (tests replace state and navigator); a spread would copy their current values.
     this.breeder = new Breeder(Object.assign(modeHost('breed'), { busy: () => this.sleep?.active || this.inventoryActions.status().busy || this.inventoryBusy('breed') }))
     this.shepherd = new Shepherd(Object.assign(modeHost('shepherd'), { busy: () => this.sleep?.active || this.inventoryActions.status().busy || this.inventoryBusy('shepherd') }))
-    this.jobs = new JobScheduler({ farm: this.farm, lumberjack: this.lumberjack, collect: this.collector, cook: this.cook, breed: this.breeder, shepherd: this.shepherd }, () => this.now(), {
+    this.angler = new Angler(Object.assign(modeHost('angler'), { send: (name: string, params: unknown) => this.client?.queue(name, params), ownerId: () => this.uniqueEntityId ?? this.client?.entityId, busy: () => this.sleep?.active || this.inventoryActions.status().busy || this.inventoryBusy('angler') }))
+    this.angler.onState = state => this.events.emit({ type: 'fishing_state', ...state })
+    this.jobs = new JobScheduler({ farm: this.farm, lumberjack: this.lumberjack, collect: this.collector, cook: this.cook, breed: this.breeder, shepherd: this.shepherd, angler: this.angler }, () => this.now(), {
       sleepActive: () => this.sleep?.active ?? false,
       interruptSleep: () => this.sleep.interrupt(),
       inventoryBusy: () => this.inventoryBusy(),
       started: (job, player, label) => this.events.emit({ type: 'job_started', job, player, ...(label ? { label } : {}) }),
       ended: (job, result, player, label) => this.events.emit({ type: 'job_ended', job, player, ...(label ? { label } : {}), ...result })
     })
-    const reporters: Record<ModeId, { onReport: (text: string) => void }> = { farm: this.farm, lumberjack: this.lumberjack, collect: this.collector, cook: this.cook, breed: this.breeder, shepherd: this.shepherd }
+    const reporters: Record<ModeId, { onReport: (text: string) => void }> = { farm: this.farm, lumberjack: this.lumberjack, collect: this.collector, cook: this.cook, breed: this.breeder, shepherd: this.shepherd, angler: this.angler }
     for (const [id, mode] of Object.entries(reporters) as [ModeId, { onReport: (text: string) => void }][]) {
       mode.onReport = text => this.events.emit({ type: 'job_report', job: id, text })
     }
@@ -329,10 +334,10 @@ export class BotController {
           this.farm.step(send); this.lumberjack.step(send)
           this.collector.step(send)
           this.cook.step(send)
-          this.breeder.step(send); this.shepherd.step(send)
+          this.breeder.step(send); this.shepherd.step(send); this.angler.step(send)
         } else if (this.sleep.preparing) {
           // Finish an already sent chest transfer before changing position; no new jobs start here.
-          this.stepChest(send); this.farm.step(send); this.lumberjack.step(send); this.cook.step(send); this.breeder.step(send); this.shepherd.step(send)
+          this.stepChest(send); this.farm.step(send); this.lumberjack.step(send); this.cook.step(send); this.breeder.step(send); this.shepherd.step(send); this.angler.step(send)
         }
         this.state.inventory.expire(this.now())
         this.recordTrail()
@@ -422,6 +427,7 @@ export class BotController {
       client.on('close', () => { if (active()) this.failed('Connection closed') })
       client.on('start_game', (packet: { entity_id?: bigint | string; player_position: Position; rotation?: { x: number; z: number }; dimension: number | string; level_id?: string; world_name?: string; block_network_ids_are_hashes?: boolean; current_tick?: bigint }) => {
         if (!active()) return
+        this.uniqueEntityId = packet.entity_id
         const world = packet.level_id || packet.world_name
         if (typeof world === 'string' && world) {
           if (this.serverWorld !== null && this.serverWorld !== world) this.lumberjack.off('Serverwelt gewechselt', 'world_changed')
@@ -559,9 +565,10 @@ export class BotController {
         if (mob) turn(mob, packet.rotation?.yaw, packet.rotation?.head_yaw, packet.rotation?.pitch)
       })
       // Dropped items (e.g. from harvesting) until someone picks them up or they despawn; the farmer walks onto them.
-      client.on('add_item_entity', (packet: { runtime_entity_id: bigint | string; entity_id_self?: bigint | string; item?: { network_id?: number; count?: number }; position: Position }) => {
+      client.on('add_item_entity', (packet: { runtime_entity_id: bigint | string; entity_id_self?: bigint | string; item?: { network_id?: number; count?: number }; is_from_fishing?: boolean; position: Position }) => {
         if (!active() || !isPosition(packet.position)) return
         const id = String(packet.runtime_entity_id)
+        this.angler.itemSpawned(id, packet.item, packet.position, packet.is_from_fishing === true)
         this.state.items.set(id, { uniqueId: String(packet.entity_id_self ?? id), name: this.state.inventory.itemName(packet.item?.network_id ?? 0),
           count: packet.item?.count ?? 0, position: { ...packet.position } })
       })
@@ -569,7 +576,10 @@ export class BotController {
         if (!active()) return
         const id = String(packet.runtime_entity_id)
         const item = this.state.items.get(id)
-        if (item && packet.target !== undefined && String(packet.target) === String(client.entityId)) { this.collector.pickedUp(item); this.cook.pickedUp(item) }
+        if (packet.target !== undefined && String(packet.target) === String(client.entityId)) {
+          if (item) { this.collector.pickedUp(item); this.cook.pickedUp(item) }
+          this.angler.itemPickedUp(id)
+        }
         this.state.items.delete(id)
       })
       // remove_entity carries the unique entity ID, which differs from the runtime ID on BDS.
@@ -632,7 +642,7 @@ export class BotController {
           if (drop && (packet.window_type === 'inventory' || packet.window_type === -1)) {
             drop.windowId = packet.window_id; drop.windowType = packet.window_type
             if (drop.phase === 'opening') drop.phase = 'ready'
-          } else { this.farm.inventoryOpened(packet.window_id, packet.window_type); this.lumberjack.inventoryOpened(packet.window_id, packet.window_type); this.cook.inventoryOpened(packet.window_id, packet.window_type); this.breeder.inventoryOpened(packet.window_id, packet.window_type); this.shepherd.inventoryOpened(packet.window_id, packet.window_type) }
+          } else { this.farm.inventoryOpened(packet.window_id, packet.window_type); this.lumberjack.inventoryOpened(packet.window_id, packet.window_type); this.cook.inventoryOpened(packet.window_id, packet.window_type); this.breeder.inventoryOpened(packet.window_id, packet.window_type); this.shepherd.inventoryOpened(packet.window_id, packet.window_type); this.angler.inventoryOpened(packet.window_id, packet.window_type) }
         }
         const job = this.chestJob
         if (!active() || job?.phase !== 'opening' || packet.window_id === undefined) return
@@ -645,7 +655,7 @@ export class BotController {
           this.farm.inventoryClosed(packet.window_id)
           this.lumberjack.inventoryClosed(packet.window_id)
           this.cook.inventoryClosed(packet.window_id)
-          this.breeder.inventoryClosed(packet.window_id); this.shepherd.inventoryClosed(packet.window_id)
+          this.breeder.inventoryClosed(packet.window_id); this.shepherd.inventoryClosed(packet.window_id); this.angler.inventoryClosed(packet.window_id)
           const drop = this.dropWindow
           if (drop && drop.windowId === packet.window_id && drop.phase !== 'closing') {
             drop.windowId = null
@@ -717,6 +727,7 @@ export class BotController {
         if (!active()) return
         const id = String(packet.runtime_entity_id)
         this.breeder.entityEvent(id, String(packet.event_id))
+        this.angler.entityEvent(id, String(packet.event_id))
         const item = this.state.items.get(id)
         // Bedrock's merge event carries the new total, not the number added to the stack.
         if (item && (packet.event_id === 69 || packet.event_id === 'item_entity_merge') && Number.isInteger(packet.data) && packet.data! >= 0 && packet.data! <= stackSize(item.name)) {
@@ -1086,6 +1097,8 @@ export class BotController {
     this.cook.disconnected()
     this.breeder.disconnected()
     this.shepherd.disconnected()
+    this.angler.disconnected()
+    this.uniqueEntityId = undefined
     this.navigator.reset()
     this.settleNavigation()
     this.state.resetWorld()

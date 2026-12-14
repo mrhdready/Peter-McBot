@@ -268,3 +268,5 @@ Verbindlich ab M1, auch in `AGENTS.md` festgehalten:
 - Wahl des ersten LLM-Anbieters und des Kostenbudgets (M8).
 - Ob Schadensursachen aus `entity_event` zuverlässig ableitbar sind (Smoke-Test in M5).
 - Ein Ereignis `item_lost { name, count, by: 'player'|'despawn' }` für Items, die der Collector gerade ansteuert und die ein anderer aufnimmt oder die verschwinden. In M2 bewusst weggelassen; frühestens in M8, wenn das Gehirn erklären soll, warum ein Sammeljob nichts bringt.
+
+- Seit 14.12.2026 ergänzt `angler` (Angler) die Berufsmodi: `ModeJob` mit stationärem Angeln und automatischen Lagerwegen, tokenbasierter Abbruch, strukturierter Abschluss (`no_rod`, `no_water`, `cast_failed`, `reel_failed`, `navigation_failed`, `storage_error`) und typisierte `fishing_state`-Ereignisse. Chat und Web verwenden dieselbe Jobinstanz. Die spätere Registrierung im Aktionskatalog und die Regelprüfung bleiben M3/M4.

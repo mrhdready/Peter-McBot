@@ -42,7 +42,7 @@ test('zeigt den aktiven Job und alle Berufe; „Beenden“ schaltet den Modus au
   render(<JobsTab />)
   expect(screen.getByText('Erntet Weizen – Anker: Bot-Position, Radius 24.')).toBeTruthy()
   const rows = screen.getAllByRole('button', { name: /öffnen$/ }).map(row => row.getAttribute('aria-label'))
-  expect(rows).toEqual(['Farm öffnen', 'Holzfäller öffnen', 'Züchter öffnen', 'Schäfer öffnen', 'Koch öffnen', 'Collector öffnen'])
+  expect(rows).toEqual(['Farm öffnen', 'Holzfäller öffnen', 'Züchter öffnen', 'Schäfer öffnen', 'Angler öffnen', 'Koch öffnen', 'Collector öffnen'])
   expect(screen.getByRole('button', { name: 'Farm öffnen' }).textContent).toContain('An')
   fireEvent.click(screen.getByRole('button', { name: 'Beenden' }))
   await waitFor(() => expect(posted('/api/farm')).toEqual([{ action: 'off' }]))
@@ -110,4 +110,17 @@ test('Schäfer startet am Wegpunkt und zeigt seinen laufenden Status mit Beenden
   expect(await screen.findByText('Schert Schaf – Anker: Felder, Radius 24.')).toBeTruthy()
   fireEvent.click(screen.getByRole('button', { name: 'Schäfer beenden' }))
   await waitFor(() => expect(posted('/api/shepherd').at(-1)).toEqual({ action: 'off' }))
+})
+
+
+test('Angler startet ohne Ankerwahl am Standort, zeigt Status und endet', async () => {
+  render(<JobsTab />)
+  fireEvent.click(screen.getByRole('button', { name: 'Angler öffnen' }))
+  expect(screen.queryByLabelText('Anker')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Angler starten' }))
+  await waitFor(() => expect(posted('/api/angler')).toEqual([{ action: 'on' }]))
+  snapshot.value = { ...state, angler: { ...off, enabled: true, radius: 4, activity: 'Wartet auf Biss' }, jobs: { ...state.jobs, active: 'angler' } }
+  expect(await screen.findByText('Wartet auf Biss')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Angler beenden' }))
+  await waitFor(() => expect(posted('/api/angler').at(-1)).toEqual({ action: 'off' }))
 })
