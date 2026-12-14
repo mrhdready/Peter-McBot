@@ -157,7 +157,7 @@ test('HTTP block search returns bounded nearest world coordinates from known dat
   assert.deepEqual(await fetch(base + '/api/block-ids').then(r => r.json()), { blockIds: [] })
 })
 
-test('navigation API bounds JSON and accepts X/Z only; start and stop use the tick queue', async t => {
+test('navigation API bounds JSON and accepts optional exact Y; start and stop use the tick queue', async t => {
   const bot = new BotController(readConfig({ BEDROCK_HOST: 'localhost' }), () => { throw new Error('unused') })
   const web = createWebServer(bot)
   t.after(() => { bot.stop(); web.close() })
@@ -166,10 +166,11 @@ test('navigation API bounds JSON and accepts X/Z only; start and stop use the ti
   const post = body => fetch(base + '/api/navigate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body })
   const previewPost=body=>fetch(base+'/api/preview',{method:'POST',headers:{'Content-Type':'application/json'},body})
   assert.equal((await previewPost('{"x":0,"z":0}')).status,409)
-  for(const body of ['bad','{"x":1.5,"z":0}','{"x":0,"z":0,"y":70}'])assert.equal((await previewPost(body)).status,400)
+  for(const body of ['bad','{"x":1.5,"z":0}','{"x":0,"z":0,"y":null}','{"x":0,"z":0,"y":"70"}','{"x":0,"z":0,"exactY":true}'])assert.equal((await previewPost(body)).status,400)
+  assert.equal((await previewPost('{"x":0,"z":0,"y":70.5}')).status,409)
   assert.equal((await previewPost(' '.repeat(129))).status,413)
   assert.equal((await post('{"x":0,"z":0}')).status, 409)
-  for (const body of ['bad', 'null', '[]', '{"x":0.5,"z":0}', '{"x":0,"z":0,"y":70}', '{"x":"1","z":0}', '{"x":30000001,"z":0}', '{}']) assert.equal((await post(body)).status, 400)
+  for (const body of ['bad', 'null', '[]', '{"x":0.5,"z":0}', '{"x":0,"z":0,"y":null}', '{"x":0,"z":0,"y":30000001}', '{"x":"1","z":0}', '{"x":30000001,"z":0}', '{}']) assert.equal((await post(body)).status, 400)
   assert.equal((await post(' '.repeat(129))).status, 413)
   bot.state.status = 'spawned'
   assert.equal((await post('{"x":-3,"z":2}')).status, 202)
@@ -181,6 +182,13 @@ test('navigation API bounds JSON and accepts X/Z only; start and stop use the ti
   assert.equal((await fetch(base + '/api/stop_navigation', { method: 'POST', headers: { 'Content-Type': 'application/json' } })).status, 202)
   bot.step()
   assert.deepEqual(bot.state.navigation.target, { x: -3, z: 2 }, 'Stop discards the pending start')
+  assert.equal((await post('{"x":-3,"z":2,"y":70.5}')).status, 202)
+  bot.step()
+  assert.deepEqual(bot.state.navigation.target, { x: -3, z: 2, y: 70.5, exactY: true }, 'The queue preserves the binding feet height')
+  let previewTarget
+  bot.previewRoute = async target => { previewTarget = target; return { target, path: [] } }
+  assert.equal((await previewPost('{"x":-3,"z":2,"y":70.5}')).status, 200)
+  assert.deepEqual(previewTarget, { x: -3, z: 2, y: 70.5, exactY: true }, 'Preview and movement use the same height contract')
 })
 
 

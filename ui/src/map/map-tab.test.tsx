@@ -42,6 +42,31 @@ test('ein gewähltes Ziel zeigt Entfernung und Vorschau, „Los“ startet die N
   expect(preview.value).toBeNull()
 })
 
+test('Vorschau, Ausführung und Speichern erhalten die gewählte Höhe; andere Etagen ersetzen die Vorschau', async () => {
+  render(<MapTab />)
+  selectTarget(20, 3, null, 65.5)
+  await waitFor(() => expect(preview.value?.target.y).toBe(65.5))
+  selectTarget(20, 3, null, 70.5)
+  expect(preview.value).toBeNull()
+  await waitFor(() => expect(preview.value?.target.y).toBe(70.5))
+  expect(posted('/api/preview')).toEqual([{ x: 20, z: 3, y: 65.5 }, { x: 20, z: 3, y: 70.5 }])
+  fireEvent.click(screen.getByRole('button', { name: 'Als Ort speichern' }))
+  fireEvent.input(screen.getByLabelText('Name'), { target: { value: 'Dach' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Speichern' }))
+  await waitFor(() => expect(posted('/api/pois')[0]).toMatchObject({ name: 'Dach', y: 70.5 }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Los' }))
+  await waitFor(() => expect(posted('/api/navigate')).toEqual([{ x: 20, z: 3, y: 70.5 }]))
+})
+
+test('Ankunft auf einer anderen Etage löscht das gewählte Ziel nicht', () => {
+  selectTarget(20, 3, null, 70.5)
+  followState({ ...spawnedSnapshot, navigation: { status: 'arrived', target: { x: 20, z: 3, y: 65.5 } } })
+  expect(target.value?.y).toBe(70.5)
+  followState({ ...spawnedSnapshot, navigation: { status: 'moving', target: { x: 20, z: 3, y: 70.5 } } })
+  followState({ ...spawnedSnapshot, navigation: { status: 'arrived', target: { x: 20, z: 3, y: 70.5 } } })
+  expect(target.value).toBeNull()
+})
+
 test('das Ziel verschwindet bei Ankunft und bei einer neuen Weltsitzung', () => {
   selectTarget(20, 3)
   followState({ ...spawnedSnapshot, navigation: { status: 'arrived', target: { x: 20, z: 3 } } })

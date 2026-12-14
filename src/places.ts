@@ -11,7 +11,7 @@ import { WorldError } from './world.js'
 export const POI_ICONS = ['home', 'mine', 'portal', 'farm', 'storage', 'star'] as const
 export type PoiIcon = typeof POI_ICONS[number]
 export type Poi = { id: string; name: string; x: number; z: number; y?: number; dimension: number; icon: PoiIcon; createdAt: number }
-export type HistoryEntry = { x: number; z: number; dimension: number; at: number }
+export type HistoryEntry = { x: number; z: number; y?: number; dimension: number; at: number }
 type Places = { pois: Poi[]; history: HistoryEntry[] }
 
 export const POI_NAME_MAX = 40
@@ -29,7 +29,8 @@ function validPoi (poi: Poi) {
     (poi.y === undefined || (Number.isFinite(poi.y) && Math.abs(poi.y) <= COORDINATE_MAX)) && isDimension(poi.dimension) && POI_ICONS.includes(poi.icon) && Number.isFinite(poi.createdAt)
 }
 function validEntry (entry: HistoryEntry) {
-  return entry && isCoordinate(entry.x) && isCoordinate(entry.z) && isDimension(entry.dimension) && Number.isFinite(entry.at)
+  return entry && isCoordinate(entry.x) && isCoordinate(entry.z) &&
+    (entry.y === undefined || (Number.isFinite(entry.y) && Math.abs(entry.y) <= COORDINATE_MAX)) && isDimension(entry.dimension) && Number.isFinite(entry.at)
 }
 
 export class PlaceStore {
@@ -106,14 +107,15 @@ export class PlaceStore {
     })
   }
 
-  /** Moves an existing X/Z to the top instead of repeating it; keeps the newest HISTORY_MAX per dimension. */
-  recordNavigation (dimension: number, x: number, z: number) {
-    if (!isDimension(dimension) || !isCoordinate(x) || !isCoordinate(z)) return Promise.reject(new WorldError('Invalid navigation target'))
+  /** Moves an existing target to the top instead of repeating it; keeps the newest HISTORY_MAX per dimension. */
+  recordNavigation (dimension: number, x: number, z: number, y?: number) {
+    if (!isDimension(dimension) || !isCoordinate(x) || !isCoordinate(z) ||
+      (y !== undefined && (!Number.isFinite(y) || Math.abs(y) > COORDINATE_MAX))) return Promise.reject(new WorldError('Invalid navigation target'))
     return this.exclusive(async () => {
       const data = await this.load()
       const others = data.history.filter(entry => entry.dimension !== dimension)
-      const same = data.history.filter(entry => entry.dimension === dimension && (entry.x !== x || entry.z !== z))
-      await this.commit({ ...data, history: [{ x, z, dimension, at: this.now() }, ...same].slice(0, HISTORY_MAX).concat(others) })
+      const same = data.history.filter(entry => entry.dimension === dimension && (entry.x !== x || entry.z !== z || entry.y !== y))
+      await this.commit({ ...data, history: [{ x, z, ...(y === undefined ? {} : { y }), dimension, at: this.now() }, ...same].slice(0, HISTORY_MAX).concat(others) })
     })
   }
 }

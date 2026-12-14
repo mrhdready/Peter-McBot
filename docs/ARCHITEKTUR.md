@@ -41,6 +41,8 @@ Die Draufsicht zeigt höchste bekannte Blöcke, keine verbindliche Navigationsh�
 
 Das Gelände wird kachelweise als Pixelpuffer gerastert; Blockfarben und Raster werden wiederverwendet. Cursor, Bot und Route liegen auf einer separaten Ebene, Mausereignisse werden über `requestAnimationFrame` gebündelt. Leichter heller Nebel markiert historische Daten. Der Ausschnitt reicht von standardmäßig 112 × 112 bis maximal 448 × 448 Blöcke. Große Ausschnitte verwenden begrenzte Teilabfragen; die gesamte Welt wird nicht in den Browser geladen.
 
+Der 3D-Viewer verwendet dieselben Ziel-, Vorschau-, Orts- und Suchzustände wie die 2D-Karte. `ViewerPane` übergibt die Markierungen und Auswahl-Callbacks an `viewer.js`; `viewer-map.js` rendert sie, trifft Blockoberseiten und erkannte Funktionsblöcke und hält deren Rahmen während des Kontextmenüs sichtbar. Anzeigeversatz und Zielhöhe bleiben getrennt. Sitzungswechsel verwerfen alte Menüs und Rahmen. Details: [viewer.md](viewer.md).
+
 ## HTTP-API
 
 - `GET /healthz`: Zustand des Webprozesses, kein Nachweis einer Minecraft-Verbindung.
@@ -63,10 +65,10 @@ Das Gelände wird kachelweise als Pixelpuffer gerastert; Blockfarben und Raster 
 - `GET /api/map/tiles?dimension=0&x=-4&z=-4&width=8&height=8`: Manifest mit Koordinaten, SHA-256 und `empty`-Markierung; X/Z sind Chunkkoordinaten, maximal 8 × 8 Kacheln pro Anfrage.
 - `GET /api/map/tile?dimension=0&x=-1&z=-2`: einzelne Oberflächenkachel mit Live-Markierungen und ETag; bedingte Anfragen ermöglichen HTTP 304.
 - `GET /api/blocks?block=minecraft:diamond_ore&limit=50`: bis zu 100 nächste Treffer.
-- `POST /api/preview`: JSON `{"x": 10, "z": -20}`; ausschließlich Planung ohne Bewegung.
-- `POST /api/navigate`: dasselbe X/Z-Format; HTTP 202 bedeutet eingereiht, nicht angekommen.
+- `POST /api/preview`: JSON `{"x": 10, "z": -20}` oder mit zusätzlichem `"y": 64.5` für eine verbindliche Standhöhe; ausschließlich Planung ohne Bewegung.
+- `POST /api/navigate`: dasselbe X/Z-Format mit optionalem Y; eine übergebene Höhe gilt exakt für Vorschau und Ausführung. HTTP 202 bedeutet eingereiht, nicht angekommen.
 - `POST /api/connect`, `/api/disconnect`, `/api/stop_navigation`: ohne Body.
-- `GET /api/pois?dimension=0`: gespeicherte Orte und die letzten zehn angenommenen Navigationsziele dieser Dimension sowie die erlaubten Symbole.
+- `GET /api/pois?dimension=0`: gespeicherte Orte und die letzten zehn angenommenen Navigationsziele dieser Dimension sowie die erlaubten Symbole. Orte und Verlauf enthalten optional die Standhöhe `y`; verschiedene Höhen derselben X/Z-Spalte bleiben getrennte Verlaufsziele.
 - `POST /api/pois`: JSON `{"name": "Basis", "icon": "home", "x": 5, "z": -3, "dimension": 0}` mit optionalem `y` (Standhöhe); Name 1–40 Zeichen, höchstens 200 Orte je Dimension (sonst HTTP 409), Body höchstens 512 Byte. Antwort HTTP 201.
 - `POST /api/pois/delete`: JSON `{"id": "…"}`; unbekannte IDs ergeben HTTP 404.
 
@@ -110,7 +112,7 @@ Jede Änderung an Orten oder Verlauf erhöht `placesRevision` im SSE-Status; Cli
 
 Der Skin wird nur beim Login gesendet (`skinData` von bedrock-protocol); `main.ts` liest ihn bei jedem Verbinden aus `SkinStore`. Ein Upload gilt deshalb erst ab der nächsten Verbindung. Der SSE-Status enthält `skin: {saved, model, active, error}`; unterscheiden sich `saved` und `active` bei bestehender Verbindung, bietet die Oberfläche „Jetzt neu verbinden“ an (Trennen und Verbinden über die normale Befehlsschlange). Gesendet wird ein klassischer Skin auf der eingebauten Geometrie `geometry.humanoid.custom` beziehungsweise `customSlim`; die `SkinId` enthält den Hash, damit Clients keinen alten Skin aus dem Cache zeigen. Eine unlesbare `data/skin.json` wird gemeldet, nicht überschrieben, und der Bot verbindet mit dem Standard-Skin; erst ein Upload oder Zurücksetzen ersetzt sie. Ohne übergebenen `SkinStore` antworten die Skin-Routen mit HTTP 404, `GET /api/features` meldet `skin: false` und der Tab „Mehr“ zeigt keinen Skin-Bereich.
 
-POST-Aufrufe benötigen `Content-Type: application/json`; fremde Browser-Origin-Header werden abgelehnt. Diese Prüfung ersetzt keine Authentifizierung. Zielkörper sind auf 128 Byte und ganzzahlige X/Z-Koordinaten begrenzt. Client-Prognosen werden von bestätigten Serverpositionen unterschieden.
+POST-Aufrufe benötigen `Content-Type: application/json`; fremde Browser-Origin-Header werden abgelehnt. Diese Prüfung ersetzt keine Authentifizierung. Zielkörper sind auf 128 Byte begrenzt und enthalten ausschließlich ganzzahlige X/Z-Koordinaten sowie optional eine endliche Standhöhe Y (jeweils −30000000 bis 30000000). Bei übergebenem Y setzt der Server intern `exactY` für Vorschau und Ausführung; zusätzliche JSON-Felder werden abgelehnt. Client-Prognosen werden von bestätigten Serverpositionen unterschieden.
 
 ## Lokale Dateien
 

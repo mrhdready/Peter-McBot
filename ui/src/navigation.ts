@@ -5,10 +5,10 @@ import { effect, signal } from '@preact/signals'
 import { message, post, type Places, type PoiIcon, type Snapshot } from './api'
 import { features, snapshot } from './store'
 
-export interface Target { x: number, z: number, label: string | null }
+export interface Target { x: number, z: number, y?: number, label: string | null }
 export interface Point { x: number, y: number, z: number }
 /** `POST /api/preview`: a route the bot would take; it never moves the bot. */
-export interface Preview { session: unknown, origin: Point, target: { x: number, z: number }, path: Point[] }
+export interface Preview { session: unknown, origin: Point, target: { x: number, z: number, y?: number }, path: Point[] }
 
 export const POI_ICONS: Record<PoiIcon, { icon: string, label: string }> = {
   star: { icon: '⭐', label: 'Sonstiges' }, home: { icon: '🏠', label: 'Basis' }, mine: { icon: '⛏️', label: 'Mine' },
@@ -41,6 +41,8 @@ let placesRequest: AbortController | null = null
 
 export const navigating = (state: Snapshot | null) => state?.navigation.status === 'planning' || state?.navigation.status === 'moving'
 export const validCoordinate = (value: number) => Number.isInteger(value) && Math.abs(value) <= COORDINATE_MAX
+const coordinates = ({ x, z, y }: Target) => ({ x, z, ...(y === undefined ? {} : { y }) })
+const sameTarget = (a: { x: number, z: number, y?: number }, b: { x: number, z: number, y?: number }) => a.x === b.x && a.z === b.z && a.y === b.y
 // The world revision changes every few seconds (growing crops and the like) and is left out: restarting on each change
 // would cancel the running preview before it finishes. Position counts by block only.
 const block = (position: Snapshot['position'] | undefined) => position ? [Math.floor(position.x), Math.floor(position.y), Math.floor(position.z)] : null
@@ -64,7 +66,7 @@ export function cancelPreview (keep = false) {
 export function schedulePreview (delay = 250, retry = false) {
   const shown = preview.peek()
   const chosen = target.peek()
-  cancelPreview(Boolean(shown && chosen && shown.target.x === chosen.x && shown.target.z === chosen.z))
+  cancelPreview(Boolean(shown && chosen && sameTarget(shown.target, chosen)))
   if (!retry) previewRetries = 0
   previewWanted = true
   const state = snapshot.peek()
@@ -76,7 +78,7 @@ export function schedulePreview (delay = 250, retry = false) {
     previewTimer = null
     const controller = previewRequest = new AbortController()
     try {
-      const result = await post<Preview>('/api/preview', { x: chosen.x, z: chosen.z }, controller.signal)
+      const result = await post<Preview>('/api/preview', coordinates(chosen), controller.signal)
       if (previewRequest !== controller) return
       const now = snapshot.peek()
       const position = now?.position
@@ -101,10 +103,10 @@ export function schedulePreview (delay = 250, retry = false) {
   }, delay)
 }
 
-export function selectTarget (x: number, z: number, label: string | null = null) {
-  if (!validCoordinate(x) || !validCoordinate(z)) return
+export function selectTarget (x: number, z: number, label: string | null = null, y?: number) {
+  if (!validCoordinate(x) || !validCoordinate(z) || (y !== undefined && (!Number.isFinite(y) || Math.abs(y) > COORDINATE_MAX))) return
   selectedStorage.value = null
-  target.value = { x, z, label }
+  target.value = { x, z, label, ...(y === undefined ? {} : { y }) }
   schedulePreview()
 }
 
@@ -120,7 +122,7 @@ export async function startNavigation () {
   if (!chosen) return
   previewWanted = false
   cancelPreview()
-  await post('/api/navigate', { x: chosen.x, z: chosen.z })
+  await post('/api/navigate', coordinates(chosen))
 }
 
 /** The SSE snapshot's effect on target and preview (the old SSE handler's navigation part). */
@@ -133,7 +135,7 @@ export function followState (state: Snapshot) {
   const navigation = state.navigation
   const chosen = target.peek()
   // The target disappears once the bot arrives at it.
-  if (navigation.status === 'arrived' && lastNavigation !== 'arrived' && chosen && navigation.target?.x === chosen.x && navigation.target.z === chosen.z) clearTarget()
+  if (navigation.status === 'arrived' && lastNavigation !== 'arrived' && chosen && navigation.target && sameTarget(navigation.target, chosen)) clearTarget()
   lastNavigation = navigation.status
   if (navigating(state) || !state.coverage?.ready) {
     if (preview.peek() || previewTimer !== null || previewRequest) cancelPreview()

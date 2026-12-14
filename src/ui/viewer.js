@@ -1,6 +1,7 @@
 const THREE = require('three');
 const { Viewer } = require('prismarine-viewer/viewer/lib/viewer');
 const { io } = require('socket.io-client');
+const { createMapLayer, installMapInput } = require('./viewer-map');
 
 const EYE_HEIGHT = 1.62;
 const BOT_COLOR = 0x3b82f6;
@@ -212,7 +213,7 @@ function firstPersonSwing (t, offset, pivot, arm = false) {
   pivot.quaternion.copy(turn(Y, 45 - square * 20)).multiply(turn(Z, -root * 20)).multiply(turn(X, -root * 80)).multiply(turn(Y, -45));
 }
 
-window.createBotViewer = async function (container, report, signal, playerLabel = () => '') {
+window.createBotViewer = async function (container, report, signal, playerLabel = () => '', mapCallbacks = {}) {
   const assets = await fetch('/viewer/blocksStates.json', { signal });
   if (!assets.ok) throw new Error('Java-Blockmodelle konnten nicht geladen werden.');
   const blockStates = await assets.json();
@@ -252,7 +253,7 @@ window.createBotViewer = async function (container, report, signal, playerLabel 
   viewer.playerHeight = 0; // Bot positions already contain eye height.
   container.append(renderer.domElement);
   renderer.domElement.tabIndex = 0;
-  renderer.domElement.setAttribute('aria-label', '3D-Umgebung. Ziehen zum Umsehen, WASD zum Bewegen, Q/E abwärts/aufwärts.');
+  renderer.domElement.setAttribute('aria-label', '3D-Umgebung. Ziehen zum Umsehen, WASD zum Bewegen, Q/E abwärts/aufwärts. Rechtsklick, langes Drücken oder Umschalt+F10 öffnet das Zielmenü.');
   let disposed = false;
   let frame = 0;
   let session = null;
@@ -377,6 +378,10 @@ window.createBotViewer = async function (container, report, signal, playerLabel 
     sprite.position.y = 2.15;
     return sprite;
   };
+  const mapLayer = createMapLayer(viewer, nameTag, mapCallbacks.pick, mapCallbacks.notice);
+  const cancelMapInput = installMapInput(renderer.domElement, container, listen, (...args) => mapLayer.pick(...args), () => {
+    keys.clear(); drag = null;
+  });
   // With a model spec the placeholder parts stay hidden behind the real player model.
   const createFigure = (color, label, spec = null) => {
     const root = new THREE.Group();
@@ -633,6 +638,8 @@ window.createBotViewer = async function (container, report, signal, playerLabel 
     cancelAnimationFrame(frame);
     observer.disconnect();
     abort.abort();
+    cancelMapInput();
+    mapLayer.dispose();
     keys.clear();
     clearFigures();
     for (const shared of Object.values(geometry)) shared.dispose();
@@ -664,6 +671,7 @@ window.createBotViewer = async function (container, report, signal, playerLabel 
   socket.on('reset', data => {
     if (disposed) return;
     session = data.session;
+    mapLayer.reset(session);
     pose = null; centered = false;
     keys.clear();
     clearFigures();
@@ -760,17 +768,19 @@ window.createBotViewer = async function (container, report, signal, playerLabel 
   observer.observe(container);
   signal?.addEventListener('abort', dispose, { once: true });
   listen(renderer.domElement, 'pointerdown', event => {
+    mapLayer.clearHover();
     if (mode !== 'free' || event.button !== 0) return;
     renderer.domElement.focus();
     renderer.domElement.setPointerCapture(event.pointerId);
     drag = { x: event.clientX, y: event.clientY };
   });
   listen(renderer.domElement, 'pointermove', event => {
-    if (!drag && (mobs.size || items.size)) {
+    if (!drag && event.pointerType !== 'touch') {
       // Hover tooltip with the mob type or the item name and count under the pointer.
-      raycaster.setFromCamera(new THREE.Vector2(event.offsetX / container.clientWidth * 2 - 1, 1 - event.offsetY / container.clientHeight * 2), viewer.camera);
+      const u = event.offsetX / container.clientWidth * 2 - 1; const v = 1 - event.offsetY / container.clientHeight * 2;
+      raycaster.setFromCamera(new THREE.Vector2(u, v), viewer.camera);
       const parts = [...mobs.values()].flatMap(mob => [mob.body, mob.headBox]).concat([...items.values()].flatMap(item => item.meshes));
-      renderer.domElement.title = raycaster.intersectObjects(parts, false)[0]?.object.userData.type ?? '';
+      renderer.domElement.title = mapLayer.title(u, v) || (raycaster.intersectObjects(parts, false)[0]?.object.userData.type ?? '');
     }
     if (!drag || mode !== 'free') return;
     yaw -= (event.clientX - drag.x) * .004 * (invertX ? -1 : 1);
@@ -778,6 +788,8 @@ window.createBotViewer = async function (container, report, signal, playerLabel 
     drag = { x: event.clientX, y: event.clientY };
   });
   listen(renderer.domElement, 'pointerup', () => { drag = null; });
+  listen(renderer.domElement, 'pointercancel', () => { drag = null; mapLayer.clearHover(); });
+  listen(renderer.domElement, 'pointerleave', () => { mapLayer.clearHover(); renderer.domElement.title = ''; });
   listen(renderer.domElement, 'lostpointercapture', () => { drag = null; });
   listen(renderer.domElement, 'keydown', event => {
     if (mode === 'free' && ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE'].includes(event.code)) {
@@ -785,8 +797,8 @@ window.createBotViewer = async function (container, report, signal, playerLabel 
     }
   });
   listen(window, 'keyup', event => keys.delete(event.code));
-  listen(window, 'blur', () => { keys.clear(); drag = null; });
-  listen(renderer.domElement, 'blur', () => keys.clear());
+  listen(window, 'blur', () => { keys.clear(); drag = null; cancelMapInput(); mapLayer.clearHover(); });
+  listen(renderer.domElement, 'blur', () => { keys.clear(); mapLayer.clearHover(); });
   const animate = time => {
     if (disposed) return;
     const elapsed = Math.max(0, (time - lastTime) / 1000);
@@ -819,6 +831,7 @@ window.createBotViewer = async function (container, report, signal, playerLabel 
     }
     try {
       viewer.update();
+      mapLayer.update(time, container.clientHeight);
       renderer.clear();
       renderer.render(viewer.scene, viewer.camera);
       hand.root.visible = showHand;
@@ -836,7 +849,9 @@ window.createBotViewer = async function (container, report, signal, playerLabel 
   socket.connect();
   return {
     dispose, home,
-    setMode (value) { mode = value; keys.clear(); drag = null; home(); },
+    setMap (data) { mapLayer.setData(data); },
+    setMenuOpen (open) { mapLayer.setMenuOpen(open); },
+    setMode (value) { mode = value; keys.clear(); drag = null; mapLayer.clearHover(); home(); },
     setMouseInversion (horizontal, vertical) { invertX = horizontal; invertY = vertical; }
   };
 };

@@ -362,6 +362,18 @@ async function plan (world, target) {
   assert.fail('Planner did not finish')
 }
 
+test('an exact roof target cannot silently arrive on the reachable floor below it', async t => {
+  const { world, navigator, step, sent } = await setup(t)
+  world.updateBlock({ x: 4, y: 74, z: 0 }, hash('stone'))
+  const below = await plan(world, { x: 4, z: 0, y: 71, exactY: true })
+  assert.equal(below.at(-1).y, 71)
+  await assert.rejects(plan(world, { x: 4, z: 0, y: 75, exactY: true }), /Kein Weg/)
+  navigator.start({ x: 4, z: 0, y: 75, exactY: true }, 0)
+  for (let i = 0; i < 100 && world.navigation.status === 'planning'; i++) step()
+  assert.equal(world.navigation.status, 'error')
+  assert.equal(sent.length, 0, 'unreachable exact-height navigation sends no movement')
+})
+
 test('routes walk around a single one-block hole instead of dropping in and jumping out', async t => {
   const { world } = await setup(t)
   world.updateBlock({ x: 2, y: 70, z: 0 }, hash('air'))

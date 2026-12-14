@@ -81,9 +81,9 @@ function PlaceList () {
                 <li key={poi.id} class="flex items-center gap-2 py-2">
                   <span class="flex-1 min-w-0">
                     <span class="block truncate">{POI_ICONS[poi.icon]?.icon ?? '📍'} {poi.name}</span>
-                    <span class="block text-xs text-base-content/70 tabular-nums">X: {poi.x}, Z: {poi.z}{away !== null && ` · ${away} Blöcke`}</span>
+                    <span class="block text-xs text-base-content/70 tabular-nums">X: {poi.x}, Z: {poi.z}{poi.y === undefined ? '' : `, Y: ${poi.y}`}{away !== null && ` · ${away} Blöcke`}</span>
                   </span>
-                  <button type="button" class="btn btn-sm" disabled={!live} aria-label={`${poi.name} als Ziel wählen`} onClick={() => selectTarget(poi.x, poi.z, poi.name)}>Ziel</button>
+                  <button type="button" class="btn btn-sm" disabled={!live} aria-label={`${poi.name} als Ziel wählen`} onClick={() => selectTarget(poi.x, poi.z, poi.name, poi.y)}>Ziel</button>
                   <button type="button" class="btn btn-sm btn-ghost text-error" aria-label={`${poi.name} löschen`} onClick={() => { asking.value = poi }}>Löschen</button>
                 </li>
               )
@@ -96,9 +96,9 @@ function PlaceList () {
         : (
           <ul class="divide-y divide-base-300" aria-label="Zuletzt angesteuerte Ziele">
             {list.history.map(entry => (
-              <li key={`${entry.x}:${entry.z}:${entry.at}`} class="flex items-center gap-2 py-2">
-                <span class="flex-1 text-sm tabular-nums">X: {entry.x}, Z: {entry.z} <span class="text-base-content/70">· {clock(entry.at)}</span></span>
-                <button type="button" class="btn btn-sm" disabled={!live} aria-label={`X: ${entry.x}, Z: ${entry.z} als Ziel wählen`} onClick={() => selectTarget(entry.x, entry.z)}>Ziel</button>
+              <li key={`${entry.x}:${entry.y}:${entry.z}:${entry.at}`} class="flex items-center gap-2 py-2">
+                <span class="flex-1 text-sm tabular-nums">X: {entry.x}, Z: {entry.z}{entry.y === undefined ? '' : `, Y: ${entry.y}`} <span class="text-base-content/70">· {clock(entry.at)}</span></span>
+                <button type="button" class="btn btn-sm" disabled={!live} aria-label={`X: ${entry.x}, Z: ${entry.z}${entry.y === undefined ? '' : `, Y: ${entry.y}`} als Ziel wählen`} onClick={() => selectTarget(entry.x, entry.z, null, entry.y)}>Ziel</button>
               </li>
             ))}
           </ul>

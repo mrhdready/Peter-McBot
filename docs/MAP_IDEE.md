@@ -75,7 +75,7 @@ Zählwerte pro Chunk für eine feste Liste von Blockgruppen: Farmland/Feldfrüch
 - Das Ebenen-Menü der Preact-Oberfläche bietet neben „Karte“ und „3D“ die Option **„Navigation“** (kein zusätzlicher Schalter, der die Karte verdecken würde).
 - „Navigation“ verwendet dieselbe Karten-Canvas mit Ziehen, Zoom, Pins und Zielwahl, aber Navigationsfärbung statt Blockfarben: begehbar grün, Wasser blau, gefährlich rot, unbekannt grau. Höhentönung und Relief bleiben, damit das Gelände erkennbar ist. Die Trasse wird als Linie darüber gezeichnet.
 - Eigene Endpunkte pro Chunk mit ETag, analog zu den Kacheln.
-- Automatisch erkannte Orte erscheinen als eigene Pin-Art (🛏️, 📦, 🔥 …) mit Hover-Overlay auf Karte und Navigation, nicht im 3D-Viewer.
+- Automatisch erkannte Orte erscheinen als eigene Pin-Art (🛏️, 📦, 🔥 …) mit Hover-Overlay auf Karte und Navigation sowie als Beschriftungen am Block im 3D-Viewer. Dort öffnet Rechtsklick oder langes Drücken auf den erkannten Block oder seine Beschriftung ein Kontextmenü; der gelbe Blockrahmen bleibt während des geöffneten Menüs sichtbar. Alle Ansichten teilen die Weltorte-Einstellung und dieselben Lagerpanels. Details: [viewer.md](viewer.md).
 
 ## Welt-API für ein späteres LLM (Phase 5)
 

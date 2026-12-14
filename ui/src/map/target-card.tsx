@@ -49,7 +49,7 @@ export function NavigationStatus () {
   return (
     <p class="text-sm" role="status">
       <span class="font-semibold">{NAVIGATION_LABELS[navigation.status]}</span>
-      {navigation.target && ` – X: ${navigation.target.x}, Z: ${navigation.target.z}`}
+      {navigation.target && ` – X: ${navigation.target.x}, Z: ${navigation.target.z}${navigation.target.y === undefined ? '' : `, Y: ${number.format(navigation.target.y)}`}`}
       {navigation.remaining !== undefined && navigation.status !== 'arrived' && `, ${navigation.remaining} Wegpunkte übrig`}
       {navigation.message && `. ${navigation.message}`}
     </p>
@@ -76,14 +76,14 @@ export function TargetCard () {
       <div class="flex items-start justify-between gap-2">
         <div>
           <h3 class="font-semibold">{chosen.label ? `📍 ${chosen.label}` : '📌 Ziel'}</h3>
-          <p class="text-sm tabular-nums">X: {chosen.x}, Z: {chosen.z}{distance !== null && ` · ${distance} Blöcke entfernt`}</p>
+          <p class="text-sm tabular-nums">X: {chosen.x}, Z: {chosen.z}{chosen.y === undefined ? '' : `, Y: ${number.format(chosen.y)}`}{distance !== null && ` · ${distance} Blöcke entfernt`}</p>
         </div>
         <button type="button" class="btn btn-ghost btn-sm btn-square" aria-label="Ziel verwerfen" onClick={clearTarget}>✕</button>
       </div>
       {previewStatus.value && <p class="text-sm text-base-content/70">{previewStatus.value}</p>}
       {error.value && <p role="alert" class="text-sm text-error">Fehlgeschlagen: {error.value}</p>}
       {saving.value
-        ? <PlaceForm x={chosen.x} z={chosen.z} y={previewHeight(chosen.x, chosen.z)} onDone={() => { saving.value = false }} />
+        ? <PlaceForm x={chosen.x} z={chosen.z} y={chosen.y ?? previewHeight(chosen.x, chosen.z)} onDone={() => { saving.value = false }} />
         : (
           <div class="flex flex-wrap gap-2">
             <button type="button" class="btn btn-primary btn-sm" disabled={state?.status !== 'spawned' || navigating(state) || pending.value} onClick={go}>

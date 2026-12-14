@@ -66,7 +66,7 @@ export interface Snapshot {
   placesRevision?: number
   navigation: {
     status: 'idle' | 'planning' | 'moving' | 'stopped' | 'arrived' | 'error'
-    target: { x: number, z: number } | null
+    target: { x: number, z: number, y?: number } | null
     path?: { x: number, y: number, z: number }[]
     remaining?: number
     feetY?: number | null
@@ -87,7 +87,7 @@ export interface ChatLine { at: number, kind: 'chat' | 'whisper' | 'bot' | 'even
 
 export type PoiIcon = 'home' | 'mine' | 'portal' | 'farm' | 'storage' | 'star'
 export interface Poi { id: string, name: string, icon: PoiIcon, x: number, z: number, y?: number, dimension: number }
-export interface HistoryEntry { x: number, z: number, dimension: number, at: number }
+export interface HistoryEntry { x: number, z: number, y?: number, dimension: number, at: number }
 /** `GET /api/pois?dimension=N`: saved places and the last navigation targets of one dimension. */
 export interface Places { dimension: number, pois: Poi[], history: HistoryEntry[] }
 

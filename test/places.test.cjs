@@ -17,6 +17,18 @@ const temporaryRoot = t => {
 }
 const poi = (overrides = {}) => ({ name: 'Basis', icon: 'home', x: 5, z: -3, dimension: 0, ...overrides })
 
+test('navigation history preserves exact heights across reloads and distinguishes floors at the same X/Z', async t => {
+  const root = temporaryRoot(t)
+  const store = new PlaceStore(root, 'server', 'world', () => 1234)
+  await store.recordNavigation(0, 5, 3)
+  await store.recordNavigation(0, 5, 3, 64.5)
+  await store.recordNavigation(0, 5, 3, 70)
+  await store.recordNavigation(0, 5, 3, 64.5)
+  const history = (await new PlaceStore(root, 'server', 'world').list(0)).history
+  assert.deepEqual(history.map(entry => entry.y), [64.5, 70, undefined])
+  for (const y of [NaN, Infinity, null, '64', 30000001]) await assert.rejects(store.recordNavigation(0, 5, 3, y), /Invalid navigation target/)
+})
+
 test('place store validates, persists per server/world and separates dimensions', async t => {
   const root = temporaryRoot(t)
   const store = new PlaceStore(root, 'server-a', 'world-1', () => 1234)

@@ -1,6 +1,6 @@
 # Persistente Karte und Rendering
 
-Stand: 14.12.2026 (mit aktuellem Code abgeglichen; Live-Prüfungen der Lagerinspektion und der inhaltsbasierten Truhenablage durch den Nutzer bestätigt). Die Karte speichert beobachtete Oberflächen, keine vollständigen Chunks. Die Daten dienen der Orientierung. Gelaufene Navigationsabschnitte, Vorschau und Blocksuche verwenden ausschließlich den aktuellen Weltcache. Für Langstrecken liefert das getrennte Navigationsarchiv Grobpfade und Zwischenziele.
+Stand: 14.12.2026 (mit aktuellem Code abgeglichen; Live-Prüfungen der Lagerinspektion, der inhaltsbasierten Truhenablage sowie der 3D-Navigation, Markierungsauswahl und sichtbaren Blockhervorhebung durch den Nutzer bestätigt). Die Karte speichert beobachtete Oberflächen, keine vollständigen Chunks. Die Daten dienen der Orientierung. Gelaufene Navigationsabschnitte, Vorschau und Blocksuche verwenden ausschließlich den aktuellen Weltcache. Für Langstrecken liefert das getrennte Navigationsarchiv Grobpfade und Zwischenziele.
 
 ## Aufzeichnung und Weltzuordnung
 
@@ -40,6 +40,14 @@ Das Gelände liegt auf einer eigenen Canvas-Ebene. Jede sichtbare Kachel erhält
 - Ein leichter heller Nebel (16 % Deckkraft) kennzeichnet historische Beobachtungen; die darunterliegenden Blockfarben bleiben weitgehend erhalten. Gelbes Muster bedeutet fehlende Daten oberhalb der bekannten Oberfläche. Unbekannte Zellen bleiben grau.
 
 Der sichtbare Ausschnitt folgt dem Seitenverhältnis der Kartenfläche. Standard sind 112 Blöcke entlang der kürzeren Seite; die längere Seite bleibt auf höchstens 448 Blöcke begrenzt. Ein quadratischer Ausschnitt lässt sich bis 448 × 448 Blöcke erweitern. Große Ausschnitte werden in Anfragen von jeweils höchstens 8 × 8 Kacheln zerlegt, mit höchstens vier parallelen Anfragen. Vollständig unbekannte Kacheln werden bereits im Manifest als leer markiert und benötigen keinen eigenen Datenabruf. Die aktuell sichtbaren Kacheln werden bis zur nächsten Aktualisierung wiederverwendet; zusätzlich hält der Browser höchstens 128 Kacheln im LRU-Cache. Es wird keine vollständige Weltkarte in den Browser geladen.
+
+## Gemeinsame Bedienung mit 3D
+
+„3D“ im Ebenen-Menü übernimmt Ziel, Vorschau, laufende Route, gespeicherte Orte, automatische Weltorte und aktive Suchtreffer aus derselben Oberfläche. Weltorte-Schalter und Legende bleiben verfügbar. 3D zeigt ausschließlich geladene Chunks der aktuellen Bot-Dimension; historische Oberflächen anderer Dimensionen bleiben in 2D zugänglich.
+
+Rechtsklick oder langes Drücken öffnet das 3D-Kontextmenü. „Ziel auswählen“ berechnet die Vorschau, erst „Los“ im gemeinsamen Zielpanel bewegt den Bot. Eine gewählte Blockoberseite liefert eine verbindliche Standhöhe, einschließlich Teilblöcken. Ein unerreichbares Ziel wird nicht durch eine andere Etage derselben X/Z-Spalte ersetzt. Gespeicherte Orte und der Navigationsverlauf behalten die Höhe; ältere Einträge ohne Y bleiben verwendbar.
+
+Automatisch erkannte Funktionsblöcke sind zusätzlich über ihre sichtbaren Seitenflächen auswählbar. Ihre Beschriftung sitzt direkt an der tatsächlichen Blockoberkante, während gespeicherte Orte weiterhin darüber schweben. Beim Zeigen auf den Block oder seine Beschriftung erscheint ein gelber Rahmen. Er bleibt während des geöffneten Kontextmenüs am zugehörigen Block und wird beim Schließen freigegeben. „Lager öffnen“ verwendet dasselbe Lagerpanel wie 2D; ein Zugriff startet erst durch dessen Aktionen. Vollständige Bedienung und Rendering-Grenzen: [viewer.md](viewer.md).
 
 ## Änderungserkennung und API
 

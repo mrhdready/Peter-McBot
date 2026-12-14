@@ -6,10 +6,10 @@ import { POI_ICONS, clearTarget, places, preview, selectTarget, shownDimension, 
 import { searchResult, searchTab, setShowWorldPois, showWorldPois, visibleItems } from '../search'
 import { features, selectTab, snapshot } from '../store'
 import { dimensionNumber } from './colors'
-import { MapController, type MapInput, type MapMarks } from './controller'
+import { MapController, type MapInput, type MapMarks, type WorldPoi } from './controller'
 import { MapTab } from './map-tab'
 import { TargetCard } from './target-card'
-import { ViewerPane, type BotViewer, type CameraMode } from './viewer-pane'
+import { viewerMapData, ViewerPane, type BotViewer, type CameraMode } from './viewer-pane'
 import './map.css'
 
 const NAV_KEY = 'ui.map.nav'
@@ -43,7 +43,7 @@ export function mapMarks (state: Snapshot | null): MapMarks {
   return {
     target: target.value,
     route: navigation ?? (route ? { session: route.session, origin: route.origin, path: route.path, dashed: true } : null),
-    places: list && { dimension: list.dimension, pois: list.pois.map(poi => ({ id: poi.id, name: poi.name, icon: POI_ICONS[poi.icon]?.icon ?? '📍', x: poi.x, z: poi.z })) },
+    places: list && { dimension: list.dimension, pois: list.pois.map(poi => ({ id: poi.id, name: poi.name, icon: POI_ICONS[poi.icon]?.icon ?? '📍', x: poi.x, z: poi.z, ...(poi.y === undefined ? {} : { y: poi.y }) })) },
     showWorld: showWorldPois.value,
     hits: searchTab.value === 'blocks' && searchResult.value ? { session: searchResult.value.coverage.session, blockId: searchResult.value.blockId, hits: searchResult.value.hits } : null,
     items: searchTab.value === 'items' ? visibleItems.value : []
@@ -100,6 +100,7 @@ export function MapView () {
   const invertX = useSignal(storedFlag('ui.viewer.invertX'))
   const invertY = useSignal(storedFlag('ui.viewer.invertY'))
   const viewer = useRef<BotViewer | null>(null)
+  const worldPois = useSignal<{ session: unknown, dimension: number, pois: WorldPoi[] } | null>(null)
   const notice = useSignal('')
   const menu = useSignal(false)
   const legend = useSignal(false)
@@ -114,6 +115,7 @@ export function MapView () {
     const map = new MapController(
       { canvas: canvas.current!, ground: ground.current!, pins: pins.current!, overlay: overlay.current! },
       {
+        worldPois: (pois, dimension, session) => { worldPois.value = { pois, dimension, session } },
         status: text => { status.value = text },
         info: text => { info.value = text },
         follow: value => { following.value = value },
@@ -121,7 +123,7 @@ export function MapView () {
         storage: (pois, dimension) => { clearTarget(); selectedStorage.value = { dimension, pois }; selectTab('map') },
         // On a laptop the target card sits in the sidebar's "Karte" tab.
         select: (x, z, label) => { selectTarget(x, z, label ?? null); selectTab('map') },
-        place: poi => { selectTarget(poi.x, poi.z, poi.name); selectTab('map') }
+        place: poi => { selectTarget(poi.x, poi.z, poi.name, poi.y); selectTab('map') }
       }
     )
     controller.current = map
@@ -158,6 +160,7 @@ export function MapView () {
       <div ref={pins} class="map-pins" aria-label="Markierungen" />
       <div ref={overlay} class="pin-overlay above" role="tooltip" hidden />
       {threeD.value && <ViewerPane mode={camera.value} invertX={invertX.value} invertY={invertY.value}
+        data={viewerMapData(snapshot.value, mapMarks(snapshot.value), worldPois.value?.session === snapshot.value?.coverage?.session && worldPois.value?.dimension === dimensionNumber(snapshot.value?.dimension) ? worldPois.value.pois : [])}
         ready={instance => { viewer.current = instance }} failed={text => { threeD.value = false; notice.value = text }} />}
 
       <div class="absolute top-2 left-2 z-10">
@@ -168,7 +171,7 @@ export function MapView () {
               <legend class="font-semibold mb-1">Ansicht</legend>
               <label class="flex items-center gap-2 cursor-pointer"><input type="radio" class="radio radio-sm" name="map-view" checked={!navView.value && !threeD.value} onChange={() => setNav(false)} />Karte</label>
               <label class={`flex items-center gap-2 ${navAvailable ? 'cursor-pointer' : 'opacity-50'}`}><input type="radio" class="radio radio-sm" name="map-view" checked={navView.value && !threeD.value} disabled={!navAvailable} onChange={() => setNav(true)} />Navigation</label>
-              <label class="flex items-center gap-2 cursor-pointer"><input type="radio" class="radio radio-sm" name="map-view" checked={threeD.value} onChange={() => { threeD.value = true; notice.value = '' }} />3D</label>
+              <label class="flex items-center gap-2 cursor-pointer"><input type="radio" class="radio radio-sm" name="map-view" checked={threeD.value} onChange={() => { controller.current?.home(); threeD.value = true; notice.value = '' }} />3D</label>
             </fieldset>
             {threeD.value && <>
               <label class="block">
@@ -186,7 +189,7 @@ export function MapView () {
                 <span>Maus vertikal invertieren</span>
                 <input type="checkbox" class="toggle toggle-sm" checked={invertY.value} onChange={event => { invertY.value = event.currentTarget.checked; storeFlag('ui.viewer.invertY', invertY.value) }} />
               </label>
-              <p class="text-xs text-base-content/70">Ziehen zum Umsehen, WASD bewegt, Q/E abwärts/aufwärts. 3D zeigt nur die geladenen Chunks; Ziele setzt du auf der Karte.</p>
+              <p class="text-xs text-base-content/70">Ziehen zum Umsehen, WASD bewegt, Q/E abwärts/aufwärts. Rechtsklick oder langes Drücken öffnet das Zielmenü. 3D zeigt nur die geladenen Chunks der Bot-Dimension.</p>
             </>}
             {!threeD.value && <>
             <label class="block">
@@ -201,6 +204,7 @@ export function MapView () {
                 {DIMENSIONS.map((name, index) => <option key={name} value={String(index)}>{name}</option>)}
               </select>
             </label>
+            </>}
             {navAvailable && (
               <label class="flex items-center justify-between cursor-pointer">
                 <span>Weltorte</span>
@@ -211,7 +215,6 @@ export function MapView () {
               <span>Legende</span>
               <input type="checkbox" class="toggle toggle-sm" checked={legend.value} onChange={event => { legend.value = event.currentTarget.checked }} />
             </label>
-            </>}
           </div>
         )}
       </div>
@@ -228,7 +231,7 @@ export function MapView () {
       </div>
 
       <div class="absolute bottom-2 left-2 right-2 z-10 flex flex-col items-start gap-2 pointer-events-none">
-        {legend.value && !threeD.value && <Legend nav={navView.value && navAvailable} />}
+        {legend.value && <Legend nav={!threeD.value && navView.value && navAvailable} />}
         {!threeD.value && (
           <div class="bg-base-100/85 rounded-box px-2 py-1 text-xs max-w-full" role="status">
             {notice.value && <p class="text-error">{notice.value}</p>}

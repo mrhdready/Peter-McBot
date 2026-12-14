@@ -70,6 +70,7 @@ async function cameraHarness (t, blockStates = {}, entityData = { models: {}, te
       if (name === 'three') return { ...THREE, WebGLRenderer: Renderer }
       if (name === 'socket.io-client') return { io: () => socket }
       if (name === 'prismarine-viewer/viewer/lib/viewer') return { Viewer }
+      if (name === './viewer-map') return require('../src/ui/viewer-map')
       throw new Error('Unexpected import: ' + name)
     },
     window, AbortController, performance: { now: () => time },

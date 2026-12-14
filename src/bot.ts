@@ -37,7 +37,7 @@ export interface BotClient extends EventEmitter {
  * A job may ask to keep the target's feet height (`exactY`) and to stay within an area (`restrict`).
  */
 export type NavigationOrigin = { player: string; label: string; job?: NavigationJob; exactY?: boolean; restrict?: (p: Position) => boolean }
-export type Command = 'connect' | 'disconnect' | 'stop_navigation' | { type: 'navigate'; x: number; z: number; y?: number; origin?: NavigationOrigin }
+export type Command = 'connect' | 'disconnect' | 'stop_navigation' | { type: 'navigate'; x: number; z: number; y?: number; exactY?: boolean; origin?: NavigationOrigin }
 export type ClientFactory = (config: Config) => BotClient
 /** One line of the web UI's chat log; `event` lines mark connects and disconnects. */
 export type ChatLine = { at: number; kind: 'chat' | 'whisper' | 'bot' | 'event'; name: string; text: string }
@@ -237,6 +237,7 @@ export class BotController {
     if (this.stopped) return false
     if (typeof command === 'object' && (!command || command.type !== 'navigate' || ![command.x, command.z].every(n => Number.isInteger(n) && Math.abs(n) <= 30000000) ||
       (command.y !== undefined && (!Number.isFinite(command.y) || Math.abs(command.y) > 30000000)) ||
+      (command.exactY !== undefined && (typeof command.exactY !== 'boolean' || command.y === undefined)) ||
       (command.origin !== undefined && (typeof command.origin?.player !== 'string' || typeof command.origin.label !== 'string')))) return false
     if (command === 'stop_navigation') {
       this.commands = this.commands.filter(command => typeof command === 'string' && command !== 'stop_navigation')
@@ -279,7 +280,7 @@ export class BotController {
         // Chat and web UI targets are commands; a job's own targets belong to that job's command or mode.
         this.runCommand = job ? null : this.jobs.beginCommand('navigate', command.origin?.player || 'Web-UI', command.origin?.label)
         this.navigator.restrictTo(command.origin?.restrict)
-        this.navigator.start({ x: command.x, z: command.z, ...(command.y !== undefined ? { y: command.y, ...(command.origin?.exactY ? { exactY: true } : {}) } : {}) }, this.now())
+        this.navigator.start({ x: command.x, z: command.z, ...(command.y !== undefined ? { y: command.y, ...(command.exactY || command.origin?.exactY ? { exactY: true } : {}) } : {}) }, this.now())
         this.runActive = true; this.runOrigin = command.origin ? { ...command.origin } : null
         this.settleNavigation()
       } else if (command === 'stop_navigation') {

@@ -560,7 +560,11 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
           if (rejected) return
           try {
             const target = JSON.parse(Buffer.concat(chunks).toString('utf8'))
-            if (!target || typeof target !== 'object' || Array.isArray(target) || Object.keys(target).sort().join(',') !== 'x,z' || ![target.x, target.z].every(n => Number.isInteger(n) && Math.abs(n) <= 30000000)) return reply(400, { error: 'Provide integer x and z only (-30000000..30000000)' })
+            if (!target || typeof target !== 'object' || Array.isArray(target) || !['x,z', 'x,y,z'].includes(Object.keys(target).sort().join(',')) ||
+              ![target.x, target.z].every(n => Number.isInteger(n) && Math.abs(n) <= 30000000) ||
+              ('y' in target && (!Number.isFinite(target.y) || Math.abs(target.y) > 30000000))) return reply(400, { error: 'Provide integer x and z, optionally finite y (-30000000..30000000)' })
+            // A supplied feet height is binding, for both preview and execution.
+            if (target.y !== undefined) target.exactY = true
             if (request.url === '/api/preview') {
               const abort = new AbortController()
               response.once('close', () => abort.abort())
@@ -570,10 +574,10 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
             }
             if (bot.state.status !== 'spawned') return reply(409, { error: 'Bot must be spawned before navigation' })
             // Every accepted navigation target enters the history.
-            const accepted = bot.enqueue({ type: 'navigate', x: target.x, z: target.z })
+            const accepted = bot.enqueue({ type: 'navigate', ...target })
             const dimension = dimensionId(bot.state.dimension)
             if (accepted && places && dimension !== null) {
-              void places.recordNavigation(dimension, target.x, target.z).then(broadcast).catch(error => console.error('Places:', error))
+              void places.recordNavigation(dimension, target.x, target.z, target.y).then(broadcast).catch(error => console.error('Places:', error))
             }
             reply(accepted ? 202 : 503, { command: 'navigate', target })
           } catch { reply(400, { error: 'Invalid JSON target' }) }

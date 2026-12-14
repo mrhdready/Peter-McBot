@@ -4,7 +4,19 @@ Open **Ebenen** on the map and select **3D**. The map remains the default. **Fre
 
 The **Maus horizontal invertieren** and **Maus vertikal invertieren** switches in **Ebenen** independently reverse mouse dragging in the free camera. Both switches default to off; the horizontal base direction is reversed in the camera controls themselves. Both choices are saved in this browser's local storage and restored after reloading; stored choices override the defaults. If storage is blocked, the switches still work for the current page. They do not change the bot's orientation. Bot-view position and look are smoothed between network updates using frame-rate-independent damping (60 ms time constant). Yaw takes the shortest turn across the ±180° boundary. Mode switches and position jumps exceeding eight blocks snap to the bot instead of flying through intervening terrain.
 
-The backend remains headless. WebGL is required only in the browser. Loading or rendering failures return to the map. Route overlays and destination selection remain outside the 3D view; use the map for navigation and markers.
+The backend remains headless. WebGL is required only in the browser. Loading or rendering failures return to the map.
+
+## Map overlays and navigation
+
+The 2D and 3D views share the selected target, preview, running route, saved places, detected world places and search results. The **Weltorte** switch and legend are available in both views. The 3D view shows markers only in streamed chunks of the bot's current dimension. Block-search hits retain their individual heights instead of being grouped by X/Z. Preview routes are yellow and dashed; running routes are green and solid. Occluded route sections and markers remain visible at reduced opacity.
+
+Right-click a block top or marker to open its context menu. On touch devices, hold still for 550 ms; moving more than eight pixels cancels the long press. **Shift+F10** or the keyboard menu key opens the menu at the centre of the focused canvas. This works in both camera modes. Left dragging remains camera control in **Frei**.
+
+**Ziel auswählen** selects the destination and requests a preview without moving the bot. Only **Los** in the existing target panel starts navigation. The menu also offers **Ort speichern**, when places are enabled, and **Lager öffnen** on detected storage blocks when storage support is available. The latter opens the same storage panel as 2D; opening the panel alone neither inspects nor retrieves items. Click outside, press Escape or choose **Schließen** to dismiss the menu.
+
+An ordinary terrain target must be a block top; walls and ceilings produce a hint. Detected world-place blocks, such as chests and workbenches, also open their marker menu when their visible sides are clicked. Hovering over the block or its label gives it a yellow frame. The frame stays on that block while its context menu is open, including while interacting with the menu, and is released when the menu closes. Other terrain can occlude the frame. Detected-place labels sit just above the actual block top, including partial blocks; saved-place labels keep their floating offset.
+
+3D selection preserves the destination's feet height, including fractional surfaces. The UI, preview API and navigation queue carry that height to the shared planner. An unreachable height fails instead of selecting another floor at the same X/Z. Saved places and navigation history retain the height; older entries without Y continue to use X/Z selection. Switching views keeps the chosen target and uses the same controls and cancellation handling.
 
 ## Bot and players
 
@@ -54,6 +66,8 @@ The conversion worker logs with the `[viewer]` prefix: one summary when the firs
 
 Palette creation and chunk conversion run in a dedicated Node worker. A Socket.IO feed on `/api/viewer/socket` sends session resets, position/look updates at up to 10 Hz (each also carrying the bot name and sleep flag, the players with viewer-space pose, the drawn mobs and the dropped items), column loads/replacements and unloads. Block changes replace affected columns; there is no per-block delta protocol. Converted columns are cached by immutable section references. One column per client awaits acknowledgement, with a 15-second timeout; at most four 3D clients connect. Slow clients cannot create an unbounded chunk queue. Switching back closes the socket and disposes the rendering loop, mesh workers and WebGL resources. The conversion worker stops when the last viewer disconnects.
 
+`ViewerPane` passes the shared map annotations and selection callbacks to `viewer.js`; `src/ui/viewer-map.js` handles annotation rendering, terrain picking and block highlights. It keeps display offsets separate from destination heights and clears stale selections on session resets. The highlight material joins Three.js's transparent render queue with a later `renderOrder`, because Prismarine terrain uses that queue even for solid blocks. An opaque highlight would render first and be painted over by the terrain; depth testing remains enabled to hide occluded edges.
+
 ## Build and deployment
 
 `pnpm build` increments the local build number, compiles backend TypeScript, checks UI TypeScript, builds the Preact UI with Vite into `dist/web-ui/` and runs `scripts/build-viewer.cjs` for `dist/ui/viewer/`. Docker builds keep the committed version number. It bundles the viewer and mesher with only the required Java 1.21.11 palette, copies the 1.21.4 fallback atlas/block states, and generates gzip variants. `/viewer/atlas.png` and `/viewer/blocksStates.json` resolve to the Mojang cache when it is complete, otherwise to the fallback. All assets are served locally from an explicit `/viewer/` allowlist. There is no CDN or separate listening port. Docker runs the same build. Dependency lifecycle scripts remain disabled.
@@ -63,3 +77,7 @@ The maintained pnpm patch fixes the published viewer's negative-height loops, se
 ## Verification
 
 `pnpm test` includes palette validity, stairs/water/fallbacks, the diagnosis, height extremes, camera axes, the actual bundled mesher, HTTP assets and socket updates/evictions/session resets. `test/viewer-assets.test.cjs` checks the zip reader, generator, cache and routes against a synthetic mini-jar; the real Mojang jar is only verified live. Browser verification with synthetic chunks must be distinguished from live-server evidence. A browser without WebGL can verify the map fallback but cannot validate the rendered scene or GPU performance.
+
+`test/viewer-map.test.cjs` covers surface heights, detected-block selection, occlusion, hover/menu highlight lifetime, session changes and long-press cancellation. Its rendering-order regression uses Three.js's real render lists to verify that the frame follows transparent terrain. UI tests cover shared panels, exact-height selection and menu closure; HTTP, place-store and navigation tests cover height validation, persistence and rejection of an unreachable roof above a reachable floor.
+
+Live feedback on 14 December 2026: the user confirmed navigation and marker selection, then confirmed the visible block highlight after the render-order correction. This is separate from the automated tests and does not establish a live check of every touch, keyboard, cancellation or error case. After deploying a new viewer bundle, reload the whole web page so the browser uses the updated code.

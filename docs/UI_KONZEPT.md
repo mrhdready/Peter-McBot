@@ -43,7 +43,7 @@ Ziel ist ein schlüssiges Gesamtkonzept, das sich professionell anfühlt. Die Be
 - **Bedienung:** Ein Finger oder die Maus verschiebt, zwei Finger (Pinch), Mausrad oder Knöpfe zoomen. Antippen einer leeren Stelle wählt sie als Ziel. Antippen eines Pins zeigt seine Infos.
 - **Ziel-Panel:** Unten auf dem Handy, im Tab „Karte“ auf dem Laptop. Es zeigt Koordinaten, Entfernung und Vorschau sowie die Knöpfe „Los“ und „Als Ort speichern“. Bei Orten heißt der Knopf „Hierhin gehen“. Langes Drücken gibt es nicht.
 - **Knöpfe schweben auf der Karte:** Rechts Zoom +/− und „Bot folgen“. Oben links ein Ebenen-Menü mit 2D/3D, Karte/Navigation, Weltorte ein/aus, Dimension und Legende. Unten links eine Zeile mit dem Feld unter dem Zeiger (nur Laptop) und dem Ladestatus.
-- **3D-Viewer:** Er ist ein Modus der Karte (Umschalter im Ebenen-Menü) und wird erst geladen, wenn man ihn wählt.
+- **3D-Viewer:** Er ist ein Modus der Karte (Umschalter im Ebenen-Menü) und wird erst geladen, wenn man ihn wählt. Ziel, Vorschau, Route, Orte und Suchmarkierungen werden mit 2D geteilt. Rechtsklick oder langes Drücken öffnet ein Kontextmenü; „Ziel auswählen“ berechnet die Vorschau, erst „Los“ startet die Navigation. Ziele behalten ihre Standhöhe. Erkannte Funktionsblöcke sind auch an Seitenflächen auswählbar und bekommen beim Zeigen einen gelben Rahmen, der während des geöffneten Menüs erhalten bleibt. Lager öffnen dasselbe Bedienpanel wie in 2D. Bedienung und Grenzen: [viewer.md](viewer.md).
 - **Nur Archiv-Modus:** `main.ts` erzeugt Kartenarchiv, Navigationswissen, Orte und Skin-Speicher immer. Die neue UI fragt `GET /api/features` (`{archive, nav, places, skin}`) und zeigt einen Hinweis, wenn etwas fehlt. Den Legacy-Pfad `/api/map` unterstützt sie nicht.
 - **Messseite `/?measure=1`:** Entfallen, ebenso `GET /api/map-performance`; keine Messoberfläche in der aktuellen UI.
 
@@ -85,7 +85,7 @@ Alle Pakete werden als Entwicklungsabhängigkeiten exakt gepinnt, weil sie ins B
 - Build: `pnpm build` = `bump-build.cjs` → `tsc` → `tsc -p ui` → `vite build --config ui/vite.config.mts` → `build-viewer.cjs`. Die Weboberfläche liegt in `dist/web-ui/`, der getrennte 3D-Viewer in `dist/ui/viewer/`. Vite bettet die Versionsnummer aus `src/ui/version.txt` ins Bundle ein.
 - `web.ts` liefert die Vite-Ausgabe statisch aus: gehashte Assets mit `Cache-Control: immutable`, `index.html` mit `no-cache`. Die frühere Platzhalter-Ersetzung für Inline-Stile und -Skripte ist entfernt.
 - Entwicklung: `pnpm dev:ui` startet den Vite-Dev-Server mit Hot-Reload und Proxy für `/api` und SSE zum laufenden Bot. Der Proxy schreibt den `Origin`-Header um, damit die Origin-Prüfung POSTs nicht ablehnt.
-- Karten-Canvas (Kacheln, Relief, Navigationsraster, Pins, Hit-Test, Zoom, Ziehen) und `viewer.js` werden fast unverändert in je eine Komponente eingebettet. Die Komponente stellt den Canvas bereit und reicht Daten und Klicks durch. Der Viewer wird lazy geladen.
+- Die Karten-Canvas (Kacheln, Relief, Navigationsraster, Pins, Hit-Test, Zoom, Ziehen) bleibt im `MapController`. `ViewerPane` lädt `viewer.js` bei Bedarf und reicht gemeinsame Markierungen und Auswahl-Callbacks durch; `viewer-map.js` ergänzt 3D-Markierungen, Blockauswahl und Hervorhebung. Zielwahl, Vorschau und Bedienpanels verwenden dieselben UI-Zustände in beiden Ansichten.
 
 ### API
 

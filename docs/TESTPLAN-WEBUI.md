@@ -83,6 +83,13 @@ Dekorative Kartenpins sind nicht per Tab fokussierbar. Gespeicherte Orte und Suc
 | 5.6 | Ungültige Skin-Datei; danach eigenen Skin löschen | Fehler erhält gespeicherten Skin; Löschen fragt nach und wirkt beim nächsten Login | |
 | 5.7 | 3D über „Ebenen“ wählen, Frei/Bot-Sicht/Inversion/🎯 prüfen | Lazy geladen; keine Minecraft-Bewegung durch Kamera; Inversion bleibt pro Browser erhalten | |
 | 5.8 | 3D verlassen; Browser ohne WebGL | Ressourcen beim Verlassen freigegeben; bei Lade-/Renderfehler Rückfall auf Karte mit Meldung | |
+| 5.9 | Zwischen 2D und 3D wechseln; Weltorte und aktive Block-/Drop-Suche prüfen | Ziel, Vorschau und Route bleiben geteilt; Orte und Suchtreffer erscheinen in geladenen Chunks der Bot-Dimension, verdeckte Teile abgeschwächt | |
+| 5.10 | In Frei und Bot-Sicht eine Blockoberseite per Rechtsklick wählen; danach „Ziel auswählen“ und „Los“ | Menü und Vorschau bewegen den Bot nicht; erst „Los“ startet. Die angeklickte Standhöhe bleibt erhalten | |
+| 5.11 | Gewöhnliche Wand/Decke sowie ein unerreichbares Dach über begehbarem Boden wählen | Wand/Decke zeigt Hinweis; das Dachziel schlägt fehl, ohne auf den Boden darunter auszuweichen | |
+| 5.12 | Erkanntes Lager an seiner Seitenfläche und Beschriftung überfahren; Kontextmenü öffnen und bedienen | Gelber Rahmen kennzeichnet den richtigen Block, bleibt im Menü erhalten und wird bei Escape, Schließen, Außenklick oder einer abgeschlossenen Menüaktion freigegeben; näher liegendes Gelände verdeckt ihn | |
+| 5.13 | Im 3D-Menü „Lager öffnen“ bzw. „Ort speichern“ wählen; gespeicherten Ort oder Verlauf erneut als Ziel wählen | Gemeinsames Lagerpanel; Öffnen allein startet keinen Zugriff. Gespeicherte Ziele behalten Y, auch bei mehreren Etagen derselben Spalte | |
+| 5.14 | Touch: lang drücken, danach mit Bewegung versuchen; Tastatur: Umschalt+F10 oder Menütaste | Stationärer Langdruck öffnet nach 550 ms; Bewegung über acht Pixel bricht ab. Tastatur öffnet an der Canvas-Mitte | |
+| 5.15 | Bei offenem Menü Welt-/Sitzungswechsel oder deaktivierte Weltabdeckung auslösen | Veraltetes Menü und Rahmen verschwinden; keine Auswahl oder Navigation aus der alten Sitzung | |
 
 3D-Details und Live-Grenzen: [viewer.md](viewer.md). Der frühere Messmodus `/?measure=1` und `GET /api/map-performance` sind entfernt und gehören nicht zur aktuellen Abnahme.
 

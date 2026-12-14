@@ -18,7 +18,7 @@ export interface MapInput {
   navigationStatus: string | null
 }
 
-export interface PlacePin { id: string, name: string, icon: string, x: number, z: number }
+export interface PlacePin { id: string, name: string, icon: string, x: number, z: number, y?: number }
 export interface BlockHit { x: number, y: number, z: number }
 export interface Drop { id: string | number, name: string, count: number, x: number, y: number, z: number }
 /** Places the bot detected by itself (`GET /api/world/pois`). */
@@ -29,7 +29,7 @@ export const WORLD_POI_KINDS: Record<string, { icon: string, name: string }> = {
 }
 /** Drawn on top of the terrain: a route (solid while navigating, dashed for a preview), the target and saved places. */
 export interface MapMarks {
-  target: { x: number, z: number } | null
+  target: { x: number, z: number, y?: number } | null
   route: { session: unknown, origin?: Position, path: Position[], dashed: boolean } | null
   /** Places of one dimension; shown only while the map shows that dimension. */
   places: { dimension: number, pois: PlacePin[] } | null
@@ -42,6 +42,7 @@ export interface MapMarks {
 
 export interface MapElements { canvas: HTMLCanvasElement, ground: HTMLCanvasElement, pins: HTMLElement, overlay: HTMLElement }
 export interface MapCallbacks {
+  worldPois?: (pois: WorldPoi[], dimension: number, session: unknown) => void
   storage?: (pois: WorldPoi[], dimension: number) => void
   status: (text: string) => void
   info: (text: string) => void
@@ -160,6 +161,8 @@ export class MapController {
     this.stateKey = stateKey
     if (input.session !== this.session) {
       this.session = input.session
+      this.worldPois = { dimension: null, hash: null, pois: [] }
+      this.callbacks.worldPois?.([], this.mapDimension, this.session)
       this.reset()
     }
     this.bot = position
@@ -358,6 +361,7 @@ export class MapController {
         const data = await json<{ hash: string, pois: WorldPoi[] }>(response)
         if (this.request !== controller) return
         this.worldPois = { dimension, hash: data.hash, pois: data.pois }
+        this.callbacks.worldPois?.(data.pois, dimension, session)
       }
     }
     const visibleTiles = new Map((this.current?.tiles || []).map(tile => [dimension + ':' + tile.x + ':' + tile.z, tile]))
