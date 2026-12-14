@@ -2,9 +2,10 @@ import { useSignal } from '@preact/signals'
 import { useEffect } from 'preact/hooks'
 import { command, message, post, type SlotView } from '../api'
 import { InventorySlot } from '../inventory/inventory-slot'
-import { loadAtlas } from '../inventory/inventory-store'
+import { inventory, loadAtlas } from '../inventory/inventory-store'
 import { shortName } from '../inventory/item-icon'
 import { features, snapshot } from '../store'
+import { storageCapacity } from '../../../src/storage-items'
 import { dimensionNumber } from './colors'
 import { selectedStorage } from '../navigation'
 export { selectedStorage } from '../navigation'
@@ -15,18 +16,19 @@ interface Record {
   lastAttempt: { at: number; error: string | null } | null
 }
 interface Entry { position: Point; kind: string; supported: boolean; record: Record | null }
-interface Contents { dimension: number; x: number; z: number; entries: Entry[]; error: string | null }
+interface Contents { dimension: number; x: number; z: number; entries: Entry[]; stackSizes: { [name: string]: number }; error: string | null }
 const kindLabel = (kind: string, size?: number) => kind === 'ender_chest' ? 'Endertruhe' : kind === 'barrel' ? 'Fass'
   : size === 54 ? 'Doppeltruhe' : kind === 'trapped_chest' ? 'Redstone-Truhe' : kind.includes('copper') ? 'Kupfertruhe' : 'Truhe'
 const time = (at: number) => new Date(at).toLocaleString('de-DE')
 
-/** Read-only chest slots in the map sidebar; opening a window remains an explicit bot job. */
+/** Archived chest slots in the map sidebar; inspecting or fetching remains an explicit bot job. */
 export function StoragePanel () {
   const selection = selectedStorage.value!
   const origin = selection.pois[0]
   const data = useSignal<Contents | null>(null)
   const selectedY = useSignal(origin.y)
   const selectedSlot = useSignal<number | null>(null)
+  const amount = useSignal(1)
   const error = useSignal<string | null>(null)
   const pending = useSignal(false)
   const refresh = useSignal(0)
@@ -58,6 +60,22 @@ export function StoragePanel () {
   const slots = record?.slots
   const slot = selectedSlot.value === null ? null : slots?.[selectedSlot.value]
   const canRun = features.value?.storage !== false && state?.status === 'spawned' && dimensionNumber(state.dimension) === selection.dimension && !busy && !state?.inventoryAction?.busy && !pending.value
+  const own = inventory.value
+  const maxStack = slot ? data.value?.stackSizes?.[slot.name] : undefined
+  const capacity = slot && own?.known && maxStack !== undefined ? storageCapacity(own.slots, slot, maxStack) : null
+  const validAmount = !!slot && Number.isInteger(amount.value) && amount.value >= 1 && amount.value <= slot.count
+  const enoughSpace = capacity === null || capacity >= amount.value
+  const fetchSlot = async () => {
+    if (!entry || !slot || selectedSlot.value === null || !canRun || !validAmount || !enoughSpace || record?.invalid) return
+    pending.value = true; error.value = null
+    try {
+      const { name, customName, details } = slot
+      await post('/api/storage/fetch', { dimension: selection.dimension, position: entry.position, slot: selectedSlot.value,
+        count: amount.value, expected: { name, ...(customName === undefined ? {} : { customName }), ...(details === undefined ? {} : { details }) } })
+      refresh.value++
+    } catch (failure) { error.value = message(failure) }
+    finally { pending.value = false }
+  }
   const inspect = async (positions: Point[]) => {
     pending.value = true; error.value = null
     try { await post('/api/storage/inspect', { dimension: selection.dimension, positions: positions.map(({ x, y, z }) => ({ x, y, z })) }); refresh.value++ }
@@ -94,13 +112,23 @@ export function StoragePanel () {
             {slots.every(s => s === null) && <p class="text-sm">Bei der letzten Beobachtung leer.</p>}
             <div class={`grid grid-cols-9 gap-1 ${record?.invalid ? 'opacity-50' : ''}`} role="group" aria-label="Lagerinventar">
               {slots.map((slot, index) => <InventorySlot key={index} index={index} slot={slot} chosen={selectedSlot.value === index}
-                onSelect={() => { selectedSlot.value = selectedSlot.value === index ? null : index }} />)}
+                onSelect={() => { selectedSlot.value = selectedSlot.value === index ? null : index; amount.value = slot?.count ?? 1 }} />)}
             </div>
             {slot && <div class="text-sm" aria-label="Lageritem">
               <p class="font-semibold">{slot.customName ?? shortName(slot.name)} ×{slot.count}</p>
               {slot.customName && <p>{shortName(slot.name)}</p>}
               {slot.maxDurability && <p>Haltbarkeit {slot.maxDurability - (slot.damage ?? 0)}/{slot.maxDurability}</p>}
               {slot.details?.map((line, i) => <p key={i}>{line}</p>)}
+              <div class="flex items-end gap-2 mt-2">
+                <label class="form-control">Menge
+                  <input type="number" class="input input-sm w-24" aria-label="Menge holen" min={1} max={slot.count} step={1}
+                    value={amount.value} onInput={event => { amount.value = Number(event.currentTarget.value) }} />
+                </label>
+                <button type="button" class="btn btn-primary btn-sm" disabled={!canRun || !entry.supported || record?.invalid || !validAmount || !enoughSpace}
+                  onClick={fetchSlot}>Holen</button>
+              </div>
+              {!enoughSpace && <p class="text-warning" role="status">Nicht genug Platz im Bot-Inventar.</p>}
+              <p class="text-xs text-base-content/70 mt-1">Der Bot prüft den Platz vor dem Start und an der Truhe. Danach kehrt er mit den Items zurück.</p>
             </div>}
           </>}
           {entry.kind === 'ender_chest' && <p class="text-sm text-base-content/70">Persönlicher Inhalt des Bots; Endertruhen werden nicht inspiziert.</p>}

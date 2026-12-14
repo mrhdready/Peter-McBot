@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/preact'
 import { spawnedSnapshot } from '../fixtures'
-import { resetInventory } from '../inventory/inventory-store'
+import { inventory, resetInventory } from '../inventory/inventory-store'
 import { features, snapshot } from '../store'
 import { MapTab } from './map-tab'
 import { selectedStorage, StoragePanel } from './storage-panel'
@@ -19,7 +19,7 @@ beforeEach(() => {
     { position: point, kind: 'chest', supported: true, record: record(64) },
     { position: { ...point, y: 66 }, kind: 'barrel', supported: true, record: null }
   ], error: null }
-  fetch = vi.fn(async (url: string) => url.startsWith('/api/storage?') ? reply(contents) : reply({}))
+  fetch = vi.fn(async (url: string) => url.startsWith('/api/storage?') ? reply({ ...contents, stackSizes: { 'minecraft:iron_pickaxe': 1 } }) : reply({}))
   vi.stubGlobal('fetch', fetch)
   snapshot.value = { ...spawnedSnapshot, storageRevision: 1 }
   features.value = { archive: true, nav: true, places: false, skin: false, storage: true }
@@ -71,4 +71,47 @@ test('ungültige Inhalte und Fehler bleiben offline lesbar; neue Revision lädt 
   snapshot.value = { ...spawnedSnapshot, storageRevision: 2 }
   await screen.findByText('Bei der letzten Beobachtung leer.')
   expect(screen.queryByText(/Stand ungültig/)).toBeNull()
+})
+
+test('Holen sendet nur den gewählten Slot und die Teilmenge mit sichtbarer Itemidentität', async () => {
+  contents.entries[0].record!.slots[0] = { ...slot, name: 'minecraft:stone', count: 32 }
+  render(<StoragePanel />)
+  fireEvent.click(await screen.findByRole('button', { name: /Slot 1: stone/ }))
+  const amount = screen.getByRole('spinbutton', { name: 'Menge holen' }) as HTMLInputElement
+  expect(amount.value).toBe('32')
+  expect(amount.min).toBe('1'); expect(amount.max).toBe('32')
+  fireEvent.input(amount, { target: { value: '7' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Holen' }))
+  await waitFor(() => expect(fetch.mock.calls.filter(([url]) => url === '/api/storage/fetch').map(([, init]) => JSON.parse(init.body))).toEqual([
+    { dimension: 0, position: point, slot: 0, count: 7, expected: { name: 'minecraft:stone', customName: slot.customName, details: slot.details } }
+  ]))
+  expect(posts()).toEqual([])
+})
+
+test('Holen zeigt Platzmangel vor dem Auftrag und sperrt ungültige Mengen', async () => {
+  inventory.value = { revision: 1, known: true, selected: 0, items: [], slots: Array(36).fill({ name: 'minecraft:dirt', count: 64 }) }
+  render(<StoragePanel />)
+  fireEvent.click(await screen.findByRole('button', { name: /Slot 1: iron_pickaxe/ }))
+  expect(screen.getByText('Nicht genug Platz im Bot-Inventar.')).toBeTruthy()
+  const button = screen.getByRole('button', { name: 'Holen' }) as HTMLButtonElement
+  expect(button.disabled).toBe(true)
+  inventory.value = { ...inventory.value!, slots: Array(36).fill(null) }
+  await waitFor(() => expect(button.disabled).toBe(false))
+  for (const value of ['0', '2', '1.5', '']) {
+    fireEvent.input(screen.getByRole('spinbutton', { name: 'Menge holen' }), { target: { value } })
+    expect(button.disabled).toBe(true)
+  }
+  expect(fetch.mock.calls.some(([url]) => url === '/api/storage/fetch')).toBe(false)
+})
+
+test('ungültiger Lagerstand sperrt Holen; ein laufender Holauftrag zeigt Abbrechen und Ergebnis', async () => {
+  contents.entries[0].record!.invalid = true
+  render(<StoragePanel />)
+  fireEvent.click(await screen.findByRole('button', { name: /Slot 1: iron_pickaxe/ }))
+  expect((screen.getByRole('button', { name: 'Holen' }) as HTMLButtonElement).disabled).toBe(true)
+  snapshot.value = { ...spawnedSnapshot, inspection: { busy: true, activity: 'Items geholt; Rückkehr läuft …', result: null } }
+  fireEvent.click(await screen.findByRole('button', { name: 'Abbrechen' }))
+  await waitFor(() => expect(fetch.mock.calls.some(([url]) => url === '/api/stop_navigation')).toBe(true))
+  snapshot.value = { ...spawnedSnapshot, inspection: { busy: false, activity: '', result: { status: 'failed', reason: 'navigation_failed', message: 'Items geholt, Rückkehr gescheitert.' } } }
+  await screen.findByText('Items geholt, Rückkehr gescheitert.')
 })

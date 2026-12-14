@@ -2,7 +2,7 @@ import { blockKey, inspectable, storageKind } from './storage-blocks.js'
 import { createServer, type ServerResponse } from 'node:http'
 import type { BotController, Command } from './bot.js'
 import { itemFilter } from './item-collection.js'
-import { slotView } from './inventory.js'
+import { slotView, stackSize } from './inventory.js'
 import { POI_KINDS, RESOURCE_GROUPS, WorldError, dimensionId } from './world.js'
 import { CoarsePlanner } from './coarse-planner.js'
 import { EYE_HEIGHT } from './pathfinder.js'
@@ -281,9 +281,10 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
           const kind = storageKind(live ?? block ?? record?.kind) ?? 'storage'
           return [{ position, kind, supported: kind === 'storage' || inspectable(kind), record }]
         })
-        reply(200, { dimension, x, z, revision: storage.revision, entries, error: storage.error })
+        const stackSizes = Object.fromEntries(records.flatMap(r => r.slots?.flatMap(s => s ? [[s.name, stackSize(s.name)]] : []) ?? []))
+        reply(200, { dimension, x, z, revision: storage.revision, entries, stackSizes, error: storage.error })
       })().catch(() => reply(500, { error: 'Lagerinhalt konnte nicht geladen werden.' }))
-    } else if (request.method === 'POST' && request.url === '/api/storage/inspect') {
+    } else if (request.method === 'POST' && ['/api/storage/inspect', '/api/storage/fetch'].includes(request.url || '')) {
       if (request.headers.origin && request.headers.origin !== `http://${request.headers.host}` && request.headers.origin !== `https://${request.headers.host}`) return reply(403, { error: 'Foreign origin rejected' })
       if (request.headers['content-type'] !== 'application/json') return reply(415, { error: 'Use application/json' })
       const limit = 32768
@@ -298,9 +299,13 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
         if (rejected) return
         let body: Record<string, unknown>
         try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { return reply(400, { error: 'Invalid JSON' }) }
-        if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).sort().join(',') !== 'dimension,positions') return reply(400, { error: 'Provide dimension and positions only' })
+        const fetchSlot = request.url === '/api/storage/fetch'
+        const keys = fetchSlot ? 'count,dimension,expected,position,slot' : 'dimension,positions'
+        if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).sort().join(',') !== keys) return reply(400, { error: `Provide ${keys} only` })
         try {
-          void bot.inspection.start(body.dimension, body.positions).catch(error => console.error('Inspection:', error))
+          const work = fetchSlot ? bot.inspection.fetch(body.dimension, body.position, body.slot, body.count, body.expected)
+            : bot.inspection.start(body.dimension, body.positions)
+          void work.catch(error => console.error('Storage job:', error))
           reply(202, bot.inspection.status()); broadcast()
         } catch (error) { reply(error instanceof WorldError ? error.status : 500, { error: error instanceof WorldError ? error.message : 'Inspection failed' }) }
       })

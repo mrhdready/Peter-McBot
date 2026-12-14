@@ -392,3 +392,44 @@ test('storage HTTP exposes all heights and saved slots offline; inspect validate
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(bot.inspection.status().result.status, 'done')
 })
+
+test('targeted fetch HTTP validates slot identity and reports capacity failures without movement', async t => {
+  const { StorageStore } = require('../dist/storage.js')
+  const { mkdtemp, rm } = require('node:fs/promises')
+  const path = require('node:path')
+  const os = require('node:os')
+  const root = await mkdtemp(path.join(os.tmpdir(), 'mc-storage-fetch-web-'))
+  const bot = new BotController(readConfig({ BEDROCK_HOST: 'localhost' }), () => { throw new Error('test factory') })
+  bot.storage = new StorageStore(root, 'server', 'world')
+  const position = { x: 1, y: 64, z: 2 }
+  const slots = Array(27).fill(null); slots[4] = { name: 'minecraft:stone', count: 32 }
+  await bot.storage.observe(0, [position], 'chest', slots, 1000)
+  const web = createWebServer(bot)
+  t.after(async () => { bot.stop(); web.close(); await rm(root, { recursive: true, force: true }) })
+  web.server.listen(0, '127.0.0.1'); await once(web.server, 'listening')
+  const base = `http://127.0.0.1:${web.server.address().port}`
+  const body = { dimension: 0, position, slot: 4, count: 8, expected: { name: 'minecraft:stone' } }
+  const post = (body, headers = { 'Content-Type': 'application/json' }) => fetch(base + '/api/storage/fetch', { method: 'POST', headers, body: JSON.stringify(body) })
+  assert.equal((await post(body, {})).status, 415)
+  assert.equal((await post(body, { 'Content-Type': 'application/json', Origin: 'https://foreign.invalid' })).status, 403)
+  for (const invalid of [null, [], { ...body, extra: true }, { ...body, count: 0 }, { ...body, count: 1.5 }, { ...body, count: null },
+    { ...body, slot: 54 }, { ...body, position: null }, { ...body, dimension: 3 }, { ...body, expected: null },
+    { ...body, expected: { name: 'minecraft:stone', damage: 1 } }, { ...body, expected: { name: 'minecraft:stone', details: [4] } }]) {
+    assert.equal((await post(invalid)).status, 400)
+  }
+  assert.equal((await post(body)).status, 409)
+  bot.state.status = 'spawned'; bot.state.dimension = 0; bot.state.position = { x: 1.5, y: 65.62, z: 2.5 }
+  bot.state.inventory.setRegistry([{ name: 'minecraft:dirt', runtime_id: 1 }])
+  bot.state.inventory.setContent(Array(36).fill({ network_id: 1, count: 64, has_stack_id: true, stack_id: 1 }))
+  let movement = 0; let opened = 0
+  bot.enqueue = () => { movement++; return true }
+  bot.useChest = async () => { opened++; return { opened: false, size: 0, moved: 0, stop: 'not_opened' } }
+  assert.equal((await post({ ...body, dimension: 1 })).status, 409)
+  assert.equal((await post(body)).status, 202)
+  await new Promise(resolve => setImmediate(resolve))
+  const result = (await fetch(base + '/api/status').then(r => r.json())).inspection.result
+  assert.equal(result.reason, 'inventory_full'); assert.equal(result.data.moved, 0)
+  assert.equal(movement, 0); assert.equal(opened, 0)
+  const contents = await fetch(base + '/api/storage?dimension=0&x=1&z=2').then(r => r.json())
+  assert.equal(contents.stackSizes['minecraft:stone'], 64)
+})

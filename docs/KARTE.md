@@ -71,6 +71,18 @@ Unbekannter Inhalt, beobachteter Leerstand, ungültiger Stand und fehlgeschlagen
 
 `GET /api/storage?dimension=0&x=10&z=20` liefert alle Lagerhöhen mit ihren gespeicherten Beobachtungen. `POST /api/storage/inspect` erwartet `{ "dimension": 0, "positions": [{ "x": 10, "y": 64, "z": 20 }] }` und startet den Auftrag mit HTTP 202. Status und Ergebnis stehen in `inspection`, Änderungen in `storageRevision` im Status/SSE; `storage_changed` ist das typisierte Änderungsereignis. Alte POI-Archive werden beim erneuten Laden der jeweiligen Chunks um zuvor unterdrückte Nachbarlager ergänzt.
 
+### Ausgewählten Slot holen
+
+Ein belegter Slot bietet „Holen“ und eine Menge von 1 bis zum zuletzt bekannten Bestand; vorbelegt ist der gesamte Stapel. Der Bot holt ausschließlich aus diesem Slot dieses Lagers. Er prüft vor dem Loslaufen den gespeicherten Stand und ausreichend Inventarplatz, läuft zum Lager und prüft beim Öffnen erneut Slot, verfügbare Menge und Platz. Die Oberfläche zeigt erkennbaren Platzmangel bereits vor dem Auftrag. Passende Teilstapel zählen mit; beim tatsächlichen Zusammenlegen müssen auch die vollständigen Live-Metadaten übereinstimmen.
+
+Item-Typ, eigener Name und gespeicherte Beschreibungstexte samt Verzauberungsangaben müssen zur Auswahl passen. Haltbarkeit darf abweichen; geänderte Mengen sind erlaubt, solange die bestellte Menge vorhanden bleibt. Der Cache enthält keine vollständigen NBT-Daten: Unterschiede etwa bei Trankvarianten oder Buchinhalten erkennt dieser Vergleich nicht zuverlässig. Ein geändertes Lagerformat oder eine geänderte Doppeltruhenpaarung führt zum Abbruch. Es gibt keine Ersatzsuche in anderen Slots oder Lagern. Das gemeinsame Truhenfenster speichert anschließend den neu beobachteten Stand.
+
+Nach erfolgreicher Entnahme kehrt der Bot zur Ausgangsspalte auf der ursprünglichen Standhöhe zurück. Die Items bleiben im Bot-Inventar. Ein fehlgeschlagener Rückweg wird ausdrücklich von einer gescheiterten Entnahme unterschieden. Stopp beendet auch den Rückweg und löst keine weitere Bewegung aus. Bereits vom Server bestätigte Transfers bleiben bestehen; insbesondere können Serverfehler oder Änderungen während mehrerer Transferanfragen zu einer gemeldeten Teilentnahme führen.
+
+`POST /api/storage/fetch` erwartet `{ "dimension": 0, "position": { "x": 10, "y": 64, "z": 20 }, "slot": 0, "count": 8, "expected": { "name": "minecraft:stone" } }`. `expected` enthält optional `customName` und `details` aus der ausgewählten Anzeige; Slotindizes beginnen bei 0. Der Auftrag nutzt den Scheduler als `get`, mit Status und strukturiertem Ergebnis in `inspection`. Ergebnisdaten enthalten `moved`, `requested` und `returned`. Inspektion und Holen teilen ihren exklusiven Lagerzugriff und dieselben Abbruchpfade.
+
+Prüfstand vom 14.12.2026: TypeScript-Prüfung, Web-/Viewer-Build, vollständige Node- und UI-Suite sowie ein zusätzlicher Transfer-Integrationstest waren erfolgreich. Der Nutzer hat anschließend den normalen Ablauf am Minecraft-Server bestätigt: verschiedene Items und Blöcke aus Kisten holen und zurücklegen sowie zur Kiste laufen und zurückkehren. Diese Rückmeldung belegt keine separate Live-Prüfung der Fehler- und Abbruchfälle.
+
 ### Inhaltsbasierte Lagerauswahl
 
 `put`, Farmer, Holzfäller, Schäfer und Züchter wählen Ablageziele pro Itemtyp: vorhandener gleicher Itemtyp mit Platz, bekannter Leerstand, unbekannter Inhalt und zuletzt sonstiger Inhalt mit Platz. Mischlager mit dem gewünschten Itemtyp zählen als passende Ziele. Bei gleicher Eignung entscheidet die Entfernung. Mehrere Itemtypen können auf verschiedene Behälter verteilt werden; Job-Reserven bleiben im Inventar. Vorhandene Lagerbestände werden nicht umsortiert. Vollständig geleerte Behälter haben keine dauerhafte Zweckbindung.

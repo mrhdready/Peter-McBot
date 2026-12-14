@@ -836,7 +836,8 @@ test('inspect reads stacked chests without transfers; put/get persist confirmed 
   const positions = [lower, upper].map(({ x, y, z }) => ({ x, y, z }))
   const inspect = bot.inspection.start(0, positions)
   assert.equal(bot.jobs.snapshot().active, 'inspect')
-  await ticks(1)
+  await ticks(10, () => bot.state.inventory.window !== null)
+  assert.ok(bot.state.inventory.window, 'server opened the chest before the slot update')
   // Another player's server update arrives while the container is open.
   client.emit('inventory_slot', { window_id: 2, slot: 0, item: packetItem(slotItem(3, 6, 55)) })
   client.emit('inventory_slot', { window_id: 99, slot: 0, item: packetItem(slotItem(3, 99, 55)) })
@@ -854,6 +855,37 @@ test('inspect reads stacked chests without transfers; put/get persist confirmed 
   bot.inventoryActions.execute('get', 'dirt', 2)
   await ticks(200, () => !bot.inventoryActions.status().busy)
   assert.equal((await bot.storage.list(0)).find(r => r.blocks[0].y === 73).slots[1].count, 10)
+})
+
+test('targeted fetch uses confirmed stack requests for only the selected slot and saves the observed remainder', async t => {
+  const { StorageStore } = require('../dist/storage.js')
+  const chest = chestAt(1, 0, 27, { 0: slotItem(3, 20, 50), 5: slotItem(3, 8, 51) })
+  const { bot, ticks, requests } = chestSetup(t, [chest], { 0: slotItem(3, 60, 1) })
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-storage-targeted-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  bot.storage = new StorageStore(root, 'server', 'world')
+  bot.state.blockNameAt = () => 'minecraft:chest'
+  const position = { x: chest.x, y: chest.y, z: chest.z }
+  await bot.storage.observe(0, [position], 'chest', chest.slots.map(s => s ? { name: 'minecraft:dirt', count: s.count } : null))
+  const walks = []
+  bot.enqueue = command => {
+    assert.equal(command.origin.job.id, 'inspect')
+    walks.push(command)
+    queueMicrotask(() => bot.inspection.navigationEnded(command.origin.job.token, 'arrived'))
+    return true
+  }
+  const work = bot.inspection.fetch(0, position, 5, 6, { name: 'minecraft:dirt' })
+  await ticks(200, () => !bot.inspection.status().busy)
+  const result = await work
+  assert.equal(result.status, 'done')
+  assert.deepEqual(result.data, { moved: 6, requested: 6, returned: true })
+  assert.deepEqual(requests.map(a => [a.source.slot_type.container_id, a.source.slot, a.destination.slot, a.count]),
+    [['container', 5, 0, 4], ['container', 5, 1, 2]])
+  const record = (await bot.storage.list(0))[0]
+  assert.equal(record.slots[0].count, 20)
+  assert.equal(record.slots[5].count, 2)
+  assert.equal(bot.state.inventory.items()[0].count, 66)
+  assert.equal(walks.length, 1, 'only the return is needed for a nearby chest')
 })
 
 test('inspection skips unavailable chests, deduplicates true double chests and preserves memory on cancellation', async t => {
