@@ -1,3 +1,4 @@
+import { authFetch as fetch } from './access'
 import type { WorldPoi } from './map/controller'
 // Navigation target, route preview and saved places, shared by the map and the "Karte" tab.
 // Taken over from src/ui/app.js, where the target lived in the #target-x/#target-z inputs.

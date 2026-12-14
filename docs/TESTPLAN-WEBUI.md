@@ -1,6 +1,6 @@
 # Testplan: Aktuelle Weboberfläche
 
-Stand: 13.12.2026, anhand von `ui/` und `src/web.ts` aktualisiert. Dieser Plan beschreibt manuelle Prüfungen; ausdrücklich vermerkte Live-Rückmeldungen bestätigen einzelne Abläufe, keine vollständige Abnahme. Er ersetzt den Testplan der früheren Inline-Oberfläche unter `src/ui/`.
+Stand: 14.12.2026, anhand von `ui/` und `src/web.ts` aktualisiert. Dieser Plan beschreibt manuelle Prüfungen; ausdrücklich vermerkte Live-Rückmeldungen bestätigen einzelne Abläufe, keine vollständige Abnahme. Er ersetzt den Testplan der früheren Inline-Oberfläche unter `src/ui/`.
 
 `pnpm test` baut Backend, Preact-UI und 3D-Viewer und führt danach `node:test` sowie Vitest mit happy-dom aus. Die UI-Tests prüfen Komponenten, Signals, Kartenlogik und Eingaben; sie ersetzen keine visuelle Prüfung oder WebGL-Abnahme im Browser.
 
@@ -78,7 +78,7 @@ Dekorative Kartenpins sind nicht per Tab fokussierbar. Gespeicherte Orte und Suc
 | 5.1 | Inventar öffnen | Hauptinventar und Hotbar als Raster; Mengen, gewählter Slot und Haltbarkeit soweit bekannt | |
 | 5.2 | Item wählen, Weglegen/Holen/Abwerfen | Holen und Weglegen ohne Dialog; Abwerfen mit Bestätigung; Fortschritt und bestätigte Mengen sichtbar, Stopp bricht ab | |
 | 5.3 | Ohne Mojang-Cache prüfen | Kürzel/Farben statt Item-Icons; übrige Inventarfunktionen nutzbar | |
-| 5.4 | „Mehr“ öffnen | Chat, Spieler, Skin, Hilfe und Version; Chat ist lesend, entfernte Spieler ohne erfundene Position | |
+| 5.4 | „Mehr“ öffnen | WebUI-Sperre, Chat, Spieler, Skin, Hilfe und Version; Chat ist lesend, entfernte Spieler ohne erfundene Position | |
 | 5.5 | Skin 64×64 oder 64×32, Classic/Slim hochladen | Vorschau; bei Verbindung Hinweis auf nächsten Login und „Jetzt neu verbinden“; 64×32 wird erweitert | |
 | 5.6 | Ungültige Skin-Datei; danach eigenen Skin löschen | Fehler erhält gespeicherten Skin; Löschen fragt nach und wirkt beim nächsten Login | |
 | 5.7 | 3D über „Ebenen“ wählen, Frei/Bot-Sicht/Inversion/🎯 prüfen | Lazy geladen; keine Minecraft-Bewegung durch Kamera; Inversion bleibt pro Browser erhalten | |
@@ -92,6 +92,20 @@ Dekorative Kartenpins sind nicht per Tab fokussierbar. Gespeicherte Orte und Suc
 | 5.15 | Bei offenem Menü Welt-/Sitzungswechsel oder deaktivierte Weltabdeckung auslösen | Veraltetes Menü und Rahmen verschwinden; keine Auswahl oder Navigation aus der alten Sitzung | |
 
 3D-Details und Live-Grenzen: [viewer.md](viewer.md). Der frühere Messmodus `/?measure=1` und `GET /api/map-performance` sind entfernt und gehören nicht zur aktuellen Abnahme.
+
+## 6. WebUI-Sperre
+
+Live-Rückmeldung vom 14.12.2026: Der Nutzer hat die WebUI-Sperre im Live-Betrieb getestet und als gut funktionierend bestätigt. Es liegen keine getrennten Ergebnisse je Fall vor; die folgende Liste bleibt für gezielte Wiederholungen offen. Automatisierte Regressionen stehen in `test/web-lock.test.cjs` und `ui/src/web-lock.test.tsx`; die Skin-Vorschau mit Seitentoken wird in `ui/src/more/more-tab.test.tsx` geprüft.
+
+| # | Schritt | Erwartung | Ergebnis |
+|---|---|---|---|
+| 6.1 | Unter „Mehr“ eine sechsstellige PIN zweimal eingeben und aktivieren; zweite Seite offen halten | Beide Seiten sperren sich; nur Karte und „Entsperren“ bleiben sichtbar | |
+| 6.2 | Karte mit verbundenem Bot prüfen; Maus, Touch und Tastatur versuchen | Bot exakt mittig, fester Zoom, aktuelle Dimension; keine Kartensteuerung, weiteren Markierungen oder Tooltips | |
+| 6.3 | Bot-Verbindung trennen bzw. ohne gültige Position prüfen | Alte Kartendaten und Bot verschwinden, Fläche transparent; Entsperrung bleibt erreichbar | |
+| 6.4 | Seite per PIN entsperren, dann neu laden und einen weiteren Tab öffnen | Nur die freigegebene Seite ist bedienbar; Reload und neuer Tab sind gesperrt | |
+| 6.5 | Fünf falsche PINs eingeben, neu laden und erneut versuchen | Weitere Versuche derselben direkten Client-IP sind für 30 Sekunden gesperrt | |
+| 6.6 | Ohne Freigabe private API, SSE und 3D-Verbindung versuchen; Bot-Prozess neu starten | Private Zugriffe abgewiesen; Sperre bleibt nach Neustart aktiv, alte Tokens sind ungültig | |
+| 6.7 | Auf freigegebener Seite Sperre mit falscher, danach richtiger PIN deaktivieren | Falsche PIN erhält die Sperre; richtige PIN setzt PIN und Schutz global zurück | |
 
 ## Rückmeldung
 

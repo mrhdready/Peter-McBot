@@ -1,4 +1,4 @@
-import type { Server as HttpServer } from 'node:http'
+import type { IncomingMessage, Server as HttpServer } from 'node:http'
 import { Server } from 'socket.io'
 import { Worker } from 'node:worker_threads'
 import path from 'node:path'
@@ -84,12 +84,12 @@ export function viewerItems (world: WorldState) {
 
 /** Independent viewer feed: subscriptions never request chunks or control the bot. */
 export function createViewerStream (server: HttpServer, world: WorldState, assets: () => AssetFiles = bundledAssetFiles,
-  self: () => ViewerSelf = () => ({ name: '', sleeping: false })) {
+  self: () => ViewerSelf = () => ({ name: '', sleeping: false }), authorized: (request: IncomingMessage) => boolean = () => true) {
   const io = new Server(server, {
     path: '/api/viewer/socket', serveClient: false, maxHttpBufferSize: 1024,
     allowRequest: (request, accept) => {
       const origin = request.headers.origin
-      accept(null, !origin || origin === 'http://' + request.headers.host || origin === 'https://' + request.headers.host)
+      accept(null, authorized(request) && (!origin || origin === 'http://' + request.headers.host || origin === 'https://' + request.headers.host))
     }
   })
   let worker: Worker | null = null
@@ -122,6 +122,7 @@ export function createViewerStream (server: HttpServer, world: WorldState, asset
     worker.postMessage({ id, version: world.blockVersion, assets: assets(), x: column.x, z: column.z, sections })
   })
   io.on('connection', socket => {
+    if (!authorized(socket.request)) { socket.disconnect(true); return }
     if (io.engine.clientsCount > 4) { socket.disconnect(true); return }
     const sent = new Map<string, string>()
     let session = -1
@@ -130,6 +131,7 @@ export function createViewerStream (server: HttpServer, world: WorldState, asset
     let ackTimer: ReturnType<typeof setTimeout> | null = null
     let closed = false
     const send = async () => {
+      if (!authorized(socket.request)) { socket.disconnect(true); return }
       if (busy || closed) return
       busy = true
       try {
@@ -158,7 +160,7 @@ export function createViewerStream (server: HttpServer, world: WorldState, asset
         const columns = [...world.chunks.entries()].sort(([, a], [, b]) => !p ? 0 :
           (a.x * 16 - p.x) ** 2 + (a.z * 16 - p.z) ** 2 - (b.x * 16 - p.x) ** 2 - (b.z * 16 - p.z) ** 2)
         for (const [key, column] of columns) {
-          const cancelled = () => closed || generation !== world.worldSession || world.chunks.get(key) !== column
+          const cancelled = () => closed || !authorized(socket.request) || generation !== world.worldSession || world.chunks.get(key) !== column
           let entry = cache.get(column)
           if (!entry || entry.sections.length !== column.sections.size || entry.sections.some(([y, section]) => column.sections.get(y) !== section)) {
             const sections = [...column.sections]

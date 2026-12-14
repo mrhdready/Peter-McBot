@@ -1,6 +1,6 @@
 # Architektur und Schnittstellen
 
-Stand: 13.12.2026 (mit aktuellem Code abgeglichen; keine neue Test- oder Live-Abnahme).
+Stand: 14.12.2026 (WebUI-Sperre ergänzt; erfolgreicher Live-Test dieser Funktion vom Nutzer bestätigt).
 
 ## Module
 
@@ -45,6 +45,16 @@ Der 3D-Viewer verwendet dieselben Ziel-, Vorschau-, Orts- und Suchzustände wie 
 
 ## HTTP-API
 
+`web-lock.ts` verwaltet die globale WebUI-Sperre. Bei aktiver Sperre benötigen private `/api/`-Routen und der Bot-Skin eine gültige Seitenfreigabe; sonst antworten sie mit HTTP 401. Die UI sendet das Token als `Authorization: Bearer <token>`; SSE, 3D-Socket und Skin-Bilder übergeben es als Queryparameter `access`. `viewer-stream.ts` prüft die Freigabe beim Verbindungsaufbau und während des Sendens. Aktivieren entwertet bisherige Tokens, schließt private Streams und beendet nicht mehr berechtigte HTTP-Antworten. Bot-Aufträge werden dadurch nicht gestoppt.
+
+- `GET /api/lock`: öffentlicher Sperrstatus `{enabled, authorized, error}`; `authorized` berücksichtigt das mitgesendete Token.
+- `POST /api/lock/enable`: `{pin, confirmation}`, genau sechs Ziffern mit identischer Bestätigung; aktiviert die Sperre und speichert Salt und scrypt-Hash atomar.
+- `POST /api/lock/unlock`: `{pin}`; liefert ein zufälliges Freigabetoken. Tokens überstehen keinen Server-Neustart und werden im Browser nicht gespeichert. Nach fünf falschen Eingaben gilt pro direkter Client-IP eine Wartezeit von 30 Sekunden, auch über einen Seiten-Reload hinweg.
+- `POST /api/lock/disable`: gültiges Freigabetoken und erneut `{pin}`; entfernt den Schutz global und setzt die gespeicherte PIN zurück. Fehlgeschlagene Schreibvorgänge erhalten den vorherigen Zustand; unlesbare Sperrdateien bleiben gesperrt.
+- `GET /api/lock/map?aspect=1`: öffentliches, serverseitig bestimmtes Oberflächenraster um den Bot, ausschließlich Gelände und Bot-Position. Der Client kann das Seitenverhältnis, aber keine Koordinaten oder Zoomstufe vorgeben. Ohne gespawnten Bot mit gültiger Position oder bei einem Weltsitzungswechsel liefert die Route `{map: null}`. Private Kartenrouten bleiben gesperrt.
+
+Ohne aktivierte Sperre bleibt die bisherige Bedienung ohne Anmeldung erhalten. Statische UI-/Viewer-Assets und `/healthz` bleiben öffentlich. Bedienung und manueller PIN-Reset: [README](../README.md).
+
 - `GET /healthz`: Zustand des Webprozesses, kein Nachweis einer Minecraft-Verbindung.
 - `GET /api/events?since=N&limit=&wait=&bootId=`: Ereignisse des Bots aus dem Ringpuffer (500 Einträge, nur im Speicher). Die Antwort ist `{events, next, dropped, bootId, reset?}`.
   - Jedes Ereignis ist flach aufgebaut, `{seq, time, type, …}`. Die Typen stehen in `GEHIRN.md`, M2.
@@ -52,7 +62,7 @@ Der 3D-Viewer verwendet dieselben Ziel-, Vorschau-, Orts- und Suchzustände wie 
   - `dropped` zählt die Ereignisse, die schon aus dem Puffer gefallen sind.
   - Eine `bootId` eines früheren Prozesses liefert alles ab dem Anfang mit `reset: true`.
   - `wait` (0–25 s) hält die Antwort offen, bis ein Ereignis kommt. Es warten höchstens 10 Clients gleichzeitig (sonst HTTP 429).
-  - Wie `/api/chat` ohne Authentifizierung, nur für ein vertrauenswürdiges Netz.
+  - Wie `/api/chat` bei aktiver WebUI-Sperre nur mit gültigem Freigabetoken; weiterhin nur für ein vertrauenswürdiges Netz.
 - `GET /api/status`, `GET /api/stream`: Snapshot beziehungsweise SSE mit Position, Navigation, Abdeckung und `players: [{id, name, x, y, z}]` (andere Spieler in Reichweite) und `roster: [{name, position}]` (alle Spieler auf dem Server außer dem Bot; `position` ist `null` außerhalb der Reichweite).
 - `GET /api/chat`: `{revision, lines: [{at, kind, name, text}]}` mit den letzten 100 Chatzeilen, älteste zuerst. `kind` ist `chat` (öffentlich), `whisper` (an den Bot), `bot` (eigene Antworten auf Chat-Befehle) oder `event` (Verbunden/Verbindung getrennt). §-Formatcodes sind entfernt. Der Verlauf liegt nur im Speicher. Jede neue Zeile erhöht `chatRevision` im SSE-Status, die Oberfläche lädt die Liste dann neu. Schreiben aus der Oberfläche ist nicht vorgesehen.
 - `GET /api/inventory`: `{revision, known, items: [{name, count}], selected, slots}`. `items` enthält die Summen je Item in Hotbar und Hauptinventar (ohne Rüstung und Zweithand), größte zuerst. `slots` enthält 36 Einträge in Protokollreihenfolge (Hotbar 0–8), jeweils `null` oder `{name, count, damage?, maxDurability?}`. `selected` ist der gewählte Hotbar-Slot. `known` ist `false`, bis der Server das Inventar nach dem Spawn gesendet hat. Nur im Speicher; Änderungen erhöhen `inventoryRevision` im SSE-Status.
@@ -116,4 +126,4 @@ POST-Aufrufe benötigen `Content-Type: application/json`; fremde Browser-Origin-
 
 ## Lokale Dateien
 
-`data/` enthält lokale Identitäts-/Vertrauensdaten, bewusst erzeugte Testberichte, persistierte Oberflächen unter `data/maps/` und gespeicherte Orte samt Navigationsverlauf unter `data/places/` (eine Datei je Server und `MAP_WORLD_ID`) sowie den eigenen Skin in `data/skin.json` (serverunabhängig). Navigationswissen liegt im Kartenarchiv unter `<dimension>/nav/`; persistente Berufseinstellungen liegen unter `data/farms/`, `data/lumberjacks/`, `data/breeders/` und `data/sleep/`. Der Holzfäller speichert dort auch seinen Erdturm zur späteren Wiederherstellung; Mojang-Assets liegen unter `data/viewer-assets/`. Vollständige Chunks bleiben im Arbeitsspeicher; historische Oberflächenkacheln werden niemals als Navigationsgelände verwendet; das getrennte Navigationsarchiv liefert Grobpfade für live geplante Abschnitte. Serveradresse, `MAP_WORLD_ID` und Dimension trennen die Archive; beim Weltreset muss der Kartenschlüssel geändert werden. Weder Laufzeitdateien noch generierte Deployment-Pakete werden versioniert. Ausgefüllte Konfigurationen bleiben lokal; nur ihre `.example`-Dateien gehören ins Repository.
+`data/` enthält lokale Identitäts-/Vertrauensdaten, bewusst erzeugte Testberichte, persistierte Oberflächen unter `data/maps/` und gespeicherte Orte samt Navigationsverlauf unter `data/places/` (eine Datei je Server und `MAP_WORLD_ID`) sowie den eigenen Skin in `data/skin.json` und die globale PIN-Konfiguration in `data/web-lock.json` (beide serverunabhängig). Navigationswissen liegt im Kartenarchiv unter `<dimension>/nav/`; persistente Berufseinstellungen liegen unter `data/farms/`, `data/lumberjacks/`, `data/breeders/` und `data/sleep/`. Der Holzfäller speichert dort auch seinen Erdturm zur späteren Wiederherstellung; Mojang-Assets liegen unter `data/viewer-assets/`. Vollständige Chunks bleiben im Arbeitsspeicher; historische Oberflächenkacheln werden niemals als Navigationsgelände verwendet; das getrennte Navigationsarchiv liefert Grobpfade für live geplante Abschnitte. Serveradresse, `MAP_WORLD_ID` und Dimension trennen die Archive; beim Weltreset muss der Kartenschlüssel geändert werden. Weder Laufzeitdateien noch generierte Deployment-Pakete werden versioniert. Ausgefüllte Konfigurationen bleiben lokal; nur ihre `.example`-Dateien gehören ins Repository.

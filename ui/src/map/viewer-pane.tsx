@@ -1,3 +1,4 @@
+import { accessToken } from '../access'
 // The 3D viewer (src/ui/viewer.js, bundled to /viewer/index.js) as a map mode, loaded only when chosen.
 import { useSignal } from '@preact/signals'
 import { useEffect, useRef } from 'preact/hooks'
@@ -44,7 +45,7 @@ export interface BotViewer {
   setMenuOpen (open: boolean): void
 }
 type CreateViewer = (container: HTMLElement, report: (text: string, failed?: boolean) => void, signal: AbortSignal, playerLabel: (name: string) => string,
-  callbacks: { pick: (pick: ViewerPick | null) => void, notice: (text: string) => void }) => Promise<BotViewer>
+  callbacks: { pick: (pick: ViewerPick | null) => void, notice: (text: string) => void }, access?: string | null) => Promise<BotViewer>
 declare global { interface Window { createBotViewer?: CreateViewer } }
 
 let bundle: Promise<void> | null = null
@@ -103,7 +104,7 @@ export function ViewerPane ({ mode, invertX, invertY, data = null, ready, failed
         const created = await window.createBotViewer(box.current!, report, abort.signal, playerAnimal, {
           pick: pick => { if (!abort.signal.aborted) { saving.value = false; notice.value = ''; picked.value = pick && current(pick) ? pick : null } },
           notice: text => { if (!abort.signal.aborted) notice.value = text }
-        })
+        }, accessToken())
         if (abort.signal.aborted) { created.dispose(); return }
         instance = viewer.current = created
         created.setMouseInversion(settings.current.invertX, settings.current.invertY)

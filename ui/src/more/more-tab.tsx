@@ -1,3 +1,5 @@
+import { PinSettings } from '../pin-settings'
+import { authFetch as fetch, accessUrl } from '../access'
 import { useSignal } from '@preact/signals'
 import type { ComponentChildren } from 'preact'
 import { useEffect, useLayoutEffect, useRef } from 'preact/hooks'
@@ -134,7 +136,7 @@ function Skin ({ state }: { state: Snapshot }) {
   return (
     <Card title="Skin">
       <div class="flex items-center gap-3">
-        {skin.saved && <img src={`/api/skin?h=${skin.saved}`} alt="Gespeicherter Skin" class="size-16 [image-rendering:pixelated] rounded bg-base-300" />}
+        {skin.saved && <img src={accessUrl(`/api/skin?h=${skin.saved}`)} alt="Gespeicherter Skin" class="size-16 [image-rendering:pixelated] rounded bg-base-300" />}
         <p class="text-sm">
           {skin.error
             ? `Skin-Datei fehlerhaft: ${skin.error}. Der Bot verbindet mit dem Standard-Skin.`
@@ -203,6 +205,7 @@ export function MoreTab ({ version }: { version: string }) {
   const state = snapshot.value
   return (
     <div class="p-3 space-y-3">
+      <PinSettings />
       <Chat revision={state?.chatRevision} />
       {state && <Players state={state} />}
       {state && features.value?.skin && <Skin state={state} />}

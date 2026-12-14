@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/preact'
+import { access, setAccessToken } from '../access'
 import { spawnedSnapshot } from '../fixtures'
 import { features, snapshot } from '../store'
 import { MoreTab, sortedRoster } from './more-tab'
@@ -28,7 +29,7 @@ beforeEach(() => {
     skin: { saved: 'abc', model: 'slim', active: null, error: null }
   }
 })
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); snapshot.value = null; features.value = null })
+afterEach(() => { cleanup(); setAccessToken(null); access.value = null; vi.unstubAllGlobals(); snapshot.value = null; features.value = null })
 
 test('zeigt den Chatverlauf und lädt bei neuer Revision nach', async () => {
   render(<MoreTab version="1.2.3" />)
@@ -72,4 +73,12 @@ test('der Standard-Skin kommt erst nach Rückfrage', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Löschen' }))
   await waitFor(() => expect(calls('/api/skin/delete')).toHaveLength(1))
   expect(await screen.findByText('Standard-Skin wiederhergestellt. Er gilt ab der nächsten Verbindung.')).toBeTruthy()
+})
+
+
+test('Skin-Vorschau nutzt nach PIN-Freigabe das Token der aktuellen Seite', () => {
+  setAccessToken('page-secret')
+  access.value = { enabled: true, authorized: true, error: null }
+  render(<MoreTab version="1" />)
+  expect(screen.getByAltText('Gespeicherter Skin').getAttribute('src')).toBe('/api/skin?h=abc&access=page-secret')
 })

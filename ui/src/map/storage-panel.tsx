@@ -1,3 +1,4 @@
+import { authFetch as fetch } from '../access'
 import { useSignal } from '@preact/signals'
 import { useEffect } from 'preact/hooks'
 import { command, message, post, type SlotView } from '../api'

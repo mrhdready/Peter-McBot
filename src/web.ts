@@ -1,5 +1,6 @@
+import { WebLock } from './web-lock.js'
 import { blockKey, inspectable, storageKind } from './storage-blocks.js'
-import { createServer, type ServerResponse } from 'node:http'
+import { createServer, type ServerResponse, type IncomingMessage } from 'node:http'
 import type { BotController, Command } from './bot.js'
 import { itemFilter } from './item-collection.js'
 import { slotView, stackSize } from './inventory.js'
@@ -41,9 +42,10 @@ function queryDimension (query: URLSearchParams) {
 }
 
 // Optional place store (POIs, navigation history); its revision rides along in SSE.
-export function createWebServer (bot: BotController, archive?: MapArchive, places?: PlaceStore, skins?: SkinStore, viewerAssets?: ViewerAssets, nav?: NavArchive) {
+export function createWebServer (bot: BotController, archive?: MapArchive, places?: PlaceStore, skins?: SkinStore, viewerAssets?: ViewerAssets, nav?: NavArchive, lock = new WebLock()) {
   const assetFiles = () => viewerAssets?.files() ?? bundledAssetFiles()
   const streams = new Set<ServerResponse>()
+  const privateResponses = new Map<ServerResponse, IncomingMessage>()
   let mapClients = 0
   // One coarse reach estimate at a time; it runs in short slices between ticks.
   let reaching = false
@@ -55,13 +57,102 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
       else response.write(data)
     }
   }
+  const lockChanged = () => {
+    for (const response of streams) {
+      response.write('event: lock\ndata: {}\n\n')
+      response.end()
+    }
+    streams.clear()
+    for (const [response, request] of privateResponses) if (!lock.authorized(request) && !response.writableEnded) response.destroy()
+  }
   const server = createServer((request, response) => {
     response.setHeader('X-Content-Type-Options', 'nosniff')
     response.setHeader('Cache-Control', 'no-store')
+    let protectedRequest = false
     const reply = (code: number, body: unknown) => {
+      if (protectedRequest && !lock.authorized(request)) { code = 401; body = { error: 'WebUI ist gesperrt.' } }
       if (response.destroyed || response.writableEnded) return
       response.writeHead(code, { 'Content-Type': 'application/json' })
       response.end(JSON.stringify(body))
+    }
+    const route = request.url?.split('?')[0] || '/'
+    if (route === '/api/lock' && request.method === 'GET') return reply(200, { enabled: lock.enabled, authorized: lock.authorized(request), error: lock.error })
+    if (['/api/lock/enable', '/api/lock/unlock', '/api/lock/disable'].includes(route) && request.method === 'POST') {
+      if (request.headers.origin && ![`http://${request.headers.host}`, `https://${request.headers.host}`].includes(request.headers.origin)) return reply(403, { error: 'Foreign origin rejected' })
+      if (request.headers['content-type'] !== 'application/json') return reply(415, { error: 'Use application/json' })
+      if (route !== '/api/lock/unlock' && !lock.authorized(request)) return reply(401, { error: 'WebUI ist gesperrt.' })
+      const chunks: Buffer[] = []; let bytes = 0
+      request.on('data', (chunk: Buffer) => {
+        bytes += chunk.length
+        if (bytes <= 256) chunks.push(chunk)
+        else { chunks.length = 0; reply(413, { error: 'Body exceeds 256 bytes' }) }
+      })
+      request.on('end', () => {
+        if (protectedRequest && !lock.authorized(request)) return reply(401, { error: 'WebUI ist gesperrt.' })
+        if (bytes > 256) return
+        void (async () => {
+          let body
+          try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { return reply(400, { error: 'Invalid JSON' }) }
+          if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).sort().join(',') !== (route === '/api/lock/enable' ? 'confirmation,pin' : 'pin')) return reply(400, { error: 'Ungültige PIN-Anfrage.' })
+          const ip = request.socket.remoteAddress || 'unknown'
+          if (route === '/api/lock/unlock') return reply(200, { token: await lock.unlock(body.pin, ip) })
+          if (!lock.authorized(request)) return reply(401, { error: 'WebUI ist gesperrt.' })
+          if (route === '/api/lock/enable') await lock.enable(body.pin, body.confirmation)
+          else await lock.disable(body.pin, ip)
+          lockChanged()
+          reply(200, { enabled: lock.enabled })
+        })().catch(error => reply(error instanceof WorldError ? error.status : 500, { error: error instanceof WorldError ? error.message : 'PIN-Anfrage fehlgeschlagen.' }))
+      })
+      request.on('error', () => reply(400, { error: 'Incomplete request' }))
+      return
+    }
+    if (route === '/api/lock/map' && request.method === 'GET') {
+      if (request.url!.length > 128) return reply(400, { error: 'Query is too long' })
+      const query = new URL(request.url!, 'http://localhost').searchParams
+      const aspect = Number(query.get('aspect') ?? 1)
+      if (!Number.isFinite(aspect) || aspect < 0.05 || aspect > 20 || [...query.keys()].some(key => key !== 'aspect')) return reply(400, { error: 'Invalid map aspect' })
+      const state = bot.state
+      const p = state.position
+      const dimension = dimensionId(state.dimension)
+      if (state.status !== 'spawned' || !p || ![p.x, p.y, p.z].every(Number.isFinite) || dimension === null) return reply(200, { map: null })
+      if (mapClients >= 4) return reply(429, { error: 'Too many map requests' })
+      mapClients++
+      const session = state.worldSession
+      const position = { x: p.x, z: p.z }
+      let width = aspect >= 1 ? Math.round(112 * aspect) : 112
+      let height = aspect >= 1 ? 112 : Math.round(112 / aspect)
+      const longer = Math.max(width, height)
+      if (longer > 448) { width = Math.max(1, Math.round(width * 448 / longer)); height = Math.max(1, Math.round(height * 448 / longer)) }
+      // Fractional origin keeps the bot exactly centred while cell coordinates remain integral.
+      const originX = p.x - width / 2; const originZ = p.z - height / 2
+      const x = Math.floor(originX); const z = Math.floor(originZ)
+      void (async () => {
+        const cells: unknown[] = Array((width + 1) * (height + 1)).fill(null)
+        for (let tz = Math.floor(z / 16); tz <= Math.floor((z + height) / 16); tz++) for (let tx = Math.floor(x / 16); tx <= Math.floor((x + width) / 16); tx++) {
+          if (response.destroyed) return
+          const observation = state.surfaceObservation(tx, tz, dimension)
+          const tile = archive ? await archive.tile(dimension, tx, tz, observation) : { cells: observation ?? Array(256).fill(null) }
+          if (session !== state.worldSession || state.status !== 'spawned' || !state.position || dimension !== dimensionId(state.dimension)) return reply(200, { map: null })
+          tile.cells.forEach((cell, index) => {
+            const dx = tx * 16 + index % 16 - x; const dz = tz * 16 + Math.floor(index / 16) - z
+            if (dx >= 0 && dz >= 0 && dx <= width && dz <= height) cells[dz * (width + 1) + dx] = cell
+          })
+        }
+        reply(200, { map: { x, z, width, height, originX, originZ, dimension, position, cells } })
+      })().catch(() => reply(500, { error: 'Karte konnte nicht geladen werden.' })).finally(() => { mapClients-- })
+      return
+    }
+    if (route.startsWith('/api/') || route === '/viewer/skin.png') {
+      if (!lock.authorized(request)) { request.resume(); return reply(401, { error: 'WebUI ist gesperrt.' }) }
+      protectedRequest = true
+      privateResponses.set(response, request)
+      response.once('close', () => privateResponses.delete(response))
+      // Stream URLs carry page-local tokens because EventSource cannot set an Authorization header.
+      if (route === '/api/stream') {
+        const token = new URL(request.url!, 'http://localhost').searchParams.get('access')
+        if (token) request.headers.authorization = 'Bearer ' + token
+        request.url = route
+      }
     }
     // Atlas and block states come from the Mojang cache when present, otherwise from the bundled 1.21.4 fallback.
     // Entity textures exist only in the Mojang cache; their names come from ENTITY_TEXTURES, never from the request.
@@ -296,6 +387,7 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
         else if (!rejected) chunks.push(chunk)
       })
       request.on('end', () => {
+        if (protectedRequest && !lock.authorized(request)) return reply(401, { error: 'WebUI ist gesperrt.' })
         if (rejected) return
         let body: Record<string, unknown>
         try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { return reply(400, { error: 'Invalid JSON' }) }
@@ -324,6 +416,7 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
         else if (!rejected) chunks.push(chunk)
       })
       request.on('end', () => {
+        if (protectedRequest && !lock.authorized(request)) return reply(401, { error: 'WebUI ist gesperrt.' })
         if (rejected) return
         let body: Record<string, unknown>
         try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { return reply(400, { error: 'Invalid JSON' }) }
@@ -386,6 +479,7 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
         else if (!rejected) chunks.push(chunk)
       })
       request.on('end', () => {
+        if (protectedRequest && !lock.authorized(request)) return reply(401, { error: 'WebUI ist gesperrt.' })
         if (rejected) return
         let body: Record<string, unknown>
         try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { return reply(400, { error: 'Invalid JSON' }) }
@@ -423,6 +517,7 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
         else if (!rejected) chunks.push(chunk)
       })
       request.on('end', () => {
+        if (protectedRequest && !lock.authorized(request)) return reply(401, { error: 'WebUI ist gesperrt.' })
         if (rejected) return
         let body: Record<string, unknown>
         try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { return reply(400, { error: 'Invalid JSON' }) }
@@ -442,6 +537,7 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
         else if (!rejected) chunks.push(chunk)
       })
       request.on('end', () => {
+        if (protectedRequest && !lock.authorized(request)) return reply(401, { error: 'WebUI ist gesperrt.' })
         if (rejected) return
         let body: Record<string, unknown>
         try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { return reply(400, { error: 'Invalid JSON' }) }
@@ -480,6 +576,7 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
         else if (!rejected) chunks.push(chunk)
       })
       request.on('end', () => {
+        if (protectedRequest && !lock.authorized(request)) return reply(401, { error: 'WebUI ist gesperrt.' })
         if (rejected) return
         let body: Record<string, unknown>
         try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { return reply(400, { error: 'Invalid JSON' }) }
@@ -505,6 +602,7 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
         const p = bot.state.position
         if (bot.state.status !== 'spawned' || !p) return reply(409, { error: 'Bot must be spawned before ' + (shepherding ? 'shearing' : cooking ? 'cooking' : collecting ? 'collecting' : 'farming') })
         const start = (anchor: { x: number; z: number; y?: number; label: string }) => {
+          if (!lock.authorized(request)) return reply(401, { error: 'WebUI ist gesperrt.' })
           const error = lumberjacking ? bot.lumberjack.start(anchor) : shepherding ? bot.shepherd.start(anchor) : cooking ? bot.cook.start(anchor) : collecting ? bot.collector.start(anchor, filter) : bot.farm.start(anchor, false)
           if (error) return reply(409, { error })
           broadcast(); reply(202, { [key]: job.status() })
@@ -533,6 +631,7 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
         else if (!rejected) chunks.push(chunk)
       })
       request.on('end', () => {
+        if (protectedRequest && !lock.authorized(request)) return reply(401, { error: 'WebUI ist gesperrt.' })
         if (rejected) return
         let body: { id: string; accept: boolean }
         try {
@@ -557,6 +656,7 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
           else if (!rejected) chunks.push(chunk)
         })
         request.on('end', () => {
+        if (protectedRequest && !lock.authorized(request)) return reply(401, { error: 'WebUI ist gesperrt.' })
           if (rejected) return
           try {
             const target = JSON.parse(Buffer.concat(chunks).toString('utf8'))
@@ -597,7 +697,7 @@ export function createWebServer (bot: BotController, archive?: MapArchive, place
     const skin = skins?.activeViewerSkin()
     return { name: bot.username ?? '', sleeping: bot.conditions?.selfSleeping === true, bed: bot.sleep?.status().bed ?? null,
       skin: skin ? { id: skin.id, slim: skin.slim } : null, held: bot.state.inventory?.held?.() ?? null, swings: bot.swings ?? 0 }
-  })
+  }, request => lock.authorized(request))
   return {
     server, broadcast,
     close: () => {

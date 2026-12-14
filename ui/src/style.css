@@ -3,3 +3,7 @@
 @plugin "daisyui" {
   themes: light --default, dark --prefersdark;
 }
+
+html.webui-locked, html.webui-locked body {
+  background: transparent !important;
+}

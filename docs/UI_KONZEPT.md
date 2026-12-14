@@ -1,6 +1,6 @@
 # UI-Konzept: Neuaufbau der Weboberfläche
 
-Stand: 13.12.2026 (Codeabgleich). Die Migration ist abgeschlossen: Preact-UI unter `/`, Build-Ausgabe `dist/web-ui/`, `/neu` leitet auf `/` um. Der Schrittplan dokumentiert die Umsetzung; offene Live-/Docker-Prüfungen werden dadurch nicht als bestanden gewertet.
+Stand: 14.12.2026 (WebUI-Sperre ergänzt; erfolgreicher Live-Test vom Nutzer bestätigt). Die Migration ist abgeschlossen: Preact-UI unter `/`, Build-Ausgabe `dist/web-ui/`, `/neu` leitet auf `/` um. Der Schrittplan dokumentiert die Umsetzung; offene Live-/Docker-Prüfungen werden dadurch nicht als bestanden gewertet.
 
 ## Historische Ausgangslage vor dem Neuaufbau
 
@@ -17,13 +17,13 @@ Ziel ist ein schlüssiges Gesamtkonzept, das sich professionell anfühlt. Die Be
 
 - **Handy:** Status und Inventar prüfen, schnell Position und Job wechseln.
 - **Laptop:** Inventar verwalten, steuern, alles andere.
-- Die Seite ist oft auf mehreren Geräten gleichzeitig offen (Beobachtung). Alle Geräte dürfen steuern.
+- Die Seite ist oft auf mehreren Geräten gleichzeitig offen (Beobachtung). Ohne aktivierte WebUI-Sperre dürfen alle Geräte steuern; bei aktiver Sperre benötigt jede Seite eine eigene PIN-Freigabe.
 
 ## Bedienkonzept
 
 ### Grundgerüst
 
-- **Statusleiste (immer sichtbar):** Verbindung, Leben, Hunger, aktiver Job, **Stopp**.
+- **Statusleiste (in der freigegebenen UI immer sichtbar):** Verbindung, Leben, Hunger, aktiver Job, **Stopp**.
 - **Handy:** feste Tab-Leiste unten (DaisyUI `dock`) mit fünf Zielen, jedes eine Vollbildansicht:
   **Status · Karte · Jobs · Inventar · Mehr**
 - **Laptop:** Karte in der Mitte, rechts eine Seitenleiste mit denselben Tabs als Reiter (immer nur einer offen). Das Desktop-Layout gilt ab Tailwinds `lg`-Grenze (1024 CSS-Pixel). Chat bleibt im Tab „Mehr“; eine zusätzliche linke Chatspalte ist nicht umgesetzt.
@@ -36,7 +36,7 @@ Ziel ist ein schlüssiges Gesamtkonzept, das sich professionell anfühlt. Die Be
 | Karte | Kartenansicht (Karte/Navigation/3D), Ziel setzen, Orte, Suchtreffer |
 | Jobs | Karte „Aktiver Job“ (Status, Pause bis …, Bericht, Aus); darunter Liste aller Berufe (eine Zeile je Beruf mit Kurzinfo und Start). Ein Tippen auf die Zeile öffnet die Einstellungen des Berufs (Liste → Detail, für alle Berufe gleich) |
 | Inventar | Raster wie im Spiel: Hotbar, Hauptinventar, Mengen, Haltbarkeitsbalken, Item-Icons; Holen, Weglegen und Abwerfen wie bisher |
-| Mehr | Chat, Spieler, Skin, Hilfe, Version; Umgebungssuche liegt unter „Karte“, Server-Pin unter „Status“ → „Verbindung“ |
+| Mehr | WebUI-Sperre, Chat, Spieler, Skin, Hilfe, Version; Umgebungssuche liegt unter „Karte“, Server-Pin unter „Status“ → „Verbindung“ |
 
 ### Karte
 
@@ -46,6 +46,14 @@ Ziel ist ein schlüssiges Gesamtkonzept, das sich professionell anfühlt. Die Be
 - **3D-Viewer:** Er ist ein Modus der Karte (Umschalter im Ebenen-Menü) und wird erst geladen, wenn man ihn wählt. Ziel, Vorschau, Route, Orte und Suchmarkierungen werden mit 2D geteilt. Rechtsklick oder langes Drücken öffnet ein Kontextmenü; „Ziel auswählen“ berechnet die Vorschau, erst „Los“ startet die Navigation. Ziele behalten ihre Standhöhe. Erkannte Funktionsblöcke sind auch an Seitenflächen auswählbar und bekommen beim Zeigen einen gelben Rahmen, der während des geöffneten Menüs erhalten bleibt. Lager öffnen dasselbe Bedienpanel wie in 2D. Bedienung und Grenzen: [viewer.md](viewer.md).
 - **Nur Archiv-Modus:** `main.ts` erzeugt Kartenarchiv, Navigationswissen, Orte und Skin-Speicher immer. Die neue UI fragt `GET /api/features` (`{archive, nav, places, skin}`) und zeigt einen Hinweis, wenn etwas fehlt. Den Legacy-Pfad `/api/map` unterstützt sie nicht.
 - **Messseite `/?measure=1`:** Entfallen, ebenso `GET /api/map-performance`; keine Messoberfläche in der aktuellen UI.
+
+### WebUI-Sperre
+
+- Unter „Mehr → WebUI-Sperre“ aktiviert eine zweimal eingegebene sechsstellige PIN den Schutz global. Offene Seiten werden über den Live-Kanal gesperrt; zusätzlich erfolgt alle zwei Sekunden eine Statusprüfung. Die Sperre übersteht Server-Neustarts.
+- Gesperrt zeigt die Seite ausschließlich eine 2D-Oberflächenkarte der Bot-Dimension mit exakt zentriertem Bot und festem Standardzoom (112 Blöcke entlang der kürzeren Seite, längere Seite höchstens 448). Spieler, Orte, Lager, Routen, Suchtreffer, Tooltips und Kartensteuerung fehlen. Ohne Verbindung oder gültige Position verschwinden Karte und Bot; die Seitenfläche ist transparent.
+- „Entsperren“ gibt nur die aktuelle Seite bis zum Neuladen frei. Neue Tabs und andere Geräte benötigen die PIN erneut. „Sperre deaktivieren“ verlangt erneut die aktuelle PIN und setzt PIN und Sperre für alle Geräte zurück. Laufende Bot-Aufgaben und Minecraft-Chat bleiben unverändert.
+- Der Server schützt private HTTP-APIs, SSE und den 3D-Socket. Die PIN liegt als gesalzener Hash in `data/web-lock.json`; Freigabetokens bleiben im Arbeitsspeicher. Fehlversuche, Speicherfehler und manueller Reset sind in der [README](../README.md) beschrieben.
+- Prüfstand vom 14.12.2026: automatisierte Tests und Browserprüfung mit simuliertem Bot bestanden; erfolgreicher Live-Test vom Nutzer bestätigt. Einzelne Sicherheits- und Fehlerfälle sind dadurch nicht zusätzlich als live geprüft ausgewiesen.
 
 ### Inventar-Icons
 

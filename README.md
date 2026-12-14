@@ -59,6 +59,12 @@ node --env-file=.env dist/main.js
 
 Die Weboberfläche bindet standardmäßig an `127.0.0.1:3000`. `.env` wird nur mit `--env-file` geladen; `pnpm start` verwendet die vorhandene Prozessumgebung.
 
+Unter „Mehr → WebUI-Sperre“ lässt sich eine globale sechsstellige PIN setzen (zweimal eingeben). Danach sehen alle Seiten nur eine nicht bedienbare 2D-Oberflächenkarte der Bot-Dimension mit dem Bot genau in der Mitte. Ohne Verbindung oder gültige Bot-Position ist die Fläche transparent. „Entsperren“ gibt nur die aktuelle Seite bis zum Neuladen frei. „Sperre deaktivieren“ verlangt erneut die PIN und entfernt den Schutz für alle Geräte. Bot-Aufgaben und Minecraft-Chat laufen weiter. Offene WebUIs werden beim Aktivieren über den Live-Kanal gesperrt; zusätzlich prüfen sie den Sperrstatus alle zwei Sekunden.
+
+Die Sperre schützt private HTTP-APIs, SSE und den 3D-Socket; nur der aktuelle Kartenausschnitt und der Sperrstatus bleiben öffentlich. Fünf falsche PIN-Eingaben sperren weitere Versuche derselben direkten Client-IP für 30 Sekunden. Hinter einem Reverse Proxy teilen Clients dessen IP und damit dieses Limit. PIN-Hash und Salt liegen global in `data/web-lock.json`, nicht im Browser; Freigaben gelten nur im Arbeitsspeicher der Seite und des Servers. Die Datei bleibt im Compose-Datenvolume erhalten. Bei vergessener PIN: Bot-Prozess stoppen, `data/web-lock.json` entfernen, Bot neu starten. Eine beschädigte oder unlesbare Sperrdatei bleibt gesperrt, bis sie auf dem Server repariert oder zurückgesetzt wird. Ohne aktivierte Sperre bleibt die Websteuerung frei zugänglich.
+
+Prüfstand der WebUI-Sperre vom 14.12.2026: Build, 611 Backend- und 70 UI-Tests bestanden. Die Browserprüfung mit simuliertem Bot wurde durch einen erfolgreichen Live-Test des Nutzers ergänzt. Die Rückmeldung bestätigt die Funktion im Live-Betrieb; sie ist keine gesonderte Abnahme sämtlicher Sicherheits- und Fehlerfälle.
+
 Im Tab „Mehr“ steht die Version aus `src/ui/version.txt`. Die ersten drei Stellen werden manuell gepflegt. Jedes `pnpm build` (auch über `pnpm test`) zählt in einem Git-Checkout die vierte Stelle hoch (`0.4.1` → `0.4.1.1` …) und Vite bettet die Nummer in die Weboberfläche ein; der Docker-Build übernimmt die committete Nummer. Die Anzeige aktualisiert sich nach Build und Neustart.
 
 ## Docker
@@ -131,7 +137,7 @@ Der Kompatibilitätscheck ohne Serverumgebung arbeitet lokal und schreibt einen 
 
 ## Grenzen und Sicherheit
 
-Keine Anmeldung oder eigene TLS-Terminierung: Websteuerung und Offline-Minecraft-Verbindung gehören ins vertrauenswürdige Netz. Veröffentlichter Quellcode bedeutet keine Freigabe für öffentlichen Internetbetrieb. Signaturen, Server-Key-Pinning und DTLS-Prüfungen bleiben aktiv; einen geänderten Betreiber-Schlüssel unabhängig verifizieren.
+Optionale PIN-Sperre, keine eigene TLS-Terminierung: Websteuerung und Offline-Minecraft-Verbindung gehören ins vertrauenswürdige Netz. Veröffentlichter Quellcode bedeutet keine Freigabe für öffentlichen Internetbetrieb. Signaturen, Server-Key-Pinning und DTLS-Prüfungen bleiben aktiv; einen geänderten Betreiber-Schlüssel unabhängig verifizieren.
 
 Unbekannte oder gefährliche Flächen sind nicht begehbar. Keine Lückensprünge oder Zwei-Block-Sprünge. Klettern ist auf Leitern und wandgebundene Ranken mit sicherem Ein- und Ausstieg begrenzt (höchstens 32 Blöcke je Kletterabschnitt); freie Ranken und Kletterwege bei auf ein Gehege beschränkter Navigation sind ausgeschlossen. Schwimmen unterstützt nur aufrechte Bewegung in bekannten, freien Wasserquellen; Strömungen und geplante Tauchwege bleiben ausgeschlossen. Statuseffekte, Rückstoß, spezielle Bewegungsblöcke und Entitätskollisionen sind nicht allgemein simuliert. Stopp beendet Vortrieb; eine laufende Sprung-/Fallbewegung endet bei der Landung. Nach Tod ist eine manuelle Wiederanmeldung nötig. Dauerbetrieb und Pflanzenwachstum müssen am eigenen Server geprüft werden.
 

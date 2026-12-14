@@ -1,3 +1,4 @@
+import { WebLock } from './web-lock.js'
 import { StorageStore } from './storage.js'
 import { createClient, type ClientOptions } from 'bedrock-protocol'
 import { createHash } from 'node:crypto'
@@ -64,7 +65,7 @@ if (config.minecraftEula) {
 } else if (viewerAssets.files().source === 'fallback') {
   console.log('[viewer] using the bundled 1.21.4 textures; set MINECRAFT_EULA=true to download the Minecraft client assets')
 }
-const web = createWebServer(bot, archive, places, skins, viewerAssets, nav)
+const web = createWebServer(bot, archive, places, skins, viewerAssets, nav, new WebLock('./data/web-lock.json'))
 web.server.on('error', error => {
   console.error(error)
   bot.stop()

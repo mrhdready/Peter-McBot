@@ -1,3 +1,4 @@
+import { authFetch as fetch } from '../access'
 // The 2D map: tile loading, painting, pins and pointer handling, taken over from src/ui/app.js.
 // The drawing logic is unchanged; the old globals became fields, and the SSE handler's map part became setState().
 import { navText, playerAnimal, rasterCells, rasterNav, type MapCell, type NavCell } from './colors'

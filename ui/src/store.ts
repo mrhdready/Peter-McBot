@@ -1,3 +1,4 @@
+import { authFetch as fetch, accessUrl, refreshAccess } from './access'
 import { computed, signal } from '@preact/signals'
 import type { Features, Snapshot } from './api'
 
@@ -7,13 +8,14 @@ export const snapshot = signal<Snapshot | null>(null)
 export const features = signal<Features | null>(null)
 
 /** Loads the feature flags once; retries every RETRY_MS until the bot answers. */
-export async function loadFeatures () {
+export async function loadFeatures (signal?: AbortSignal) {
   try {
-    const response = await fetch('/api/features')
+    const response = await fetch('/api/features', signal ? { signal } : undefined)
     if (!response.ok) throw new Error(`HTTP ${response.status}`)
-    features.value = await response.json()
+    const data = await response.json()
+    if (!signal?.aborted) features.value = data
   } catch {
-    setTimeout(loadFeatures, RETRY_MS)
+    if (!signal?.aborted) setTimeout(() => { if (!signal?.aborted) void loadFeatures(signal) }, RETRY_MS)
   }
 }
 /** State of the stream itself, independent of the bot's connection to the game server. */
@@ -35,23 +37,28 @@ const RETRY_MS = 5000
  * (for example 503 with too many clients) it closes, and this retries after RETRY_MS. Returns a function that stops it.
  */
 export function connectStream (open = (url: string) => new EventSource(url)) {
+  let stopped = false
   let source: EventSource
   let retry: ReturnType<typeof setTimeout> | undefined
   const start = () => {
+    if (stopped) return
     stream.value = 'connecting'
-    source = open('/api/stream')
+    source = open(accessUrl('/api/stream'))
+    source.addEventListener?.('lock', () => { void refreshAccess().catch(() => {}) })
     source.onmessage = event => {
+      if (stopped) return
       stream.value = 'open'
       try { snapshot.value = JSON.parse(event.data) } catch { /* keep the last good snapshot */ }
     }
     source.onerror = () => {
+      if (stopped) return
       if (source.readyState !== 2) { stream.value = 'connecting'; return }
       stream.value = 'closed'
       retry = setTimeout(start, RETRY_MS)
     }
   }
   start()
-  return () => { clearTimeout(retry); source.close() }
+  return () => { stopped = true; clearTimeout(retry); source.close() }
 }
 
 export const TABS = ['status', 'map', 'jobs', 'inventory', 'more'] as const

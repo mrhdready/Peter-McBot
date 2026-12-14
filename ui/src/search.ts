@@ -1,3 +1,4 @@
+import { authFetch as fetch } from './access'
 // Block search, known drops and the world-places switch, shared by the map and the "Karte" tab.
 import { computed, effect, signal } from '@preact/signals'
 import { message, type Snapshot } from './api'

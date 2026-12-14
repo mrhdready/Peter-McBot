@@ -1,3 +1,4 @@
+import { authFetch as fetch } from '../access'
 // The bot's inventory for the "Inventar" tab: slots, item atlas and the put/get/drop actions.
 import { effect, signal } from '@preact/signals'
 import { message, post, type InventoryData } from '../api'

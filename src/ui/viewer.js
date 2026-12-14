@@ -213,7 +213,7 @@ function firstPersonSwing (t, offset, pivot, arm = false) {
   pivot.quaternion.copy(turn(Y, 45 - square * 20)).multiply(turn(Z, -root * 20)).multiply(turn(X, -root * 80)).multiply(turn(Y, -45));
 }
 
-window.createBotViewer = async function (container, report, signal, playerLabel = () => '', mapCallbacks = {}) {
+window.createBotViewer = async function (container, report, signal, playerLabel = () => '', mapCallbacks = {}, access = null) {
   const assets = await fetch('/viewer/blocksStates.json', { signal });
   if (!assets.ok) throw new Error('Java-Blockmodelle konnten nicht geladen werden.');
   const blockStates = await assets.json();
@@ -338,7 +338,7 @@ window.createBotViewer = async function (container, report, signal, playerLabel 
     const definition = entityModels[key];
     if (!definition) return null;
     const textures = definition.layers.map(layer => {
-      if (layer.texture === 'player' && skin) return { url: '/viewer/skin.png?h=' + encodeURIComponent(skin.id), size: [64, 64] };
+      if (layer.texture === 'player' && skin) return { url: '/viewer/skin.png?h=' + encodeURIComponent(skin.id) + (access ? '&access=' + encodeURIComponent(access) : ''), size: [64, 64] };
       const texture = entityTextures[layer.texture];
       return texture ? { url: '/viewer/entity/' + layer.texture + '.png', size: [texture.width, texture.height] } : null;
     });
@@ -666,7 +666,7 @@ window.createBotViewer = async function (container, report, signal, playerLabel 
     renderer.forceContextLoss();
     renderer.domElement.remove();
   };
-  const socket = io({ path: '/api/viewer/socket', transports: ['websocket'], autoConnect: false, reconnection: false });
+  const socket = io({ path: '/api/viewer/socket', transports: ['websocket'], autoConnect: false, reconnection: false, ...(access ? { query: { access } } : {}) });
   const fail = message => { if (!disposed) { report(message, true); dispose(); } };
   socket.on('reset', data => {
     if (disposed) return;
